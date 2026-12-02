@@ -283,7 +283,13 @@ func validateAPIConsumerURLs(node *Node, raw map[string]json.RawMessage) []strin
 			Params string `json:"params"`
 		} `json:"endpoints"`
 	}
-	if json.Unmarshal(raw["api"], &block) != nil {
+	// Decoded into a struct, as the consumer does, so its keys match in any
+	// case; the block's own key is found the same way.
+	apiRaw, dup := foldedValue(raw, "api")
+	if dup != "" {
+		return []string{fmt.Sprintf("node %s (api): api is set more than once, in keys that differ only in case (served by api-consumer)", node.ID)}
+	}
+	if json.Unmarshal(apiRaw, &block) != nil {
 		return nil
 	}
 	if len(block.Endpoints) == 0 {
@@ -312,11 +318,11 @@ func validateAPIConsumerURLs(node *Node, raw map[string]json.RawMessage) []strin
 // address is refused by the producer's dial, which this cannot see. A missing
 // url is reported by the required-field rule, not here.
 func validateHTTPProducerURL(node *Node, raw map[string]json.RawMessage) []string {
-	var block map[string]json.RawMessage
-	if json.Unmarshal(raw["http"], &block) != nil {
-		return nil
+	block, dup, _ := foldedBlock(raw, "http")
+	if dup != "" {
+		return []string{fmt.Sprintf("node %s (http): %s is set more than once, in keys that differ only in case (served by http-producer)", node.ID, dup)}
 	}
-	u := stringField(block, "url")
+	u := strings.TrimSpace(rawString(block, "url"))
 	if u == "" {
 		return nil
 	}
@@ -362,11 +368,11 @@ func validateHTTPProducerBearer(node *Node, _ map[string]json.RawMessage) []stri
 // early, visible error; the connectors enforce it again at dial time, which is
 // the check that sees where a hostname resolves. Unset means the default.
 func validateSitooBaseURL(node *Node, raw map[string]json.RawMessage) []string {
-	var block map[string]json.RawMessage
-	if json.Unmarshal(raw["sitoo"], &block) != nil {
-		return nil
+	block, dup, _ := foldedBlock(raw, "sitoo")
+	if dup != "" {
+		return []string{fmt.Sprintf("node %s (sitoo): %s is set more than once, in keys that differ only in case (served by %s)", node.ID, dup, nodeConfigRules[nodeKind{node.Type, "sitoo"}].service)}
 	}
-	baseURL := stringField(block, "base_url")
+	baseURL := strings.TrimSpace(rawString(block, "base_url"))
 	if baseURL == "" {
 		return nil
 	}

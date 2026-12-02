@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +19,10 @@ import (
 	_ "github.com/lib/pq"
 	"github.com/nats-io/nats.go"
 
+	"github.com/ValueRetail/vrsky/pkg/connectorurl"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/oauthtoken"
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
@@ -39,6 +42,9 @@ type salesforceConsumer struct {
 
 	httpClient *http.Client
 	tokens     *oauthtoken.Client
+	// allowPrivate is the operator's dev switch (ALLOW_PRIVATE_UPSTREAMS),
+	// set in Configure: it lets instance_url be a local mock (#753).
+	allowPrivate bool
 	// resolveToken returns an access token for a grant. Defaulted in Configure
 	// to the oauthtoken client; tests inject a stub (so the consumer can run
 	// without a live management-api).
@@ -90,6 +96,7 @@ func (s *salesforceConsumer) Configure(ctx context.Context, res *sdk.Resources) 
 	s.nc = res.NATS
 	s.logger = res.Logger
 	s.active = make(map[string]context.CancelFunc)
+	s.allowPrivate = safeurl.AllowPrivateFromEnv()
 	if s.httpClient == nil {
 		s.httpClient = &http.Client{
 			Timeout: 60 * time.Second,
@@ -227,6 +234,10 @@ func (s *salesforceConsumer) tryStart(ctx context.Context, connectionID, tenantI
 		logger.Error("Salesforce config incomplete (need instance_url, oauth_grant_id, soql)")
 		return errors.New("salesforce config incomplete (need instance_url, oauth_grant_id, soql)")
 	}
+	if err := connectorurl.Salesforce(cfg.InstanceURL, s.allowPrivate); err != nil {
+		logger.Error("Salesforce instance_url refused", "error", err)
+		return fmt.Errorf("salesforce.%w", err)
+	}
 	if cfg.APIVersion == "" {
 		cfg.APIVersion = defaultAPIVersion
 	}
@@ -350,8 +361,48 @@ func (s *salesforceConsumer) queryAndPublish(ctx context.Context, connID, tenant
 	return nil
 }
 
+// checkTarget refuses a request URL whose origin is not a Salesforce org
+// (connectorurl.Salesforce), before the bearer token is fetched or sent
+// (#753). It runs on every call: instance_url comes from the request body on
+// the editor endpoints, and a page's nextRecordsUrl is appended to it.
+func (s *salesforceConsumer) checkTarget(fullURL string) error {
+	u, err := url.Parse(fullURL)
+	if err != nil {
+		return errors.New("salesforce.instance_url is not an absolute URL")
+	}
+	if u.User != nil {
+		return errors.New("salesforce.instance_url must not carry a user name or password")
+	}
+	origin := (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+	if err := connectorurl.Salesforce(origin, s.allowPrivate); err != nil {
+		return fmt.Errorf("salesforce.%w", err)
+	}
+	return nil
+}
+
+// sfErrorCode is the shape of a Salesforce error code (MALFORMED_QUERY,
+// INVALID_FIELD): it is shown with the status, and nothing else of the answer.
+var sfErrorCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+// statusError describes a non-2xx answer by its status and, when the body is
+// Salesforce's error list, the first errorCode. The body itself is never
+// quoted: the editor endpoints relay this text to the browser.
+func statusError(status int, body []byte) error {
+	msg := fmt.Sprintf("salesforce answered %d %s", status, http.StatusText(status))
+	var errs []struct {
+		ErrorCode string `json:"errorCode"`
+	}
+	if json.Unmarshal(body, &errs) == nil && len(errs) > 0 && sfErrorCode.MatchString(errs[0].ErrorCode) {
+		msg += " (" + errs[0].ErrorCode + ")"
+	}
+	return errors.New(msg)
+}
+
 // get performs an authenticated GET, refreshing the token once on a 401.
 func (s *salesforceConsumer) get(ctx context.Context, tenantID, grantID, fullURL string) ([]byte, error) {
+	if err := s.checkTarget(fullURL); err != nil {
+		return nil, err
+	}
 	do := func(force bool) (*http.Response, error) {
 		tok, err := s.resolveToken(ctx, tenantID, grantID, force)
 		if err != nil {
@@ -381,7 +432,7 @@ func (s *salesforceConsumer) get(ctx context.Context, tenantID, grantID, fullURL
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20)) // 16 MiB cap
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("salesforce %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return nil, statusError(resp.StatusCode, body)
 	}
 	return body, nil
 }

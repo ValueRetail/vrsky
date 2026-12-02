@@ -1,6 +1,8 @@
 // Package connectorurl holds the URL checks for connectors whose target comes
 // from tenant config and receives a credential: Brightpearl, Front Systems,
-// SAP S/4HANA, Business Central, the Bifrost catalogue producer and the NATS consumer's servers. Each connector calls its function at start
+// SAP S/4HANA, Business Central, the Bifrost catalogue producer, the NATS
+// consumer's servers and Salesforce's instance_url (the source only, so far:
+// the Salesforce destination is checked by the API at start). Each connector calls its function at start
 // and before it sends anything, and the management API calls the same one when
 // a connection starts, so the two cannot drift (#708). Visma has its own
 // package, pkg/vismaurl.
@@ -182,6 +184,50 @@ func BusinessCentral(cfg BusinessCentralConfig, allowPrivate bool) error {
 		token = fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", cfg.AADTenantID)
 	}
 	return safeurl.CheckURL(tokenField, token, allowPrivate)
+}
+
+// salesforceDomains are the registered domains a Salesforce org is served
+// from. Under salesforce.com: My Domain (example.my.salesforce.com, and the
+// sandbox, develop, scratch, demo, patch and trailblaze forms under
+// my.salesforce.com) and the legacy instance hosts (na1.salesforce.com).
+// Under force.com: Lightning and Visualforce (example.lightning.force.com).
+// Government Cloud and the Alibaba-hosted orgs use other domains and are not
+// accepted yet.
+var salesforceDomains = []string{".salesforce.com", ".force.com"}
+
+// Salesforce checks instance_url, the org address the Salesforce connectors
+// send the tenant's OAuth bearer token to (#753). It must be an https origin
+// (no path, user name, query or fragment) on a Salesforce domain. Unlike the
+// other checks here, this one has a list of hosts: every org lives on
+// Salesforce's own domains, so anything else is a mistake or an attempt to
+// collect the token. With allowPrivate (the dev switch), a literal IP address
+// or localhost is accepted too, over http, for a local mock.
+func Salesforce(instanceURL string, allowPrivate bool) error {
+	if strings.TrimSpace(instanceURL) == "" {
+		return errors.New("instance_url is required (the org's address, such as https://example.my.salesforce.com)")
+	}
+	if err := safeurl.CheckURL("instance_url", instanceURL, allowPrivate); err != nil {
+		return err
+	}
+	u, err := url.Parse(strings.TrimSpace(instanceURL))
+	if err != nil { // CheckURL parsed it already
+		return errors.New("instance_url is not an absolute URL")
+	}
+	if p := u.EscapedPath(); p != "" && p != "/" {
+		return fmt.Errorf("%s must be the org's address only, with no path", shown("instance_url", instanceURL))
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	for _, d := range salesforceDomains {
+		if strings.HasSuffix(host, d) && len(host) > len(d) {
+			return nil
+		}
+	}
+	if allowPrivate {
+		if _, perr := netip.ParseAddr(host); perr == nil || host == "localhost" {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s must be a Salesforce address, a host under salesforce.com or force.com", shown("instance_url", instanceURL))
 }
 
 // shown names a refused field with its value quoted, unless the value may hold
