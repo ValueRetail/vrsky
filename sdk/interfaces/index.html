@@ -2749,6 +2749,15 @@ as <code>sdk.ErrRestoreList</code> rather than as zero pipelines.</p>
 serves an extra handler on the auxiliary HTTP port (<code>WORKER_HTTP_PORT</code>, or
 <code>FILE_PRODUCER_HTTP_PORT</code>). file-producer uses this for its <code>/files</code>
 management API.</p>
+<p><code>RegisterInternalHTTPHandler(pattern, handler)</code> does the same, but the route
+answers only a request carrying the management API's <code>WORKER_AUX_TOKEN</code> in
+<code>X-Worker-Aux-Token</code> (<code>pkg/workerauth</code>): 401 without it, and 503 for every
+call when the worker has no token configured. Use it for the builder's editor
+endpoints, <code>/test-connection/</code>, <code>/sample-data/</code> and <code>/schema/</code>, which dial a
+host from the request and resolve the request's tenant's secrets (#753). A
+guard test in <code>pkg/workerauth</code> fails if one of those three is registered with
+plain <code>RegisterHTTPHandler</code>. Those handlers send no CORS headers: only the
+API calls them.</p>
 <h2 id="filterconverter-republish">Filter/Converter republish<a class="headerlink" href="#filterconverter-republish" title="Permanent link">&para;</a></h2>
 <p>When a filter forwards (keep=true) or a converter emits, the SDK republishes
 with a <strong>fresh envelope ID</strong> — reusing the inbound ID is dropped by JetStream's

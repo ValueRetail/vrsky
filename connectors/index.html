@@ -2722,7 +2722,13 @@ set by <code>config.type</code> on the node. Sources are <strong>consumers</stro
   encrypted tenant secrets and stored as <code>&lt;field&gt;_secret_id</code> references (never
   plaintext). Workers resolve them at runtime.</li>
 <li><strong>Test connection</strong> — most connectors expose a "Test connection" button that
-  validates reachability/credentials before you deploy.</li>
+  validates reachability/credentials before you deploy. It goes through
+  <code>POST /api/v1/connections/test</code>; the pre-deploy "Show data structure" and
+  "Fetch from Input" buttons go through <code>POST /api/v1/connector-sample/{source}</code>,
+  and the converter's Test Transform through <code>POST /api/v1/converter-preview</code>.
+  All three need the editor role. The API refuses a URL the pipeline could not
+  be saved with (a private address, for example) before the connector is
+  called.</li>
 <li><strong>OAuth</strong> — HTTP, API, and Salesforce connectors can authenticate via an OAuth
   grant (<code>oauth_grant_id</code>); set providers up under Settings → OAuth providers.</li>
 <li>
@@ -2731,11 +2737,14 @@ set by <code>config.type</code> on the node. Sources are <strong>consumers</stro
   forwards it to the connector that owns that source type. The workspace is
   taken from the session, so a connector always resolves stored secrets for the
   caller's own workspace.</p>
-<p>Connectors still serve <code>POST /sample-data/</code> (some <code>/schema/</code>) on their
-auxiliary port, and that is what the API forwards to — but those ports are
-not published outside the cluster and should not be called directly from a
-browser. The builder did exactly that until #228, which is why the feature
-worked only in local compose.</p>
+<p>Connectors still serve <code>POST /sample-data/</code>, <code>/test-connection/</code> and
+(some) <code>/schema/</code> on their auxiliary port, and that is what the API
+forwards to. Since #753 they answer only a request carrying the
+management API's <code>WORKER_AUX_TOKEN</code> (header <code>X-Worker-Aux-Token</code>), and
+refuse every call when the token is not set, so they cannot be called
+from a browser or another pod. A new connector registers these routes
+with <code>RegisterInternalHTTPHandler</code>; a guard test fails if one uses plain
+<code>RegisterHTTPHandler</code>.</p>
 </li>
 </ul>
 <p>New connectors are built on the <a href="../sdk/">connector SDK</a> — see

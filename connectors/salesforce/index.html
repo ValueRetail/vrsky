@@ -2753,7 +2753,10 @@ password or token is stored on the node.</p>
 as messages.</p>
 <p>Config bullets:</p>
 <ul>
-<li><code>instance_url</code> — your org URL (e.g. <code>https://xxx.my.salesforce.com</code>).</li>
+<li><code>instance_url</code> — your org URL (e.g. <code>https://xxx.my.salesforce.com</code>). It
+  must be an https address on a Salesforce domain (a host under
+  <code>salesforce.com</code> or <code>force.com</code>) with no path; a start or a preview
+  with any other address is refused, since the OAuth token is sent there.</li>
 <li><code>oauth_grant_id</code> — the grant UUID from the OAuth providers page.</li>
 <li><code>object</code> — the Salesforce object to query (e.g. <code>Account</code>).</li>
 <li><code>soql</code> — the SOQL query to run.</li>
@@ -2779,7 +2782,7 @@ REST and Bulk APIs. For <code>upsert</code>, set <code>external_id_field</code> 
 field used to match existing records.</p>
 <p>Config bullets:</p>
 <ul>
-<li><code>instance_url</code> — your org URL.</li>
+<li><code>instance_url</code> — your org URL, with the same rule as the source.</li>
 <li><code>oauth_grant_id</code> — the grant UUID.</li>
 <li><code>object</code> — the target object (e.g. <code>Contact</code>).</li>
 <li><code>operation</code> — <code>insert</code> (the default) or <code>upsert</code>.</li>

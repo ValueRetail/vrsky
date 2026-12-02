@@ -2706,6 +2706,11 @@ as no <code>.env</code>. To override one, set it in <code>.env</code> (or in the
   losing it makes them unrecoverable. In production it is required, with the
   same value on the management-API and every worker that resolves secrets.
   See the <a href="../encryption-at-rest/">encryption-at-rest checklist</a>.</li>
+<li><strong><code>WORKER_AUX_TOKEN</code></strong>: the shared token the management API sends to the
+  connectors' editor endpoints (Test Connection, sample data, schema
+  discovery), which answer nothing else. Compose falls back to a dev value
+  on every service that needs it. See <a href="#production-kubernetes">Production</a>
+  for the cluster.</li>
 <li><strong><code>VRSKY_FILES_HOST_DIR</code></strong>: the host folder file pipelines read from,
   mounted at <code>/data/input</code> in the file connectors. Empty means the
   repository's <code>data/input</code>. Any path style works, Windows ones included;
@@ -2727,7 +2732,13 @@ installed, production updates itself from <code>main</code>: see <a href="../dep
 endpoints (Test Connection, sample data, schema discovery) share a token,
 <code>WORKER_AUX_TOKEN</code>, from the Secret <code>worker-aux-token</code> (key <code>token</code>) in
 <code>vrsky-platform</code>. The connectors answer those endpoints only when the API's
-call carries it (#753), so no other pod in the cluster can use them.</p>
+call carries it (#753), so no other pod in the cluster can use them: any
+other caller gets 401. A connector without the token refuses every editor
+call (503) and logs <code>WORKER_AUX_TOKEN is not set: refusing every call to
+this editor endpoint</code> at start. The management API logs <code>WORKER_AUX_TOKEN
+is not set: Test Connection, sample data and schema discovery are refused
+until it is</code> and tells the builder which variable is missing. Both log a
+warning when the token is docker-compose's dev value.</p>
 <ul>
 <li><code>deploy-connectors-azure.sh</code> creates the Secret on its first run, before
   it applies the connectors: 32 random bytes as 64 hex characters, from
@@ -2767,7 +2778,10 @@ call carries it (#753), so no other pod in the cluster can use them.</p>
 - To rotate, delete the Secret, run <code>deploy-connectors-azure.sh</code> (it creates
   a new one and restarts the connectors), then
   <code>kubectl -n vrsky-platform rollout restart deploy/vrsky-management-api</code>.
-  Editor calls fail between the two restarts.</p>
+  Editor calls fail between the two restarts.
+- To check: Test Connection on a draft Kafka or SFTP source in the builder
+  answers with the connector's result, not with a message about
+  <code>WORKER_AUX_TOKEN</code>.</p>
 <h2 id="verify-the-install">Verify the install<a class="headerlink" href="#verify-the-install" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsS<span class="w"> </span>http://localhost:3000/healthz<span class="w">   </span><span class="c1"># liveness</span>
 curl<span class="w"> </span>-fsS<span class="w"> </span>http://localhost:3000/readyz<span class="w">    </span><span class="c1"># readiness (drains on shutdown)</span>

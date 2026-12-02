@@ -2438,6 +2438,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#connector-editor-endpoints-753" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connector editor endpoints (#753)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#threat-model" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3182,6 +3193,17 @@
     <span class="md-ellipsis">
       
         Outbound URLs taken from tenant config (#616)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#connector-editor-endpoints-753" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connector editor endpoints (#753)
       
     </span>
   </a>
@@ -3962,6 +3984,58 @@ the start check. <code>docker-compose.yml</code> sets it to true on <code>manage
 the connectors that have a mock (the dev stack only, #720); nothing under
 <code>infrastructure/</code> sets it. A node cannot set it, and it must stay off in
 production.</p>
+<h2 id="connector-editor-endpoints-753">Connector editor endpoints (#753)<a class="headerlink" href="#connector-editor-endpoints-753" title="Permanent link">&para;</a></h2>
+<p>The builder tests and previews a draft node before it is saved: Test
+Connection, sample data, schema discovery, the converter's Test Transform.
+The connectors serve these on their auxiliary port (<code>/test-connection/</code>,
+<code>/sample-data/</code>, <code>/schema/</code>). Those handlers dial the host the body names,
+with the credentials in the body, and several resolve stored secrets for the
+<code>tenant_id</code> in the body. The ports are ClusterIP Services on no Ingress, so
+the internet cannot reach them, but every pod in the cluster can.</p>
+<ul>
+<li>The browser calls the management API (<code>POST /api/v1/connections/test</code>,
+  <code>/api/v1/connector-sample/{source}</code>, <code>/api/v1/schema-discovery/{source}</code>,
+  <code>/api/v1/converter-preview</code>), never a worker port. Each needs a session
+  with the editor role in the workspace.</li>
+<li>The API sets <code>tenant_id</code> from the session on every body it forwards,
+  replacing whatever the draft sent, so a draft cannot have a connector
+  resolve another workspace's secret.</li>
+<li>The API applies the URL rules a start applies (<code>pkg/safeurl</code>,
+  <code>pkg/connectorurl</code>) before the connector is called. The connectors check
+  again at dial time. The rules read a setting in any case
+  (<code>API_BASE_URL</code> is <code>api_base_url</code>), as the connectors' JSON decoding
+  does, and refuse a setting spelled twice.</li>
+<li>Salesforce's <code>instance_url</code> gets the bearer token from the tenant's
+  OAuth grant, so it must be an https origin on a Salesforce domain: a host
+  under <code>salesforce.com</code> or <code>force.com</code> (My Domain, sandbox, developer and
+  scratch orgs, legacy instances, Lightning). The API checks it at start
+  and on every editor call, for both Salesforce connectors;
+  salesforce-consumer checks it again before every request. When
+  Salesforce answers with an error, the consumer reports the status and
+  Salesforce's error code, never the body. With <code>ALLOW_PRIVATE_UPSTREAMS</code>
+  a literal IP address or localhost is accepted too, for a local mock.
+  Government Cloud and China-hosted orgs are not on the list.</li>
+<li>The connectors answer only a request carrying <code>WORKER_AUX_TOKEN</code> in
+  <code>X-Worker-Aux-Token</code>, compared in constant time (<code>pkg/workerauth</code>). Without
+  it they answer 401; with no token configured they refuse every call (503)
+  and log it at start. They send no CORS headers. The API and the
+  connectors log a warning at start when the token is docker-compose's dev
+  value.</li>
+<li>The upstream address is built from the API's own tables and
+  <code>WORKER_ADDR_TEMPLATE</code>, never from the request. The API does not follow a
+  redirect from a worker, since net/http would forward the token header to
+  the new location.</li>
+</ul>
+<p>Not covered yet: salesforce-producer does not check <code>instance_url</code> itself
+(the API does, at start). Postgres, SFTP, Kafka and RabbitMQ hosts have no
+private-address rule, at test time or at run time, and the SSE <code>/events/</code>
+streams and data-converter's <code>/preview/</code> do not check the token (the API
+proxies them; the preview dials nothing and resolves no secret).
+webhook-consumer's <code>/tunnel/</code> routes (start a cloudflared quick tunnel,
+register a webhook URL) are a dev tool the builder uses only in dev, but
+they are registered and open on every pod. A NetworkPolicy that lets only
+the management API reach the aux ports would add a second layer; that is a
+manifest change. All three are in <code>plans/backlog.md</code>.</p>
 <h2 id="threat-model">Threat model<a class="headerlink" href="#threat-model" title="Permanent link">&para;</a></h2>
 <p>In scope:
 - Database dump leak → all credentials remain encrypted, requiring the
