@@ -63,6 +63,22 @@ kubectl create secret docker-registry acr-pull \
 kubectl patch serviceaccount default -n vrsky-storage \
   -p '{"imagePullSecrets":[{"name":"acr-pull"}]}'
 
+# --- 2c. worker-aux-token, before management-api is applied in step 4 -------
+# The API and the editor connectors share it (#753, #889). Same Secret, key
+# and generator as ensure_worker_aux_secret in deploy-connectors-azure.sh,
+# which runs after this script and then finds it. Made here because the API
+# reads it at start: created later, the API would run without it until its
+# next restart. Created once, never rotated, never printed; the value goes in
+# on stdin. Never run this script with -x: the trace would print it.
+# shellcheck source=token-lib.sh
+. "$REPO_ROOT/infrastructure/azure/token-lib.sh"
+if ! kubectl -n vrsky-platform get secret worker-aux-token >/dev/null 2>&1; then
+  gen_hex_token WORKER_AUX
+  printf '%s' "$WORKER_AUX" \
+    | kubectl -n vrsky-platform create secret generic worker-aux-token --from-file=token=/dev/stdin >/dev/null
+  unset WORKER_AUX
+fi
+
 # --- 3. image + storage-class rewrite on a throwaway copy of the manifests ---
 WORK="$(mktemp -d)/kubernetes"
 mkdir -p "$WORK"

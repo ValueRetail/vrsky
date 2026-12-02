@@ -1772,7 +1772,7 @@ Last updated 2026-10-28.
     other connectors' sample handlers do. Not checked against a running
     stack. Found in #753. Filed as #887.
 
-237. **Put `WORKER_AUX_TOKEN` in the manifests.** An
+237. ~~**Put `WORKER_AUX_TOKEN` in the manifests.**~~ (done in #890) An
     `ensure_worker_aux_secret` in `deploy-connectors-azure.sh` that creates
     `worker-aux-token` once with `openssl rand -hex 32` (as
     `ensure_file_api_secret` does for `worker-file-api`), and a
@@ -1791,7 +1791,28 @@ Last updated 2026-10-28.
     the manifests never set, or behind `RegisterInternalHTTPHandler`.
     Found in the #753 review. Filed as #888.
 
-239. **The Salesforce destination does not check `instance_url` itself.**
+239. **A rebuild stalls on `worker-file-api`.** (Numbered after #883's
+    233–238.) management-api's manifest needs `worker-file-api` (not
+    optional), but only `deploy-connectors-azure.sh` creates it, and
+    `deploy-azure.sh` applies management-api and waits for it to be ready
+    first. On an empty cluster that wait times out and the rebuild stops.
+    Create it before step 4 the way #889 does for `worker-aux-token`. A
+    deploy script change, so `agent:needs-human`. Found in #889. Filed as
+    #891.
+
+240. **`ensure_file_api_secret` can create empty file tokens.** It runs
+    `--from-literal=producer_token="$(openssl rand -hex 32)"`; a failed
+    substitution does not stop `set -e`, so without openssl the Secret is
+    created with empty tokens, which the file workers read as "allow all",
+    and the "create once" rule keeps them. Check the value first, as
+    `ensure_worker_aux_secret` does (#889). Whether the `az aks command
+    invoke` runtime has openssl is not verified. Secrets handling, so
+    `agent:needs-human`. Found in #889. Filed as #892. The script
+    half is done in #890: both file tokens now come from `gen_hex_token`
+    (no openssl needed) and are checked before the create; the workers
+    failing closed on an empty token and the human check stay in #892.
+
+241. **The Salesforce destination does not check `instance_url` itself.**
     Since #753 the API refuses a non-Salesforce `instance_url` at start for
     both Salesforce connectors, and salesforce-consumer checks it again
     before every call. salesforce-producer does not: a node saved before
@@ -1799,7 +1820,7 @@ Last updated 2026-10-28.
     token wherever `instance_url` points, and its errors quote Salesforce's
     answer. Add `connectorurl.Salesforce` in its `request`, and decide how a
     refused URL is classed for delivery (dead-letter, not retry). Delivery
-    semantics, so its own PR. Found in #753.
+    semantics, so its own PR. Found in #753. Filed as #894.
 
 ## Human
 
@@ -1835,9 +1856,11 @@ Last updated 2026-10-28.
    `docs/operator/webhook-mtls.md`. Also say whether the cluster enforces
    NetworkPolicy (`az aks show --query networkProfile.networkPolicy`),
    which decides whether the optional policy there does anything.
-15. **Create `worker-aux-token` and give it to the API and the connectors**
-   (#753), before that PR merges: without it production refuses Test
-   Connection, sample data and schema discovery. The Secret, the env entry
-   and the list of Deployments are in `docs/operator/install.md`
-   ("Worker editor token"). Agent item 237 moves this into the manifests;
-   with it merged and applied, this step is reviewing that PR.
+14. **Add `WORKER_AUX_TOKEN` to the running management API, once** (#753,
+   #890). #890 creates the `worker-aux-token` Secret and wires the 16
+   connectors when `deploy-connectors-azure.sh` runs, but the deploy rolls
+   the management API by image only, so its env entry needs the one-time,
+   idempotent `kubectl patch` in `docs/operator/install.md` ("The
+   `worker-aux-token` Secret"), after the Secret exists. Until then the
+   API refuses Test Connection, sample data and schema discovery once
+   #753's PR is deployed.

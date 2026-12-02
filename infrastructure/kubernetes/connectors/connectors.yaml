@@ -78,6 +78,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9260"
         ports:
@@ -296,6 +302,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9280"
         ports:
@@ -405,6 +417,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9310"
         ports:
@@ -514,6 +532,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9320"
         ports:
@@ -623,6 +647,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9290"
         ports:
@@ -1412,6 +1442,12 @@ spec:
               name: oauth-token-service
               key: secret
               optional: true
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9800"
         ports:
@@ -1529,6 +1565,12 @@ spec:
           value: "/etc/vrsky/webhook-edge/tls.key"
         - name: WEBHOOK_EDGE_CA_FILE
           value: "/etc/vrsky/webhook-edge/ca.crt"
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9100"
         ports:
@@ -1659,6 +1701,12 @@ spec:
             secretKeyRef:
               name: worker-file-api
               key: consumer_token
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9200"
         ports:
@@ -1773,6 +1821,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9300"
         ports:
@@ -1884,6 +1938,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9240"
         ports:
@@ -1995,6 +2055,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9210"
         ports:
@@ -2104,6 +2170,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9220"
         ports:
@@ -2213,6 +2285,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9230"
         ports:
@@ -2322,6 +2400,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9340"
         ports:
@@ -2438,6 +2522,12 @@ spec:
             secretKeyRef:
               name: oauth-token-service
               key: secret
+              optional: true
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
               optional: true
         - name: WORKER_HTTP_PORT
           value: "9250"
@@ -2863,6 +2953,12 @@ spec:
             secretKeyRef:
               name: minio-credentials
               key: secretkey
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: WORKER_HTTP_PORT
           value: "9500"
         ports:

@@ -125,39 +125,23 @@ db-consumer's; it gets the same 400, since it is one line and the same bug.
 ## Operator step before merge
 
 Production refuses every Test Connection, sample fetch and schema discovery
-until this is done (that is the fail-closed part):
-
-1. Create the secret once:
-   `kubectl -n vrsky-platform create secret generic worker-aux-token --from-literal=token="$(openssl rand -hex 32)"`
-2. Add to the management-api Deployment and to every connector Deployment
-   that serves editor calls (db-consumer, db-producer, sftp-consumer,
-   kafka-consumer, rabbitmq-consumer, nats-consumer, cloud-storage-consumer,
-   file-consumer, api-consumer, salesforce-consumer, sitoo-consumer,
-   business-central-consumer, visma-consumer, brightpearl-consumer,
-   sap-s4hana-consumer, webhook-consumer):
-
-   ```yaml
-   - name: WORKER_AUX_TOKEN
-     valueFrom:
-       secretKeyRef:
-         name: worker-aux-token
-         key: token
-   ```
-
-The full steps are in `docs/operator/install.md`. Done by hand, the token
-lives only in the cluster; backlog item 237 puts the Secret and the
-`secretKeyRef`s into `deploy-connectors-azure.sh` and the manifests (the
-`worker-file-api` pattern). This PR may not touch `infrastructure/`, so
-that is a separate `agent:needs-human` PR, which should land with or
-before this one.
+until the management API and the 16 editor connectors have
+`WORKER_AUX_TOKEN` (that is the fail-closed part). #890 (#889, merged)
+covers most of it: `deploy-connectors-azure.sh` creates the
+`worker-aux-token` Secret once and gives it to the connectors, and
+`deploy-azure.sh` does the same for a rebuild. The deploy rolls the
+management API by image only, so on the running cluster its env entry
+needs the one-time, idempotent `kubectl patch` in
+`docs/operator/install.md` ("The `worker-aux-token` Secret"), after the
+Secret exists. That is human item 14 in `plans/backlog.md`.
 
 (k) Out of scope, filed in `plans/backlog.md`: the NetworkPolicy (233),
 the token on `/events/` and `/preview/` (234), a private-address rule for
 Postgres/SFTP/Kafka/RabbitMQ hosts (235), the DB editor endpoints not
-resolving `password_secret_id` (236), the token in the manifests (237) and
-webhook-consumer's open `/tunnel/` routes (238), filed as #884-#889, and
-salesforce-producer's own `instance_url` check (239). The operator step is
-human item 15.
+resolving `password_secret_id` (236), the token in the manifests (237,
+done in #890) and webhook-consumer's open `/tunnel/` routes (238), filed as
+#884-#889, and salesforce-producer's own `instance_url` check (241, #894).
+The operator step is human item 14.
 
 (l) The database editors moved from `PropertyEditor.tsx` to
 `DatabaseConfigEditors.tsx` unchanged apart from the Test Connection call.
@@ -193,7 +177,7 @@ session's is set, rather than relying on key order.
   error for a non-2xx answer is now the status plus Salesforce's
   `errorCode` (checked against `^[A-Z][A-Z0-9_]{0,63}$`), never the body.
   salesforce-producer gets no worker-side check here: a refused URL there
-  is a delivery decision (backlog 239).
+  is a delivery decision (backlog 241, #894).
 - The clients that call workers no longer follow redirects. net/http would
   forward `X-Worker-Aux-Token` to the new location.
 - The URL rules read settings in any case, as the connectors' JSON decoding
