@@ -3072,7 +3072,12 @@ answered <code>429</code> without checking the password. Two things trip it:</p>
 <p>The message is the same in both cases, on purpose: it must not say whether
 the account exists. Sign-up (<code>POST /api/v1/auth/register</code>) has its own
 limit, five requests per address, then one per ten minutes.</p>
-<p>Open sessions and SSO sign-in are not affected. To see what is going on:</p>
+<p>Open sessions and SSO sign-in are not affected by these two. SSO, email
+verification and password reset each have their own limit per address
+(failures only, ten then one a minute; a finished sign-in, verification or
+reset never counts), with the same message. A blocked address there sees it
+on that route only; <code>vrsky_auth_limited_total</code> names it as
+<code>oidc_login</code>, <code>verify_email</code> or <code>reset_password</code>. To see what is going on:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>logs<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>deploy/vrsky-management-api<span class="w"> </span>--since<span class="o">=</span>1h<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s2">"Sign-in attempts blocked"</span>
 </code></pre></div>
 <p>Every management-api line is JSON (<code>service</code>, <code>level</code>, <code>msg</code>, then the
