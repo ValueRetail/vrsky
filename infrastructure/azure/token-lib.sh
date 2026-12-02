@@ -25,16 +25,24 @@ gen_hex_token() {
       return 1
     fi
   elif command -v od >/dev/null 2>&1 && [ -r /dev/urandom ]; then
-    _out="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null)" || _out=""
+    # -v: od collapses repeated lines to "*" without it.
+    _out="$(od -v -An -N32 -tx1 /dev/urandom 2>/dev/null)" || _out=""
     _out="${_out//[^0-9a-f]/}"
-  elif (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+  elif (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )) \
+       && [ "${SRANDOM:-}" != "${SRANDOM:-}" ]; then
+    # Two reads that differ: SRANDOM is live, not unset (an unset one reads
+    # as empty, and %08x would turn it into zeros).
     for _i in 1 2 3 4 5 6 7 8; do
       printf -v _part '%08x' "$SRANDOM"
       _out+="$_part"
     done
   fi
   if ! [[ "$_out" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "ERROR: no way to generate a token here (no openssl, no od, bash older than 5.1)" >&2
+    echo "ERROR: no way to generate a token here (no openssl, no od, no live \$SRANDOM in bash 5.1+)" >&2
+    return 1
+  fi
+  if [[ "$_out" =~ ^0+$ ]]; then
+    echo "ERROR: the generated token is all zeros; refusing it" >&2
     return 1
   fi
   printf -v "$1" '%s' "$_out"

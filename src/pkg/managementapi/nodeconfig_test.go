@@ -4733,18 +4733,27 @@ func TestEnsureWorkerAuxSecret(t *testing.T) {
 }
 
 // gen_hex_token, sourced on its own: each source gives 64 hex characters,
-// two calls give different values, and with no source it fails without
-// setting the variable.
+// two calls give different values, and with no usable source it fails
+// without setting the variable: no openssl, no od and no live $SRANDOM
+// (bash before 5.1, or SRANDOM unset, which reads as empty and would
+// otherwise print as zeros), or a value of all zeros.
 func TestGenHexToken(t *testing.T) {
+	const zeros = "0000000000000000000000000000000000000000000000000000000000000000"
+	srandom := bashHasSRANDOM(t)
 	cases := []struct {
-		name    string
-		extra   []string
-		openssl string
-		wantErr bool
+		name     string
+		extra    []string
+		openssl  string
+		prelude  string // shell run after sourcing the lib, before the calls
+		needs51  bool   // only meaningful on bash 5.1+
+		wantErr  bool
+		wantSaid string
 	}{
-		{name: "openssl", openssl: `[ "$*" = "rand -hex 32" ] || exit 1; od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; echo`, extra: []string{"od", "tr"}},
+		{name: "openssl", openssl: `[ "$*" = "rand -hex 32" ] || exit 1; od -v -An -N32 -tx1 /dev/urandom | tr -d ' \n'; echo`, extra: []string{"od", "tr"}},
 		{name: "od", extra: []string{"od"}},
-		{name: "srandom or nothing", wantErr: !bashHasSRANDOM(t)},
+		{name: "srandom or nothing", wantErr: !srandom, wantSaid: "no way to generate a token here"},
+		{name: "srandom unset", prelude: "unset SRANDOM", needs51: true, wantErr: true, wantSaid: "no way to generate a token here"},
+		{name: "all zeros refused", openssl: "echo " + zeros, wantErr: true, wantSaid: "all zeros"},
 	}
 	lib, err := filepath.Abs(filepath.Join("..", "..", "..", "infrastructure", "azure", "token-lib.sh"))
 	if err != nil {
@@ -4752,8 +4761,12 @@ func TestGenHexToken(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.needs51 && !srandom {
+				t.Skip("bash on PATH is older than 5.1: no $SRANDOM to unset")
+			}
 			bin := runtimeBin(t, tc.openssl, tc.extra...)
-			script := `set -euo pipefail; . "$2"; a=unset; b=unset
+			script := `set -euo pipefail; . "$2"; ` + tc.prelude + `
+a=unset; b=unset
 rc=0; gen_hex_token a || rc=$?; gen_hex_token b || true
 echo "rc=$rc a=$a b=$b"`
 			cmd := exec.Command(filepath.Join(bin, "bash"), "-c", `PATH="$1"; `+script, "wrapper", bin, lib)
@@ -4766,16 +4779,16 @@ echo "rc=$rc a=$a b=$b"`
 				if m[1] == "0" || m[2] != "unset" {
 					t.Errorf("want a failure that leaves the variable alone, got rc=%s a=%s\n%s", m[1], m[2], out)
 				}
-				if !strings.Contains(string(out), "no way to generate a token here") {
-					t.Errorf("no clear message\n%s", out)
+				if !strings.Contains(string(out), tc.wantSaid) {
+					t.Errorf("the output does not say %q\n%s", tc.wantSaid, out)
 				}
 				return
 			}
 			if m[1] != "0" || !hex64.MatchString(m[2]) || !hex64.MatchString(m[3]) {
 				t.Fatalf("want two 64-hex tokens, got rc=%s a=%s b=%s\n%s", m[1], m[2], m[3], out)
 			}
-			if m[2] == m[3] {
-				t.Errorf("two calls gave the same token %s", m[2])
+			if m[2] == m[3] || m[2] == zeros {
+				t.Errorf("two calls gave %s and %s", m[2], m[3])
 			}
 		})
 	}
