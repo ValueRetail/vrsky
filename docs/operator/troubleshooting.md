@@ -103,7 +103,12 @@ The message is the same in both cases, on purpose: it must not say whether
 the account exists. Sign-up (`POST /api/v1/auth/register`) has its own
 limit, five requests per address, then one per ten minutes.
 
-Open sessions and SSO sign-in are not affected. To see what is going on:
+Open sessions and SSO sign-in are not affected by these two. SSO, email
+verification and password reset each have their own limit per address
+(failures only, ten then one a minute; a finished sign-in, verification or
+reset never counts), with the same message. A blocked address there sees it
+on that route only; `vrsky_auth_limited_total` names it as
+`oidc_login`, `verify_email` or `reset_password`. To see what is going on:
 
 ```bash
 kubectl logs -n vrsky-platform deploy/vrsky-management-api --since=1h | grep "Sign-in attempts blocked"

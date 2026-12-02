@@ -54,6 +54,9 @@ const (
 	oidcSlugCookie     = "vrsky_oidc_slug"
 	sessionCookieName  = "vrsky_session"
 	oidcCookieTTL      = 10 * time.Minute
+	// oidcErrorMax is how much of the provider's error= value goes into
+	// the security log.
+	oidcErrorMax = 64
 )
 
 // providerCache memoises the network call go-oidc makes to fetch
@@ -108,6 +111,17 @@ func (h *Handler) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	slug := r.PathValue("slug")
 
+	// A failed discovery writes a row, so failures are limited per address,
+	// in the bucket the callback uses: spent first, handed back once the
+	// redirect to the provider is ready. See auth_limit.go.
+	limits := h.authLimits
+	now := limits.now()
+	addr := clientAddr(r)
+	if wait, ok, first := limits.oidc.Take(addr, now); !ok {
+		h.refuseLimited(w, r, "oidc_login", "address", addr, "", wait, first)
+		return
+	}
+
 	cfg, err := h.repo.GetOIDCConfigByTenantSlug(ctx, slug)
 	if err != nil {
 		_ = writeError(w, http.StatusNotFound, "OIDCNotConfigured",
@@ -156,6 +170,7 @@ func (h *Handler) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
 		oidc.Nonce(nonce),
 	)
+	limits.oidc.Refund(addr, now)
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
@@ -164,10 +179,24 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 
+	// Anyone can call this with junk, and most failures below write a row,
+	// so failures are limited per address like login's: spent before any
+	// check, so every failure path counts, and handed back once the session
+	// exists. See auth_limit.go.
+	limits := h.authLimits
+	attempt := limits.now()
+	addr := clientAddr(r)
+	if wait, ok, first := limits.oidc.Take(addr, attempt); !ok {
+		h.refuseLimited(w, r, "oidc_login", "address", addr, "", wait, first)
+		return
+	}
+
 	// 1. Provider may report an error directly (user denied, config off).
+	// The value is the caller's; the row gets at most oidcErrorMax
+	// characters of it (an OAuth error code is a short word).
 	if errMsg := q.Get("error"); errMsg != "" {
 		h.logAuthEvent(ctx, r, nil, "", "oidc_login", "failed",
-			stringPtr("idp returned error: "+errMsg))
+			stringPtr("idp returned error: "+auditText(errMsg, oidcErrorMax)))
 		_ = writeError(w, http.StatusUnauthorized, "Unauthorized",
 			"sign-in cancelled or rejected: "+errMsg, nil)
 		return
@@ -315,6 +344,7 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	clearCookie(w, oidcSlugCookie)
 	setSessionCookie(w, rawToken, session.ExpiresAt)
 
+	limits.oidc.Refund(addr, attempt)
 	h.logAuthEvent(ctx, r, &user.ID, email, "oidc_login", "success", nil)
 
 	// Land the user on the dashboard. The UI may parse this into a state

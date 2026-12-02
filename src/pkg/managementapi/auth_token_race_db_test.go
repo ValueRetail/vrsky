@@ -351,6 +351,9 @@ func TestTokenRaceDB_HandlersLogOneSuccess(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := newAuthEventsEnv(t)
+			// Hundreds of uses of one link from one address: this is about
+			// the race, so the per-address limits (#770) are off.
+			e.h.SetAuthLimits(newAuthLimits(0, 0))
 			warmPool(t, e.db, c.workers*2)
 			for round := range c.rounds {
 				raw := c.token(e)
