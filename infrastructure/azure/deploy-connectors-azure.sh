@@ -62,6 +62,64 @@ ensure_file_api_secret() {
     --from-literal=producer_token="$(openssl rand -hex 32)" \
     --from-literal=consumer_token="$(openssl rand -hex 32)"
 }
+
+# The shared token the management API sends to the connectors' editor
+# endpoints (Test Connection, sample data, schema discovery; #753, #889).
+# Since #753 those endpoints answer only a request carrying it, so a cluster
+# without it has the builder's editor calls refused. Created here once and
+# never rotated: an existing Secret is left as it is.
+#
+# The token goes through a variable and is checked before the create: in
+# --from-literal=x="$(openssl …)" a failed substitution does not stop set -e,
+# and a Secret with an empty token would then be kept forever. Never printed.
+ensure_worker_aux_secret() {
+  if kubectl -n "$NS" get secret worker-aux-token >/dev/null 2>&1; then
+    return
+  fi
+  echo "==> creating worker-aux-token secret"
+  [ -n "${DRY_RUN:-}" ] && return
+  local token
+  token="$(openssl rand -hex 32)"
+  if ! [[ "$token" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "ERROR: could not generate the worker-aux-token value (openssl rand -hex 32); nothing created" >&2
+    return 1
+  fi
+  kubectl -n "$NS" create secret generic worker-aux-token \
+    --from-literal=token="$token" >/dev/null
+  echo "    created"
+}
+
+# Connectors that serve an editor endpoint (/test-connection/, /sample-data/,
+# /schema/) on their aux port, and so need WORKER_AUX_TOKEN. Only these get
+# it: anything holding the token can call every worker's editor endpoints.
+# TestWorkerAuxTokenReachesEveryEditorConnector derives this list from the
+# code (src/cmd/*) and fails when they differ.
+EDITOR_CONNECTORS="
+api-consumer brightpearl-consumer business-central-consumer
+cloud-storage-consumer db-consumer db-producer file-consumer kafka-consumer
+nats-consumer rabbitmq-consumer salesforce-consumer sap-s4hana-consumer
+sftp-consumer sitoo-consumer visma-consumer webhook-consumer
+"
+
+# aux_token_env <name> — WORKER_AUX_TOKEN for an editor connector. Optional:
+# without the Secret the pod still starts and runs its pipelines, and the
+# editor endpoints refuse every call and say so in the log (fail closed in
+# pkg/workerauth). A required ref would stop the whole connector instead.
+aux_token_env() {
+  local c
+  for c in $EDITOR_CONNECTORS; do
+    [ "$c" = "$1" ] || continue
+    cat <<EOF
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
+EOF
+    return
+  done
+}
 FILES_SIZE="${FILES_SIZE:-50Gi}"
 # The webhook consumer's edge mTLS port (#454): ingress-nginx proxies the mTLS
 # webhook host here. 9101 is the direct-TLS port in Docker Compose; this is a
@@ -414,6 +472,7 @@ ${affinity:+$affinity
               key: secretkey
 EOF
   extra_env "$name"
+  aux_token_env "$name"
   if [ -n "$port" ]; then
     cat <<EOF
         - name: WORKER_HTTP_PORT
@@ -502,6 +561,8 @@ fi
 # Before applying: the file connectors mount worker-file-api, so a missing
 # secret would leave them stuck in CreateContainerConfigError.
 ensure_file_api_secret
+# And the editor token, so the connectors restarted below start with it.
+ensure_worker_aux_secret
 
 echo ">>> validating $MANIFEST"
 kubectl apply --dry-run=client -f "$MANIFEST" >/dev/null

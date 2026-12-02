@@ -60,6 +60,41 @@ Manifests live under `infrastructure/kubernetes/`. See the detailed
 the kube-prometheus monitoring stack, and the Loki/Tempo wiring. Once
 installed, production updates itself from `main`: see [Deploying](deploy.md).
 
+### The `worker-aux-token` Secret
+
+The management API and the connectors that serve the builder's editor
+endpoints (Test Connection, sample data, schema discovery) share a token,
+`WORKER_AUX_TOKEN`, from the Secret `worker-aux-token` (key `token`) in
+`vrsky-platform`. The connectors answer those endpoints only when the API's
+call carries it (#753), so no other pod in the cluster can use them.
+
+- `deploy-connectors-azure.sh` creates the Secret on its first run, from
+  `openssl rand -hex 32`, before it applies the connectors. It never prints
+  the value and never replaces an existing Secret. `deploy-azure.sh` does
+  the same before it applies the management API on a rebuild.
+- The connectors that get it are `EDITOR_CONNECTORS` in that script; a test
+  keeps the list equal to the code. The management API gets it from
+  `infrastructure/kubernetes/management-api/deployment.yaml`.
+- The reference is optional. Without the Secret every pod still starts and
+  pipelines run; only the editor calls are refused, with a log line naming
+  `WORKER_AUX_TOKEN`.
+- The deploy pipeline rolls the management API by image only, so on a
+  running cluster its env entry has to be added once by hand, after the
+  Secret exists:
+
+  ```bash
+  kubectl -n vrsky-platform patch deploy vrsky-management-api --type=json -p \
+    '[{"op":"add","path":"/spec/template/spec/containers/0/env/-","value":{"name":"WORKER_AUX_TOKEN","valueFrom":{"secretKeyRef":{"name":"worker-aux-token","key":"token","optional":true}}}}]'
+  ```
+
+  Check first that it isn't there already
+  (`kubectl -n vrsky-platform get deploy vrsky-management-api -o yaml | grep WORKER_AUX_TOKEN`);
+  the patch adds a second entry if it is.
+- To rotate, delete the Secret, run `deploy-connectors-azure.sh` (it creates
+  a new one and restarts the connectors), then
+  `kubectl -n vrsky-platform rollout restart deploy/vrsky-management-api`.
+  Editor calls fail between the two restarts.
+
 ## Verify the install
 
 ```bash
