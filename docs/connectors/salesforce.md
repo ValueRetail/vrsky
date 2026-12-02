@@ -15,7 +15,10 @@ as messages.
 
 Config bullets:
 
-- `instance_url` — your org URL (e.g. `https://xxx.my.salesforce.com`).
+- `instance_url` — your org URL (e.g. `https://xxx.my.salesforce.com`). It
+  must be an https address on a Salesforce domain (a host under
+  `salesforce.com` or `force.com`) with no path; a start or a preview
+  with any other address is refused, since the OAuth token is sent there.
 - `oauth_grant_id` — the grant UUID from the OAuth providers page.
 - `object` — the Salesforce object to query (e.g. `Account`).
 - `soql` — the SOQL query to run.
@@ -46,7 +49,7 @@ field used to match existing records.
 
 Config bullets:
 
-- `instance_url` — your org URL.
+- `instance_url` — your org URL, with the same rule as the source.
 - `oauth_grant_id` — the grant UUID.
 - `object` — the target object (e.g. `Contact`).
 - `operation` — `insert` (the default) or `upsert`.

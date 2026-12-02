@@ -494,17 +494,34 @@ the internet cannot reach them, but every pod in the cluster can.
 - The API sets `tenant_id` from the session on every body it forwards,
   replacing whatever the draft sent, so a draft cannot have a connector
   resolve another workspace's secret.
-- The API applies the URL rules a save applies (`pkg/safeurl`,
+- The API applies the URL rules a start applies (`pkg/safeurl`,
   `pkg/connectorurl`) before the connector is called. The connectors check
-  again at dial time.
+  again at dial time. The rules read a setting in any case
+  (`API_BASE_URL` is `api_base_url`), as the connectors' JSON decoding
+  does, and refuse a setting spelled twice.
+- Salesforce's `instance_url` gets the bearer token from the tenant's
+  OAuth grant, so it must be an https origin on a Salesforce domain: a host
+  under `salesforce.com` or `force.com` (My Domain, sandbox, developer and
+  scratch orgs, legacy instances, Lightning). The API checks it at start
+  and on every editor call, for both Salesforce connectors;
+  salesforce-consumer checks it again before every request. When
+  Salesforce answers with an error, the consumer reports the status and
+  Salesforce's error code, never the body. With `ALLOW_PRIVATE_UPSTREAMS`
+  a literal IP address or localhost is accepted too, for a local mock.
+  Government Cloud and China-hosted orgs are not on the list.
 - The connectors answer only a request carrying `WORKER_AUX_TOKEN` in
   `X-Worker-Aux-Token`, compared in constant time (`pkg/workerauth`). Without
   it they answer 401; with no token configured they refuse every call (503)
-  and log it at start. They send no CORS headers.
+  and log it at start. They send no CORS headers. The API and the
+  connectors log a warning at start when the token is docker-compose's dev
+  value.
 - The upstream address is built from the API's own tables and
-  `WORKER_ADDR_TEMPLATE`, never from the request.
+  `WORKER_ADDR_TEMPLATE`, never from the request. The API does not follow a
+  redirect from a worker, since net/http would forward the token header to
+  the new location.
 
-Not covered yet: Postgres, SFTP, Kafka and RabbitMQ hosts have no
+Not covered yet: salesforce-producer does not check `instance_url` itself
+(the API does, at start). Postgres, SFTP, Kafka and RabbitMQ hosts have no
 private-address rule, at test time or at run time, and the SSE `/events/`
 streams and data-converter's `/preview/` do not check the token (the API
 proxies them; the preview dials nothing and resolves no secret).

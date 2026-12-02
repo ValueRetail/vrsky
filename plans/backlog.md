@@ -1743,6 +1743,7 @@ Last updated 2026-10-28.
     ingress controller) reach ports 9100-9900 on the connector pods would be
     a second layer, and would cover the SSE `/events/` streams too. A
     manifest change, so a human reviews and applies it. Found in #753.
+    Filed as #884.
 
 234. **`/events/` and data-converter's `/preview/` without the token.** The
     SSE streams (file-consumer, db-consumer, db-producer, http-producer,
@@ -1750,7 +1751,7 @@ Last updated 2026-10-28.
     answer any pod in the cluster. The API is their only caller (it proxies
     both); `worker_events_proxy.go` and `ConverterPreview` could send
     `WORKER_AUX_TOKEN` and the workers check it like the editor endpoints.
-    Found in #753.
+    Found in #753. Filed as #885.
 
 235. **No private-address rule for Postgres, SFTP, Kafka and RabbitMQ
     hosts.** `pkg/safeurl` covers the HTTP connectors; the database, SFTP,
@@ -1759,7 +1760,9 @@ Last updated 2026-10-28.
     own Postgres. A dial-time check like `safeurl`'s (with an operator
     opt-out for customers whose systems sit on a private network that the
     cluster reaches) would close it. Changes what a saved pipeline may do,
-    so a human decides. Found in #753.
+    so a human decides. Salesforce's `instance_url`, which had no rule
+    either, is covered by #753's PR (a Salesforce domain, https). Found in
+    #753. Filed as #886.
 
 236. **The database editor endpoints ignore `password_secret_id`.**
     db-consumer's and db-producer's test-connection, sample-data and schema
@@ -1767,7 +1770,7 @@ Last updated 2026-10-28.
     stored secret probably fails Test Connection and the sample. Resolve it
     for the body's tenant (the API sets it from the session) the way the
     other connectors' sample handlers do. Not checked against a running
-    stack. Found in #753.
+    stack. Found in #753. Filed as #887.
 
 237. **Put `WORKER_AUX_TOKEN` in the manifests.** An
     `ensure_worker_aux_secret` in `deploy-connectors-azure.sh` that creates
@@ -1777,7 +1780,7 @@ Last updated 2026-10-28.
     `docs/operator/install.md`. Without it the token lives only in the
     cluster and a rebuild from git comes up with editor calls refused. A
     manifest change, so a PR with `agent:needs-human`; it should land with
-    or before #753's PR. Found in the #753 review.
+    or before #753's PR. Found in the #753 review. Filed as #889.
 
 238. **webhook-consumer's `/tunnel/` routes are open on every pod.**
     `/tunnel/start`, `/stop`, `/status` and `/register` are plain routes
@@ -1786,7 +1789,17 @@ Last updated 2026-10-28.
     and `/tunnel/register` POSTs to any `registration_url`. The builder only
     uses them when `appConfig.isDev`. Register them only behind a dev flag
     the manifests never set, or behind `RegisterInternalHTTPHandler`.
-    Found in the #753 review.
+    Found in the #753 review. Filed as #888.
+
+239. **The Salesforce destination does not check `instance_url` itself.**
+    Since #753 the API refuses a non-Salesforce `instance_url` at start for
+    both Salesforce connectors, and salesforce-consumer checks it again
+    before every call. salesforce-producer does not: a node saved before
+    the rule, or a start that bypasses the API, still sends the bearer
+    token wherever `instance_url` points, and its errors quote Salesforce's
+    answer. Add `connectorurl.Salesforce` in its `request`, and decide how a
+    refused URL is classed for delivery (dead-letter, not retry). Delivery
+    semantics, so its own PR. Found in #753.
 
 ## Human
 
@@ -1822,7 +1835,7 @@ Last updated 2026-10-28.
    `docs/operator/webhook-mtls.md`. Also say whether the cluster enforces
    NetworkPolicy (`az aks show --query networkProfile.networkPolicy`),
    which decides whether the optional policy there does anything.
-14. **Create `worker-aux-token` and give it to the API and the connectors**
+15. **Create `worker-aux-token` and give it to the API and the connectors**
    (#753), before that PR merges: without it production refuses Test
    Connection, sample data and schema discovery. The Secret, the env entry
    and the list of Deployments are in `docs/operator/install.md`

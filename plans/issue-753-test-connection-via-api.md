@@ -155,8 +155,9 @@ before this one.
 the token on `/events/` and `/preview/` (234), a private-address rule for
 Postgres/SFTP/Kafka/RabbitMQ hosts (235), the DB editor endpoints not
 resolving `password_secret_id` (236), the token in the manifests (237) and
-webhook-consumer's open `/tunnel/` routes (238). The operator step is human
-item 14.
+webhook-consumer's open `/tunnel/` routes (238), filed as #884-#889, and
+salesforce-producer's own `instance_url` check (239). The operator step is
+human item 15.
 
 (l) The database editors moved from `PropertyEditor.tsx` to
 `DatabaseConfigEditors.tsx` unchanged apart from the Test Connection call.
@@ -171,6 +172,38 @@ cap (file samples are up to 256 KB of file, JSON-escaped; discovery keeps
 `params`, since a full URL in `path` replaces `base_url`. Every key that
 `encoding/json` would read as `tenant_id` (any case) is dropped before the
 session's is set, rather than relying on key order.
+
+(n) Second review round:
+
+- Salesforce `instance_url` had no URL rule anywhere. salesforce-consumer
+  sent the tenant's bearer token to whatever host the body named and quoted
+  the answer in its error. The code has no allowlist to reuse: pkg/oauth
+  only knows the login hosts. So `connectorurl.Salesforce` is new. It
+  requires an https origin (no path, user name, query or fragment) on a
+  host under `salesforce.com` or `force.com`. That covers My Domain
+  (`example.my.salesforce.com`, and the sandbox, develop, scratch, demo,
+  patch and trailblaze forms under `my.salesforce.com`), legacy instance
+  hosts (`na1.salesforce.com`) and Lightning (`example.lightning.force.com`).
+  Government Cloud and the Alibaba-hosted orgs use other domains and are
+  left out until someone needs them. `ALLOW_PRIVATE_UPSTREAMS` also admits
+  a literal IP or localhost, so a local mock works in tests and compose.
+  The API applies the rule at start, for both Salesforce connectors, and
+  on every editor call. salesforce-consumer applies it at start and before
+  every request, so a nextRecordsUrl appended to it is covered too. Its
+  error for a non-2xx answer is now the status plus Salesforce's
+  `errorCode` (checked against `^[A-Z][A-Z0-9_]{0,63}$`), never the body.
+  salesforce-producer gets no worker-side check here: a refused URL there
+  is a delivery decision (backlog 239).
+- The clients that call workers no longer follow redirects. net/http would
+  forward `X-Worker-Aux-Token` to the new location.
+- The URL rules read settings in any case, as the connectors' JSON decoding
+  does, and refuse a setting spelled twice. `foldedBlock` and `jsonFold`
+  mirror encoding/json's key folding.
+- The guard test walks `src/cmd` recursively. It matches `HandleFunc` and
+  `Handle` as well as the SDK calls, with or without the trailing slash,
+  through package constants, and pins the count at 23.
+- A warning is logged at start when `WORKER_AUX_TOKEN` is the compose dev
+  value: by the API, and once per worker through `Require`.
 
 ## Packages and directories
 
