@@ -17,7 +17,7 @@ import (
 // testHTTPClient is the client the management-api uses to reach worker aux
 // /test-connection (and equivalent) endpoints. The 10s timeout backs the #82
 // acceptance criterion ("returns within 10s or times out gracefully").
-var testHTTPClient = &http.Client{Timeout: 10 * time.Second}
+var testHTTPClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: refuseRedirect}
 
 // workerURL is a worker's aux endpoint, through WORKER_ADDR_TEMPLATE like
 // every other call the API makes to a worker: compose resolves bare service

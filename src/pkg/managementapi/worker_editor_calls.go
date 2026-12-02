@@ -24,10 +24,23 @@ const msgAPITokenUnset = "connector tests and previews are turned off: " +
 const msgTokenMismatch = "the connector refused this API's token: " +
 	workerauth.EnvToken + " must be the same on the management API and the connector"
 
+// msgRedirect is what the builder shows when a worker answered a redirect.
+const msgRedirect = "the connector answered with a redirect, which this API does not follow"
+
+// refuseRedirect is the CheckRedirect of every client that calls a worker.
+// The request carries X-Worker-Aux-Token, and net/http forwards custom
+// headers on a redirect, even to another host; a worker has no reason to
+// redirect, so the answer is taken as it is (workerRefusal reports it).
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // workerRefusal reports whether a worker answered with workerauth's refusal
-// (401: wrong or missing token; 503: none configured on the worker) and the
-// message to show for it. Any other status is the worker's own answer.
+// (401: wrong or missing token; 503: none configured on the worker) or with a
+// redirect, and the message to show for it. Any other status is the worker's
+// own answer.
 func workerRefusal(status int, body []byte) (string, bool) {
+	if status >= 300 && status < 400 {
+		return msgRedirect, true
+	}
 	switch status {
 	case http.StatusUnauthorized:
 		return msgTokenMismatch, true

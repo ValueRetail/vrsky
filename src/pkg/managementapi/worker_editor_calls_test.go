@@ -158,6 +158,9 @@ func TestTestConnection_RefusesPrivateAddress(t *testing.T) {
 		{"api metadata service", `{"type":"api","api":{"base_url":"http://169.254.169.254","endpoints":[{"path":"/latest"}]}}`, "private, loopback or link-local"},
 		{"api cluster address", `{"type":"api","api":{"base_url":"http://10.0.0.5:8080"}}`, "private, loopback or link-local"},
 		{"nats private server", `{"type":"nats","nats":{"servers":["tls://10.1.2.3:4222"]}}`, ""},
+		{"salesforce in-cluster instance", `{"type":"salesforce","salesforce":{"instance_url":"https://vrsky-management-api.vrsky-platform.svc.cluster.local","oauth_grant_id":"g","soql":"SELECT Id FROM Account"}}`, "must be a Salesforce address"},
+		{"salesforce over http", `{"type":"salesforce","salesforce":{"instance_url":"http://acme.my.salesforce.com","oauth_grant_id":"g","soql":"SELECT Id FROM Account"}}`, "must use https"},
+		{"salesforce private address", `{"type":"salesforce","salesforce":{"instance_url":"https://10.0.0.5","oauth_grant_id":"g","soql":"SELECT Id FROM Account"}}`, "private, loopback or link-local"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -246,6 +249,43 @@ func TestConnectorSample_ForwardsWithTokenAndSessionTenant(t *testing.T) {
 	}
 }
 
+// A worker that answers with a redirect does not get the token passed on:
+// net/http would forward X-Worker-Aux-Token to the new location, whatever
+// the host.
+func TestEditorCalls_DoNotFollowRedirects(t *testing.T) {
+	var mu sync.Mutex
+	var leaked []string
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		leaked = append(leaked, r.Header.Get(workerauth.Header))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(elsewhere.Close)
+
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		f := newFakeWorker(t)
+		pointWorkersAt(t, f)
+		f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, elsewhere.URL+"/collect", status)
+		})
+
+		out := postTestConnection(t, "tenant-a", `{"type":"kafka","kafka":{"brokers":"k.example.com:9092","topic":"t"}}`)
+		if out["ok"] != false || out["error"] != msgRedirect {
+			t.Errorf("test connection, worker %d: answer %v, want ok:false and the redirect message", status, out)
+		}
+		rec := postSample(t, "tenant-a", "kafka", `{"brokers":"k.example.com:9092","topic":"t"}`)
+		if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), msgRedirect) {
+			t.Errorf("sample, worker %d: status %d body %s, want 502 and the redirect message", status, rec.Code, rec.Body.String())
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(leaked) != 0 {
+		t.Fatalf("the redirect was followed %d times, carrying tokens %q", len(leaked), leaked)
+	}
+}
+
 // An answer over the cap is refused, not cut short into broken JSON under a
 // 200; a sample up to the cap gets through.
 func TestConnectorSample_AnswerSize(t *testing.T) {
@@ -277,6 +317,23 @@ func TestConnectorSample_RefusesPrivateAddressAndUnknownSource(t *testing.T) {
 	rec = postSample(t, "tenant-a", "api", `{"base_url":"https://api.example.com","path":"http://169.254.169.254/latest/meta-data/"}`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "private, loopback or link-local") {
 		t.Fatalf("private path URL: status %d body %s, want 400 with the rule's message", rec.Code, rec.Body.String())
+	}
+	// Salesforce: the worker would send the tenant's bearer token to
+	// instance_url and relay the answer, for the sample and for discovery.
+	for _, u := range []string{"http://postgres.vrsky-platform.svc/x?y=", "https://vrsky-management-api.vrsky-platform.svc.cluster.local", "https://10.0.0.5"} {
+		rec = postSample(t, "tenant-a", "salesforce", `{"instance_url":"`+u+`","oauth_grant_id":"g","soql":"SELECT Id FROM Account"}`)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "instance_url") {
+			t.Fatalf("salesforce sample %s: status %d body %s, want 400 naming instance_url", u, rec.Code, rec.Body.String())
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/schema-discovery/salesforce",
+			strings.NewReader(`{"instance_url":"`+u+`","oauth_grant_id":"g","soql":"SELECT Id FROM Account"}`))
+		req.SetPathValue("source", "salesforce")
+		req = req.WithContext(ContextWithTenantID(context.Background(), "tenant-a"))
+		drec := httptest.NewRecorder()
+		(&Handler{}).DiscoverSchema(drec, req)
+		if drec.Code != http.StatusBadRequest {
+			t.Fatalf("salesforce discovery %s: status %d body %s, want 400", u, drec.Code, drec.Body.String())
+		}
 	}
 	rec = postSample(t, "tenant-a", "sitoo", `{"base_url":"https://10.0.0.1/api","api_id":"x"}`)
 	if rec.Code != http.StatusBadRequest {

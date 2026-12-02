@@ -79,6 +79,7 @@ func main() {
 	if workerauth.Token() == "" {
 		appLog.Error(workerauth.EnvToken + " is not set: Test Connection, sample data and schema discovery are refused until it is (see docs/operator/install.md)")
 	}
+	workerauth.WarnIfDevToken(appLog)
 
 	logger.Printf("Starting %s v%s", config.ServiceName, config.Version)
 	logger.Printf("Listening on %s", config.ListenAddr)

@@ -251,7 +251,7 @@ func proxyToWorker(w http.ResponseWriter, r *http.Request, src schemaSource, bod
 		return
 	}
 
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout, CheckRedirect: refuseRedirect}).Do(req)
 	if err != nil {
 		_ = writeError(w, http.StatusBadGateway, "ConnectorUnreachable", "could not reach "+name, nil)
 		return

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 )
 
 // EnvToken names the shared token. The management API and every worker that
@@ -52,16 +53,42 @@ const (
 	MsgUnauthorized  = "this endpoint answers the management API only"
 )
 
+// DevToken is docker-compose.yml's default for WORKER_AUX_TOKEN. It is in
+// git, so a deployment that copied the compose file as a starting point has
+// a token anyone can read.
+const DevToken = "dev-worker-aux-token-change-me"
+
+// WarnIfDevToken logs a warning when WORKER_AUX_TOKEN is DevToken, and
+// reports whether it did. The management API calls it at start; a worker
+// gets it through Require.
+func WarnIfDevToken(logger *slog.Logger) bool {
+	if Token() != DevToken {
+		return false
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Warn(EnvToken + " is docker-compose's dev value; generate a real one for any non-local environment (openssl rand -hex 32)")
+	return true
+}
+
+// devWarned keeps a worker's dev-token warning to one line, however many
+// routes it registers.
+var devWarned sync.Once
+
 // Require wraps next so it runs only for a request carrying the token from
 // WORKER_AUX_TOKEN, read once here. pattern is only used in the log line.
 func Require(pattern string, next http.Handler, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	token := Token()
 	if token == "" {
-		if logger == nil {
-			logger = slog.Default()
-		}
 		logger.Error(EnvToken+" is not set: refusing every call to this editor endpoint",
 			"route", pattern)
+	}
+	if token == DevToken {
+		devWarned.Do(func() { WarnIfDevToken(logger) })
 	}
 	return requireToken(token, next)
 }
