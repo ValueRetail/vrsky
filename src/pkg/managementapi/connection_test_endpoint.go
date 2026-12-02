@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
+	"github.com/ValueRetail/vrsky/pkg/workerauth"
 )
 
 // testHTTPClient is the client the management-api uses to reach worker aux
@@ -19,11 +19,12 @@ import (
 // acceptance criterion ("returns within 10s or times out gracefully").
 var testHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
-func testWorkerURL(envKey, def string) string {
-	if v := os.Getenv(envKey); v != "" {
-		return v
-	}
-	return def
+// workerURL is a worker's aux endpoint, through WORKER_ADDR_TEMPLATE like
+// every other call the API makes to a worker: compose resolves bare service
+// names, AKS needs the vrsky- prefix and the namespace (#753). The address is
+// built from the constants below, never from the request.
+func workerURL(service string, port int, path string) string {
+	return fmt.Sprintf(workerAddrTemplate(), service, port) + path
 }
 
 func jsonString(v interface{}) string {
@@ -47,36 +48,34 @@ func buildTestTarget(typ, role string, raw map[string]json.RawMessage, tenantID 
 	switch typ {
 	case "database":
 		if role == "producer" {
-			return testWorkerURL("TEST_URL_DB_PRODUCER", "http://db-producer:9500") + "/test-connection/", sub("database"), true, ""
+			return workerURL("db-producer", 9500, "/test-connection/"), sub("database"), true, ""
 		}
-		return testWorkerURL("TEST_URL_DB_CONSUMER", "http://db-consumer:9300") + "/test-connection/", sub("database"), true, ""
+		return workerURL("db-consumer", 9300, "/test-connection/"), sub("database"), true, ""
 	case "sftp":
-		return testWorkerURL("TEST_URL_SFTP", "http://sftp-consumer:9210") + "/test-connection/", sub("sftp"), true, ""
+		return workerURL("sftp-consumer", 9210, "/test-connection/"), sub("sftp"), true, ""
 	case "kafka":
-		return testWorkerURL("TEST_URL_KAFKA", "http://kafka-consumer:9220") + "/test-connection/", sub("kafka"), true, ""
+		return workerURL("kafka-consumer", 9220, "/test-connection/"), sub("kafka"), true, ""
 	case "rabbitmq":
-		return testWorkerURL("TEST_URL_RABBITMQ", "http://rabbitmq-consumer:9230") + "/test-connection/", sub("rabbitmq"), true, ""
+		return workerURL("rabbitmq-consumer", 9230, "/test-connection/"), sub("rabbitmq"), true, ""
 	case "nats":
 		// tenant_id from the session lets the worker resolve stored secrets
-		// of a saved node; the worker port has no authentication of its own.
+		// of a saved node.
 		var nc map[string]json.RawMessage
 		if json.Unmarshal(sub("nats"), &nc) != nil || nc == nil {
 			nc = map[string]json.RawMessage{}
 		}
 		nc["tenant_id"], _ = json.Marshal(tenantID)
 		b, _ := json.Marshal(nc)
-		// Through WORKER_ADDR_TEMPLATE, so the default reaches the worker in
-		// AKS too, where services carry a vrsky- prefix.
-		return testWorkerURL("TEST_URL_NATS", fmt.Sprintf(workerAddrTemplate(), "nats-consumer", 9340)) + "/test-connection/", b, true, ""
+		return workerURL("nats-consumer", 9340, "/test-connection/"), b, true, ""
 	case "cloud_storage":
-		return testWorkerURL("TEST_URL_CLOUD", "http://cloud-storage-consumer:9240") + "/test-connection/", sub("cloud_storage"), true, ""
+		return workerURL("cloud-storage-consumer", 9240, "/test-connection/"), sub("cloud_storage"), true, ""
 	case "file":
 		var fc struct {
 			Path string `json:"path"`
 		}
 		_ = json.Unmarshal(sub("file"), &fc)
 		b, _ := json.Marshal(map[string]string{"path": fc.Path})
-		return testWorkerURL("TEST_URL_FILE", "http://file-consumer:9200") + "/sample-data/", b, true, ""
+		return workerURL("file-consumer", 9200, "/sample-data/"), b, true, ""
 	case "api":
 		var ac struct {
 			BaseURL   string                   `json:"base_url"`
@@ -104,7 +103,7 @@ func buildTestTarget(typ, role string, raw map[string]json.RawMessage, tenantID 
 			"auth_type":  authType,
 			"auth_value": jsonString(ep["auth_value"]),
 		})
-		return testWorkerURL("TEST_URL_API", "http://api-consumer:9800") + "/sample-data/", b, true, ""
+		return workerURL("api-consumer", 9800, "/sample-data/"), b, true, ""
 	case "salesforce":
 		var sf struct {
 			InstanceURL  string `json:"instance_url"`
@@ -120,7 +119,7 @@ func buildTestTarget(typ, role string, raw map[string]json.RawMessage, tenantID 
 			"api_version":    sf.APIVersion,
 			"soql":           sf.SOQL,
 		})
-		return testWorkerURL("TEST_URL_SALESFORCE", "http://salesforce-consumer:9250") + "/schema/", b, true, ""
+		return workerURL("salesforce-consumer", 9250, "/schema/"), b, true, ""
 	case "http":
 		return "", nil, false, "An inbound HTTP webhook can't be tested before deploy — deploy the pipeline and send it a request."
 	default:
@@ -181,9 +180,25 @@ func (h *Handler) TestConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The URL rules a save or start would apply (safeurl, connectorurl),
+	// before any worker dials anything (#753). The workers check again at
+	// dial time, which is the check that sees where a host name resolves.
+	if msg := draftURLError(role, typ, raw); msg != "" {
+		_ = writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": msg})
+		return
+	}
+
 	url, body, supported, hint := buildTestTarget(typ, role, raw, tenantID)
 	if !supported {
 		_ = writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": hint})
+		return
+	}
+	// The worker resolves stored secrets for the tenant_id in the body. It
+	// comes from the session, whatever the draft says, so a draft cannot
+	// name another workspace's secret (#753).
+	body, err = withTenant(body, tenantID)
+	if err != nil {
+		_ = writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "the connector settings must be a JSON object"})
 		return
 	}
 
@@ -195,6 +210,10 @@ func (h *Handler) TestConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if !workerauth.Set(req) {
+		_ = writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": msgAPITokenUnset})
+		return
+	}
 
 	resp, err := testHTTPClient.Do(req)
 	if err != nil {
@@ -208,6 +227,10 @@ func (h *Handler) TestConnection(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 
 	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if msg, refused := workerRefusal(resp.StatusCode, rb); refused {
+		_ = writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": msg})
+		return
+	}
 	var out map[string]interface{}
 	if err := json.Unmarshal(rb, &out); err != nil {
 		_ = writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": fmt.Sprintf("connector worker returned status %d", resp.StatusCode)})

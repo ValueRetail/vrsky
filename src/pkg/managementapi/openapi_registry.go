@@ -62,6 +62,8 @@ var apiRoutes = []apiRoute{
 	{"GET /api/v1/connections/{id}/workers/{worker}/events", "get", "/api/v1/connections/{id}/workers/{worker}/events", "Metrics", "Server-sent stream of a worker's live events for a connection (worker is one of file-consumer, http-producer, db-producer, data-converter, data-filter, remote-agent)", nil, nil},
 	{"GET /api/v1/sample-data/source", "get", "/api/v1/sample-data/source", "Metrics", "Fetch sample data from a source config", nil, nil},
 	{"POST /api/v1/schema-discovery/{source}", "post", "/api/v1/schema-discovery/{source}", "Metrics", "Discover a source's field schema (proxies the owning connector; source is the node config type, e.g. kafka, sftp)", nil, nil},
+	{"POST /api/v1/connector-sample/{source}", "post", "/api/v1/connector-sample/{source}", "Metrics", "Fetch a few records from a draft source config before deploy (proxies the owning connector; source is the node config type)", nil, nil},
+	{"POST /api/v1/converter-preview", "post", "/api/v1/converter-preview", "Metrics", "Run a converter's mappings on sample data without deploying (proxies data-converter)", nil, nil},
 
 	// --- Test data generation ---
 	{"POST /api/v1/connections/{id}/test-message", "post", "/api/v1/connections/{id}/test-message", "Test data", "Inject a single test message", nil, nil},

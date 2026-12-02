@@ -1,0 +1,93 @@
+package managementapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/ValueRetail/vrsky/pkg/workerauth"
+)
+
+// Shared by the builder's editor calls that this API forwards to a worker:
+// Test Connection (connection_test_endpoint.go), schema discovery and sample
+// data (schema_discovery_proxy.go). The worker endpoints answer only a
+// request carrying WORKER_AUX_TOKEN (pkg/workerauth, #753), and this API is
+// the one place that checks the session and the tenant before sending it.
+
+// msgAPITokenUnset is what the builder shows when this API has no token to
+// send. Fail closed: the call is not made, since the worker would refuse it.
+const msgAPITokenUnset = "connector tests and previews are turned off: " +
+	workerauth.EnvToken + " is not set on the management API"
+
+// msgTokenMismatch is what the builder shows when a worker refused the token.
+const msgTokenMismatch = "the connector refused this API's token: " +
+	workerauth.EnvToken + " must be the same on the management API and the connector"
+
+// workerRefusal reports whether a worker answered with workerauth's refusal
+// (401: wrong or missing token; 503: none configured on the worker) and the
+// message to show for it. Any other status is the worker's own answer.
+func workerRefusal(status int, body []byte) (string, bool) {
+	switch status {
+	case http.StatusUnauthorized:
+		return msgTokenMismatch, true
+	case http.StatusServiceUnavailable:
+		var out struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &out) == nil && out.Error == workerauth.MsgNotConfigured {
+			return out.Error, true
+		}
+	}
+	return "", false
+}
+
+// withTenant sets tenant_id in a JSON object body to the session's tenant,
+// replacing any value the caller sent. The workers resolve stored secrets for
+// that tenant, so it must never come from the request.
+func withTenant(body []byte, tenantID string) ([]byte, error) {
+	m := map[string]json.RawMessage{}
+	if len(strings.TrimSpace(string(body))) > 0 {
+		if err := json.Unmarshal(body, &m); err != nil {
+			return nil, err
+		}
+		if m == nil { // the body was JSON null
+			m = map[string]json.RawMessage{}
+		}
+	}
+	t, err := json.Marshal(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	m["tenant_id"] = t
+	return json.Marshal(m)
+}
+
+// draftURLError applies the URL rules a save or start applies (#616, #639,
+// #708: pkg/safeurl and pkg/connectorurl) to a draft that is about to be
+// tested or sampled, and returns the first problems as one message, or "".
+// raw is the node config as the builder holds it: {"type": …, "<type>": {…}}.
+func draftURLError(role, configType string, raw map[string]json.RawMessage) string {
+	node := &Node{ID: "draft", Type: role}
+	var errs []string
+	switch {
+	case configType == "api" && role == "consumer":
+		errs = append(errs, validateAPIConsumerURLs(node, raw)...)
+	case configType == "http" && role == "producer":
+		errs = append(errs, validateHTTPProducerURL(node, raw)...)
+	case configType == "sitoo":
+		errs = append(errs, validateSitooBaseURL(node, raw)...)
+	case configType == "visma":
+		errs = append(errs, validateVismaURLs(node, raw)...)
+	}
+	errs = append(errs, validateConnectorURLs(node, configType, raw)...)
+	if len(errs) == 0 {
+		return ""
+	}
+	// The save-time messages name the node; a draft has none.
+	prefix := fmt.Sprintf("node %s (%s): ", node.ID, configType)
+	for i, e := range errs {
+		errs[i] = strings.TrimPrefix(e, prefix)
+	}
+	return strings.Join(errs, "; ")
+}

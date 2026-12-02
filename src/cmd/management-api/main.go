@@ -32,6 +32,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/orchestrator"
 	"github.com/ValueRetail/vrsky/pkg/promquery"
 	"github.com/ValueRetail/vrsky/pkg/tracing"
+	"github.com/ValueRetail/vrsky/pkg/workerauth"
 )
 
 // fatal logs a fatal startup error at ERROR level (so {level="error"} queries
@@ -71,6 +72,12 @@ func main() {
 	// canonical dev key is the literal repeated nibbles "0123456789abcdef".
 	if keyHex == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
 		appLog.Warn("ENCRYPTION_KEY is the documented dev value; generate a real key for any non-local environment (openssl rand -hex 32)")
+	}
+	// The connector editor calls (Test Connection, sample data, schema
+	// discovery) carry this token to the workers, which refuse them without
+	// it (#753). Not fatal: the rest of the API works without them.
+	if workerauth.Token() == "" {
+		appLog.Error(workerauth.EnvToken + " is not set: Test Connection, sample data and schema discovery are refused until it is (see docs/operator/install.md)")
 	}
 
 	logger.Printf("Starting %s v%s", config.ServiceName, config.Version)

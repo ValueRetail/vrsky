@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/ValueRetail/vrsky/pkg/workerauth"
 )
 
 func TestBuildTestTarget_Dispatch(t *testing.T) {
@@ -62,7 +64,8 @@ func TestTestConnection_RelaysWorkerResult(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true,"sample":["customers"]}`))
 	}))
 	defer worker.Close()
-	t.Setenv("TEST_URL_DB_CONSUMER", worker.URL)
+	t.Setenv(workerAddrTemplateEnv, worker.URL+"/%s/%d")
+	t.Setenv(workerauth.EnvToken, testAuxToken)
 
 	h := &Handler{} // TestConnection touches no Handler fields (no DB write).
 	body := `{"type":"database","role":"consumer","database":{"host":"h","table":"customers"}}`
@@ -75,8 +78,8 @@ func TestTestConnection_RelaysWorkerResult(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
-	if gotPath != "/test-connection/" {
-		t.Errorf("worker path = %q, want /test-connection/", gotPath)
+	if gotPath != "/db-consumer/9300/test-connection/" {
+		t.Errorf("worker path = %q, want db-consumer's /test-connection/", gotPath)
 	}
 	var resp map[string]interface{}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {

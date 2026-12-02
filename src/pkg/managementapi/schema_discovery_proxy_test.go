@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/ValueRetail/vrsky/pkg/workerauth"
 )
 
 func newDiscoveryRequest(t *testing.T, tenantID, source, body string) *http.Request {
@@ -24,6 +26,8 @@ func pointSourceAt(t *testing.T, source string, srv *httptest.Server, path strin
 	host, port := splitTestServer(t, srv)
 	orig, existed := schemaSources[source]
 	schemaSources[source] = schemaSource{service: host, port: port, path: path}
+	// The workers answer only a call carrying the internal token (#753).
+	t.Setenv(workerauth.EnvToken, testAuxToken)
 	t.Cleanup(func() {
 		if existed {
 			schemaSources[source] = orig

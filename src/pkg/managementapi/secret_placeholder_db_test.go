@@ -14,6 +14,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/testdb"
+	"github.com/ValueRetail/vrsky/pkg/workerauth"
 )
 
 // Against a real database, with a real stored secret: a {secret:} placeholder
@@ -55,7 +56,8 @@ func TestSecretPlaceholderDB_SaveStartAndTestRefuse(t *testing.T) {
 		t.Error("Test Connection called the worker")
 	}))
 	defer dead.Close()
-	t.Setenv("TEST_URL_NATS", dead.URL)
+	t.Setenv(workerAddrTemplateEnv, dead.URL+"/%s/%d")
+	t.Setenv(workerauth.EnvToken, testAuxToken)
 
 	h := NewHandler(repo, NewValidator())
 	h.SetDB(db)

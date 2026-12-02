@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ValueRetail/vrsky/pkg/workerauth"
 )
 
 // A stored secret may be referenced only from a credential setting (#853).
@@ -100,8 +102,8 @@ func TestTestConnection_PlaceholderRefusedBeforeTheWorker(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer worker.Close()
-	t.Setenv("TEST_URL_NATS", worker.URL)
-	t.Setenv("TEST_URL_SFTP", worker.URL)
+	t.Setenv(workerAddrTemplateEnv, worker.URL+"/%s/%d")
+	t.Setenv(workerauth.EnvToken, testAuxToken)
 
 	h := NewHandler(nil, NewValidator())
 	post := func(body string) map[string]any {
