@@ -134,7 +134,7 @@ func (c *natsConsumer) Configure(ctx context.Context, res *sdk.Resources) error 
 	if c.publishTimeout == 0 {
 		c.publishTimeout = publishTimeout
 	}
-	c.RegisterHTTPHandler("/test-connection/", c.handleTestConnection())
+	c.RegisterInternalHTTPHandler("/test-connection/", c.handleTestConnection())
 	res.Health.SetReady(true)
 	return nil
 }

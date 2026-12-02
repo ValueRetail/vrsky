@@ -94,8 +94,8 @@ func (c *rabbitConsumer) Configure(ctx context.Context, res *sdk.Resources) erro
 	if c.sample == nil {
 		c.sample = realRabbitSample
 	}
-	c.RegisterHTTPHandler("/test-connection/", c.handleTestConnection())
-	c.RegisterHTTPHandler("/sample-data/", c.handleSampleData())
+	c.RegisterInternalHTTPHandler("/test-connection/", c.handleTestConnection())
+	c.RegisterInternalHTTPHandler("/sample-data/", c.handleSampleData())
 	res.Health.SetReady(true)
 	return nil
 }

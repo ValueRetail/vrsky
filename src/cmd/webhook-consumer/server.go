@@ -302,14 +302,6 @@ func (s *webhookConsumer) webhookHandler(src certSource) http.HandlerFunc {
 // handleSampleData returns the last received webhook payload for a connection.
 func (s *webhookConsumer) handleSampleData() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-
 		path := strings.TrimPrefix(r.URL.Path, "/sample-data/")
 		connectionID := strings.TrimSuffix(path, "/")
 		if connectionID == "" {

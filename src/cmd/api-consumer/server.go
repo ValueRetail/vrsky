@@ -28,14 +28,6 @@ type SampleDataRequest struct {
 // stored, so no secret resolution is involved.
 func (s *apiConsumer) handleSampleData() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-
 		var req SampleDataRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
 			writeJSON(w, map[string]interface{}{"ok": false, "error": "Invalid request"})

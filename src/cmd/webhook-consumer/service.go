@@ -116,7 +116,7 @@ func (s *webhookConsumer) Configure(ctx context.Context, res *sdk.Resources) err
 	}
 
 	s.RegisterHTTPHandler("/webhook/", s.handleWebhook())
-	s.RegisterHTTPHandler("/sample-data/", s.handleSampleData())
+	s.RegisterInternalHTTPHandler("/sample-data/", s.handleSampleData())
 	s.RegisterHTTPHandler("/tunnel/start", s.handleTunnelStart())
 	s.RegisterHTTPHandler("/tunnel/stop", s.handleTunnelStop())
 	s.RegisterHTTPHandler("/tunnel/status", s.handleTunnelStatus())

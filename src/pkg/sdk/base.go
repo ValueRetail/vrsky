@@ -13,6 +13,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/component"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
+	"github.com/ValueRetail/vrsky/pkg/workerauth"
 )
 
 // Resources are the wired dependencies the SDK runner hands a connector at
@@ -152,6 +153,15 @@ func (b *baseKit) RegisterHTTPHandler(pattern string, h http.Handler) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.routes = append(b.routes, httpRoute{pattern: pattern, handler: h})
+}
+
+// RegisterInternalHTTPHandler registers an aux-port handler that only the
+// management API may call: the editor endpoints (/test-connection/,
+// /sample-data/, /schema/) that dial a host from the body and resolve the
+// body's tenant's secrets. The request must carry the WORKER_AUX_TOKEN the API
+// sends (pkg/workerauth); without one configured, every call is refused (#753).
+func (b *baseKit) RegisterInternalHTTPHandler(pattern string, h http.Handler) {
+	b.RegisterHTTPHandler(pattern, workerauth.Require(pattern, h, b.Log()))
 }
 
 func (b *baseKit) httpRoutes() []httpRoute {

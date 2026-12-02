@@ -117,8 +117,8 @@ func (s *salesforceConsumer) Configure(ctx context.Context, res *sdk.Resources) 
 		}
 	}
 	// Aux HTTP endpoints for the UI's schema discovery / field mapping (#79).
-	s.RegisterHTTPHandler("/schema/", s.handleSchema())
-	s.RegisterHTTPHandler("/sample-data/", s.handleSampleData())
+	s.RegisterInternalHTTPHandler("/schema/", s.handleSchema())
+	s.RegisterInternalHTTPHandler("/sample-data/", s.handleSampleData())
 
 	res.Health.SetReady(true)
 	return nil
