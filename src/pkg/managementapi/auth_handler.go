@@ -740,6 +740,9 @@ func tokenFailure(err error) string {
 const (
 	auditEmailMax     = 255
 	auditUserAgentMax = 500
+	// auditErrorMax bounds error_reason (TEXT), which can carry text from
+	// outside: an identity provider's error body can be a megabyte (#770).
+	auditErrorMax = 512
 )
 
 // auditText makes a client-supplied value storable in auth_audit_log: valid
@@ -758,7 +761,7 @@ func auditText(s string, max int) string {
 // logAuthEvent logs an authentication event to the audit log
 func (h *Handler) logAuthEvent(ctx context.Context, r *http.Request, userID *string, email, eventType, status string, errorReason *string) {
 	if errorReason != nil {
-		errorReason = stringPtr(auditText(*errorReason, 0))
+		errorReason = stringPtr(auditText(*errorReason, auditErrorMax))
 	}
 	log := &AuthAuditLog{
 		UserID:      userID,

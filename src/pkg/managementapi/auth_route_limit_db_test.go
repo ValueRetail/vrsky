@@ -127,6 +127,24 @@ func TestRouteLimitDB_JunkWritesBoundedRows(t *testing.T) {
 			},
 		},
 		{
+			// The caller sets the login cookies itself, and the provider
+			// (which a workspace owner chooses) refuses the code at length.
+			name: "OIDC callback refused by the provider at length", eventType: "oidc_login", blockType: "oidc_login",
+			setup: func(t *testing.T, e *authEventsEnv) {
+				oidcSSOConfig(t, e, "sso-shop", newFakeIdP(t).URL)
+			},
+			send: func(e *authEventsEnv, client string) int {
+				req := from(e.request(http.MethodGet, "/api/v1/auth/oidc/callback?code=huge-error&state=s", nil), client)
+				for name, value := range map[string]string{oidcStateCookie: "s", oidcVerifierCookie: "v",
+					oidcNonceCookie: "n", oidcSlugCookie: "sso-shop"} {
+					req.AddCookie(&http.Cookie{Name: name, Value: value})
+				}
+				rec := httptest.NewRecorder()
+				e.h.HandleOIDCCallback(rec, req)
+				return rec.Code
+			},
+		},
+		{
 			// A configured workspace whose provider cannot be reached: each
 			// start tries discovery and writes a row.
 			name: "OIDC login start with an unreachable provider", eventType: "oidc_login", blockType: "oidc_login",
@@ -189,13 +207,14 @@ func TestRouteLimitDB_JunkWritesBoundedRows(t *testing.T) {
 				t.Fatal("another address was refused")
 			}
 
-			// No row holds more than a short provider error.
+			// No row is bigger than the cap, whatever the caller or its
+			// provider sent.
 			var longest int
 			if err := e.db.QueryRowContext(e.ctx, `SELECT coalesce(max(length(error_reason)), 0)
 				FROM auth_audit_log`).Scan(&longest); err != nil {
 				t.Fatal(err)
 			}
-			if longest > 200 {
+			if longest > auditErrorMax {
 				t.Errorf("an error_reason of %d characters is in the log", longest)
 			}
 		})
@@ -386,7 +405,12 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 		if err := r.ParseForm(); err != nil || r.PostForm.Get("code") != "good-code" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			description := ""
+			if r.PostForm.Get("code") == "huge-error" {
+				// A provider the caller runs can say as much as it likes.
+				description = strings.Repeat("y", 100_000)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": description})
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

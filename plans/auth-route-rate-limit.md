@@ -93,6 +93,12 @@ connector OAuth callback (`GET /api/v1/oauth/callback`) and
   `TEXT`). It is now cut to 64 characters (`auditText`), enough for every
   OAuth error code; the row size is part of what an attacker could fill the
   log with.
+- **Every `error_reason` capped at 512 characters** (`logAuthEvent`, from
+  the review). Sign-up is open, so anyone can own a workspace and point its
+  SSO at a server they run; the token exchange and discovery errors carry
+  that server's response body (up to 1 MiB through oauth2), and the caller
+  can set the login cookies itself. Ten such rows a minute per address
+  would still be gigabytes a day.
 
 ## Risks
 
@@ -118,7 +124,8 @@ connector OAuth callback (`GET /api/v1/oauth/callback`) and
 ## Files
 
 - `src/pkg/managementapi/auth_limit.go`: the buckets, metric help.
-- `src/pkg/managementapi/auth_handler.go`: verify-email, reset-password.
+- `src/pkg/managementapi/auth_handler.go`: verify-email, reset-password,
+  the `error_reason` cap in `logAuthEvent`.
 - `src/pkg/managementapi/auth_oidc.go`: OIDC login start and callback,
   `error=` cap.
 - Tests: `src/pkg/managementapi/auth_route_limit_db_test.go` (new);
@@ -126,6 +133,9 @@ connector OAuth callback (`GET /api/v1/oauth/callback`) and
   concurrent uses of one link from one address is a race test, not a limit
   test; its assertions are unchanged).
 - Docs: `docs/SECURITY.md` (limits section), `docs/operator/troubleshooting.md`.
+- `plans/backlog.md` item 242: the outbound SSO calls to a workspace
+  owner's issuer have no body limit or address check (found in review, out
+  of scope here).
 
 ## Verification
 

@@ -306,8 +306,8 @@ bucket (`pkg/failurelimit`).
 - Past the limit the answer is `429 RateLimited` with `Retry-After`; the
   block is logged and audited once when it starts, and refusals are counted
   in `vrsky_auth_limited_total{endpoint,scope}`.
-- Knobs: `AUTH_LOGIN_MAX_FAILURES` (login, and the verify-email,
-  reset-password and SSO rows), `AUTH_SIGNUP_MAX_ATTEMPTS` (sign-up and
+- Knobs: `AUTH_LOGIN_MAX_FAILURES` (login, change-password, and the
+  verify-email, reset-password and SSO rows), `AUTH_SIGNUP_MAX_ATTEMPTS` (sign-up and
   forgot-password per address); 0 = off. Counters are in memory per replica.
 
 Forgot-password is limited per address (the sign-up numbers) and per
@@ -331,7 +331,9 @@ through SSO at once is not blocked by its own successes. N junk requests
 from one address write at most 10 failure rows and one `blocked` row, then
 one of each per minute. The block row's `event_type` is the metric's
 endpoint: `verify_email`, `reset_password` or `oidc_login`. The provider's
-`error=` value on the callback goes into the row cut to 64 characters.
+`error=` value on the callback goes into the row cut to 64 characters, and
+every `error_reason` is cut to 512 (an identity provider's error body, which
+a workspace owner's own provider controls, used to go in whole).
 
 Not limited: `GET /api/v1/auth/oidc/{slug}/available` (writes no row),
 API-key and session-token checks (random secrets; guessing is not a
