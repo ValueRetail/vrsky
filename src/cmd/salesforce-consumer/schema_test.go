@@ -54,6 +54,7 @@ func TestHandleSchema(t *testing.T) {
 
 	c := &salesforceConsumer{
 		httpClient:   srv.Client(),
+		allowPrivate: true, // srv is a local mock (#753)
 		logger:       slog.Default(),
 		resolveToken: func(context.Context, string, string, bool) (string, error) { return "fake-token", nil },
 	}

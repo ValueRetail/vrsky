@@ -346,3 +346,49 @@ func TestBifrostCatalogueStartChecks(t *testing.T) {
 		t.Errorf("the operator's dev flag should allow a local Bifrost: %v", err)
 	}
 }
+
+// Salesforce (#753): both connectors send the tenant's OAuth bearer token to
+// instance_url, so it must be an https origin on a Salesforce domain.
+func TestValidateNodeConfigs_SalesforceURLs(t *testing.T) {
+	sf := func(instanceURL string) map[string]any {
+		return map[string]any{"instance_url": instanceURL, "oauth_grant_id": "g1", "soql": "SELECT Id FROM Account", "object": "Account"}
+	}
+	runConnectorURLCases(t, "salesforce", []connectorURLCase{
+		{name: "my domain", block: sf("https://acme.my.salesforce.com")},
+		{name: "sandbox", block: sf("https://acme--uat.sandbox.my.salesforce.com/")},
+
+		{name: "in-cluster service", block: sf("https://vrsky-management-api.vrsky-platform.svc.cluster.local"), wantErr: "salesforce.instance_url"},
+		{name: "in-cluster over http with a query", block: sf("http://postgres.vrsky-platform.svc/x?y="), wantErr: "must use https"},
+		{name: "private address", block: sf("https://10.0.0.5"), wantErr: "private"},
+		{name: "other public host", block: sf("https://example.com"), wantErr: "must be a Salesforce address"},
+		{name: "userinfo moves the host", block: sf("https://acme.my.salesforce.com:" + urlSecret + "@evil.example"), wantErr: "user name"},
+		{name: "missing", block: map[string]any{"oauth_grant_id": "g1", "soql": "SELECT Id FROM Account", "object": "Account"}, wantErr: "instance_url is required"},
+	})
+}
+
+// The connectors decode their settings into structs, and encoding/json
+// matches keys in any case, so the URL rules must read "API_BASE_URL" as
+// api_base_url. Two spellings of one key are refused: which one the
+// connector uses depends on their order in the document.
+func TestValidateNodeConfigs_URLKeysInAnyCase(t *testing.T) {
+	for _, tc := range []struct {
+		name, side, cfg, wantErr string
+	}{
+		{"sap API_BASE_URL", "consumer", `{"type":"sap_s4hana","sap_s4hana":{"service":"S","entity_set":"E","username":"u","password_secret_id":"s","API_BASE_URL":"https://10.0.0.5/odata"}}`, "private"},
+		{"business central Api_Base_Url", "producer", `{"type":"business_central","business_central":{"aad_tenant_id":"t","company_id":"c","client_id":"i","client_secret_secret_id":"s","entity":"items","Api_Base_Url":"https://127.0.0.1/api"}}`, "private"},
+		{"salesforce Instance_URL", "consumer", `{"type":"salesforce","salesforce":{"Instance_URL":"https://evil.example","oauth_grant_id":"g","soql":"SELECT Id FROM Account"}}`, "must be a Salesforce address"},
+		{"salesforce two spellings", "consumer", `{"type":"salesforce","salesforce":{"instance_url":"https://acme.my.salesforce.com","INSTANCE_URL":"https://evil.example","oauth_grant_id":"g","soql":"SELECT Id FROM Account"}}`, "set more than once"},
+		{"sitoo BASE_URL", "consumer", `{"type":"sitoo","sitoo":{"account_id":1,"site_id":2,"api_id":"x","BASE_URL":"https://10.0.0.1/v2"}}`, "private"},
+		{"visma Token_URL", "consumer", `{"type":"visma","visma":{"Token_URL":"https://169.254.169.254/token"}}`, "private"},
+		{"http URL", "producer", `{"type":"http","http":{"URL":"http://10.0.0.1/hook"}}`, "private"},
+		{"api block API", "consumer", `{"type":"api","api":{"base_url":"https://api.example.com","poll_interval":60},"API":{"base_url":"https://10.0.0.1"}}`, "set more than once"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "")
+			err := startOn(tc.side, tc.cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want one containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}

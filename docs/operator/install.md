@@ -42,6 +42,11 @@ as no `.env`. To override one, set it in `.env` (or in the shell, e.g.
   losing it makes them unrecoverable. In production it is required, with the
   same value on the management-API and every worker that resolves secrets.
   See the [encryption-at-rest checklist](encryption-at-rest.md).
+- **`WORKER_AUX_TOKEN`**: the shared token the management API sends to the
+  connectors' editor endpoints (Test Connection, sample data, schema
+  discovery), which answer nothing else. Compose falls back to a dev value
+  on every service that needs it. See [Production](#production-kubernetes)
+  for the cluster.
 - **`VRSKY_FILES_HOST_DIR`**: the host folder file pipelines read from,
   mounted at `/data/input` in the file connectors. Empty means the
   repository's `data/input`. Any path style works, Windows ones included;
@@ -66,7 +71,13 @@ The management API and the connectors that serve the builder's editor
 endpoints (Test Connection, sample data, schema discovery) share a token,
 `WORKER_AUX_TOKEN`, from the Secret `worker-aux-token` (key `token`) in
 `vrsky-platform`. The connectors answer those endpoints only when the API's
-call carries it (#753), so no other pod in the cluster can use them.
+call carries it (#753), so no other pod in the cluster can use them: any
+other caller gets 401. A connector without the token refuses every editor
+call (503) and logs `WORKER_AUX_TOKEN is not set: refusing every call to
+this editor endpoint` at start. The management API logs `WORKER_AUX_TOKEN
+is not set: Test Connection, sample data and schema discovery are refused
+until it is` and tells the builder which variable is missing. Both log a
+warning when the token is docker-compose's dev value.
 
 - `deploy-connectors-azure.sh` creates the Secret on its first run, before
   it applies the connectors: 32 random bytes as 64 hex characters, from
@@ -109,6 +120,9 @@ call carries it (#753), so no other pod in the cluster can use them.
   a new one and restarts the connectors), then
   `kubectl -n vrsky-platform rollout restart deploy/vrsky-management-api`.
   Editor calls fail between the two restarts.
+- To check: Test Connection on a draft Kafka or SFTP source in the builder
+  answers with the connector's result, not with a message about
+  `WORKER_AUX_TOKEN`.
 
 ## Verify the install
 

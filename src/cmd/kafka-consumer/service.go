@@ -104,8 +104,8 @@ func (k *kafkaConsumer) Configure(ctx context.Context, res *sdk.Resources) error
 	if k.sample == nil {
 		k.sample = realKafkaSample
 	}
-	k.RegisterHTTPHandler("/test-connection/", k.handleTestConnection())
-	k.RegisterHTTPHandler("/sample-data/", k.handleSampleData())
+	k.RegisterInternalHTTPHandler("/test-connection/", k.handleTestConnection())
+	k.RegisterInternalHTTPHandler("/sample-data/", k.handleSampleData())
 	res.Health.SetReady(true)
 	return nil
 }

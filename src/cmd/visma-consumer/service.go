@@ -102,7 +102,7 @@ func (c *vismaConsumer) Configure(ctx context.Context, res *sdk.Resources) error
 		c.httpClient = safeurl.NewClient(60*time.Second, c.allowPrivate)
 	}
 	// Aux endpoint for the UI's pre-deploy "show data structure" preview.
-	c.RegisterHTTPHandler("/sample-data/", c.handleSampleData())
+	c.RegisterInternalHTTPHandler("/sample-data/", c.handleSampleData())
 	res.Health.SetReady(true)
 	return nil
 }

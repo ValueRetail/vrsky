@@ -13,8 +13,22 @@ import (
 )
 
 // HTTP handlers served on the SDK auxiliary HTTP port (WORKER_HTTP_PORT, 9300 in
-// compose). Registered in Configure via RegisterHTTPHandler. /health is served
-// separately by the SDK on HEALTH_PORT.
+// compose). Registered in Configure; the editor endpoints (test-connection,
+// sample-data, schema) through RegisterInternalHTTPHandler, so only the
+// management API can call them. /health is served separately by the SDK on
+// HEALTH_PORT.
+
+// refuseNoHost answers 400 "host required" when host is empty and reports
+// whether it did. With no host, lib/pq dials this pod's own :5432 (#753).
+func refuseNoHost(w http.ResponseWriter, host string) bool {
+	if strings.TrimSpace(host) != "" {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": "host required"})
+	return true
+}
 
 // handleEvents is an SSE endpoint streaming this consumer's per-connection
 // activity to the UI.
@@ -70,14 +84,6 @@ func (s *dbConsumer) handleEvents() http.HandlerFunc {
 // handleTestConnection lets the UI verify source DB credentials before deploying.
 func handleTestConnection() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Tenant-ID")
-
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -86,6 +92,9 @@ func handleTestConnection() http.HandlerFunc {
 		var cfg SourceDBConfig
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if refuseNoHost(w, cfg.Host) {
 			return
 		}
 
@@ -149,15 +158,6 @@ func handleTestConnection() http.HandlerFunc {
 // handleSampleData returns a few rows from the configured source for preview.
 func handleSampleData() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-
 		var req struct {
 			Host     string `json:"host"`
 			Port     int    `json:"port"`
@@ -171,6 +171,9 @@ func handleSampleData() http.HandlerFunc {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if refuseNoHost(w, req.Host) {
 			return
 		}
 		if req.Port == 0 {
@@ -258,14 +261,6 @@ type schemaField struct {
 // lint:tenant-ok — connects to the user's source DB, not the management DB.
 func handleSchema() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -291,6 +286,9 @@ func handleSchema() http.HandlerFunc {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": "invalid JSON request body"})
+			return
+		}
+		if refuseNoHost(w, req.Host) {
 			return
 		}
 		if req.Table == "" {

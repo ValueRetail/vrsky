@@ -125,6 +125,47 @@ func TestBifrostCatalogue(t *testing.T) {
 	}
 }
 
+func TestSalesforce(t *testing.T) {
+	const notSF = "must be a Salesforce address"
+	tests := []struct {
+		name, url    string
+		allowPrivate bool
+		wantErr      string
+	}{
+		{"my domain", "https://acme.my.salesforce.com", false, ""},
+		{"trailing slash", "https://acme.my.salesforce.com/", false, ""},
+		{"sandbox", "https://acme--uat.sandbox.my.salesforce.com", false, ""},
+		{"developer edition", "https://acme-dev-ed.develop.my.salesforce.com", false, ""},
+		{"legacy instance", "https://na1.salesforce.com", false, ""},
+		{"lightning", "https://acme.lightning.force.com", false, ""},
+		{"upper case, trailing dot", "https://ACME.My.Salesforce.COM.", false, ""},
+
+		{"empty", "", false, "instance_url is required"},
+		{"http", "http://acme.my.salesforce.com", false, "must use https"},
+		{"in-cluster service", "https://vrsky-management-api.vrsky-platform.svc.cluster.local", false, notSF},
+		{"in-cluster, http, query", "http://postgres.vrsky-platform.svc/x?y=", false, "must use https"},
+		{"private address", "https://10.0.0.5", false, "private"},
+		{"metadata address", "https://169.254.169.254", false, "private"},
+		{"other public host", "https://example.com", false, notSF},
+		{"look-alike suffix", "https://acme.my.salesforce.com.evil.example", false, notSF},
+		{"look-alike label", "https://evilsalesforce.com", false, notSF},
+		{"registered domain alone", "https://salesforce.com", false, notSF},
+		{"userinfo moves the host", "https://acme.my.salesforce.com:" + secret + "@evil.example", false, "user name"},
+		{"query", "https://acme.my.salesforce.com/?k=" + secret, false, "query"},
+		{"path", "https://acme.my.salesforce.com/services/data", false, "no path"},
+
+		{"dev flag: local mock", "http://127.0.0.1:8091", true, ""},
+		{"dev flag: localhost", "http://localhost:8091", true, ""},
+		{"dev flag: still not any host", "http://example.com", true, notSF},
+		{"dev flag: still no cluster names", "http://postgres.vrsky-platform.svc", true, notSF},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			check(t, Salesforce(tt.url, tt.allowPrivate), tt.wantErr)
+		})
+	}
+}
+
 func TestSAP(t *testing.T) {
 	const host = "my347623.s4hana.ondemand.com"
 	basic := func(c SAPConfig) SAPConfig {

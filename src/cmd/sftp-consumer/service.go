@@ -145,8 +145,8 @@ func (s *sftpConsumer) Configure(ctx context.Context, res *sdk.Resources) error 
 	if s.checkpoints == nil {
 		s.checkpoints = checkpoint.NewPostgresStore(res.DB)
 	}
-	s.RegisterHTTPHandler("/test-connection/", s.handleTestConnection())
-	s.RegisterHTTPHandler("/sample-data/", s.handleSampleData())
+	s.RegisterInternalHTTPHandler("/test-connection/", s.handleTestConnection())
+	s.RegisterInternalHTTPHandler("/sample-data/", s.handleSampleData())
 	res.Health.SetReady(true)
 	return nil
 }

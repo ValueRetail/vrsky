@@ -279,7 +279,7 @@ func (s *fileConsumer) Configure(ctx context.Context, res *sdk.Resources) error 
 
 	s.RegisterHTTPHandler("/upload/", s.handleUpload())
 	s.RegisterHTTPHandler("/events/", s.handleEvents())
-	s.RegisterHTTPHandler("/sample-data/", s.handleSampleData())
+	s.RegisterInternalHTTPHandler("/sample-data/", s.handleSampleData())
 
 	res.Health.SetReady(true)
 	return nil

@@ -242,7 +242,7 @@ func (p *dbProducer) Configure(ctx context.Context, res *sdk.Resources) error {
 	// auxiliary HTTP port (WORKER_HTTP_PORT, 9500 in compose) via the
 	// custom-handler hook — the UI uses both.
 	p.RegisterHTTPHandler("/events/", p.eventsHandler())
-	p.RegisterHTTPHandler("/test-connection/", testConnectionHandler())
+	p.RegisterInternalHTTPHandler("/test-connection/", testConnectionHandler())
 
 	// Evict a connection's cached target pools on redeploy (#141).
 	p.nc = res.NATS
@@ -829,16 +829,16 @@ func (p *dbProducer) eventsHandler() http.HandlerFunc {
 // connection-test button).
 func testConnectionHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
 		var cfg TargetDBConfig
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		// With no host, lib/pq dials this pod's own :5432 (#753).
+		if strings.TrimSpace(cfg.Host) == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": "host required"})
 			return
 		}
 		if cfg.Port == 0 {

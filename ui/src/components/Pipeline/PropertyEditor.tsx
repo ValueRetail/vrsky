@@ -27,6 +27,8 @@ import * as tenantDataService from '../../services/tenantDataService'
 import type { TenantDataConnection, DataConnectionRequest } from '../../types/models'
 import { SchemaTree } from './SchemaTree'
 import { discoverSchema, type SchemaField } from './schemaDiscovery'
+import { fetchConnectorSample, previewConversion } from './connectorSample'
+import { DatabaseConsumerConfig, DatabaseProducerConfig } from './DatabaseConfigEditors'
 import { DIRECT_NO_SAMPLE } from './directSource'
 import { projectSchemaThroughFilter } from './schema'
 import { onKeyActivate, treeNodeKeyDown } from '../../utils/a11y'
@@ -869,337 +871,6 @@ function RabbitMQConfigEditor({
   )
 }
 
-// API Consumer configuration component
-// Minimal by default - just Base URL
-// Advanced options (poll interval, endpoints) expandable
-function DatabaseConsumerConfig({
-  config,
-  setConfig,
-  deployedConnectionId,
-}: {
-  config: Record<string, unknown>
-  setConfig: (config: Record<string, unknown>) => void
-  deployedConnectionId?: string
-}) {
-  const [testStatus, setTestStatus] = useState<{ ok?: boolean; error?: string; tables?: string[] } | null>(null)
-  const [testing, setTesting] = useState(false)
-
-  const dbConfig = (config.database as Record<string, unknown>) || {}
-  const host = (dbConfig.host as string) || ''
-  const port = (dbConfig.port as number) || 5432
-  const user = (dbConfig.user as string) || ''
-  const password = (dbConfig.password as string) || ''
-  const database = (dbConfig.database as string) || ''
-  const table = (dbConfig.table as string) || ''
-  const query = (dbConfig.query as string) || ''
-  const pollInterval = (dbConfig.poll_interval_seconds as number) || 0
-
-  const updateDB = (updates: Record<string, unknown>) => {
-    setConfig({
-      ...config,
-      database: { ...dbConfig, ...updates },
-    })
-  }
-
-  const testConnection = async () => {
-    setTesting(true)
-    setTestStatus(null)
-    try {
-      const resp = await fetch('http://localhost:9300/test-connection/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host, port, user, password, database, table }),
-      })
-      const data = await resp.json()
-      setTestStatus(data)
-    } catch {
-      setTestStatus({ ok: false, error: 'Cannot reach db-consumer service. Is it running?' })
-    }
-    setTesting(false)
-  }
-
-  return (
-    <div className="space-y-3">
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 100px', gap: '8px' }}>
-        <StyledInput
-          label="Host"
-          placeholder="localhost or db.example.com"
-          value={host}
-          onChange={(v) => updateDB({ host: v })}
-        />
-        <StyledInput
-          label="Port"
-          placeholder="5432"
-          value={String(port)}
-          onChange={(v) => updateDB({ port: parseInt(v) || 5432 })}
-        />
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-        <StyledInput
-          label="Username"
-          placeholder="postgres"
-          value={user}
-          onChange={(v) => updateDB({ user: v })}
-        />
-        <SecretInput
-          label="Password"
-          placeholder="••••••••"
-          field="password"
-          config={dbConfig}
-          defaultSecretName={`pg-pwd-${host || 'db'}`}
-          onChange={(patch) => updateDB(patch)}
-        />
-      </div>
-      <StyledInput
-        label="Database"
-        placeholder="my_database"
-        value={database}
-        onChange={(v) => updateDB({ database: v })}
-      />
-
-      <button
-        onClick={testConnection}
-        disabled={testing || !host || !database || !user}
-        style={{
-          width: '100%',
-          padding: '8px 12px',
-          backgroundColor: testing ? '#9ca3af' : '#2563eb',
-          color: '#fff',
-          border: 'none',
-          borderRadius: '6px',
-          fontSize: '13px',
-          fontWeight: 600,
-          cursor: testing ? 'not-allowed' : 'pointer',
-        }}
-      >
-        {testing ? 'Testing...' : 'Test Connection'}
-      </button>
-
-      {testStatus && (
-        <div style={{
-          padding: '8px 12px',
-          borderRadius: '6px',
-          fontSize: '12px',
-          backgroundColor: testStatus.ok ? '#f0fdf4' : '#fef2f2',
-          border: `1px solid ${testStatus.ok ? '#bbf7d0' : '#fecaca'}`,
-          color: testStatus.ok ? '#166534' : '#991b1b',
-        }}>
-          {testStatus.ok ? (
-            <>
-              <strong>Connected!</strong>
-              {testStatus.tables && testStatus.tables.length > 0 && (
-                <div style={{ marginTop: '4px' }}>
-                  Tables: {testStatus.tables.join(', ')}
-                </div>
-              )}
-            </>
-          ) : (
-            <>{testStatus.error}</>
-          )}
-        </div>
-      )}
-
-      {testStatus?.ok && testStatus.tables && testStatus.tables.length > 0 ? (
-        <StyledSelect
-          label="Table"
-          value={table}
-          onChange={(v) => updateDB({ table: v, query: '' })}
-          options={[
-            { value: '', label: 'Select a table...' },
-            ...testStatus.tables.map((t) => ({ value: t, label: t })),
-          ]}
-        />
-      ) : (
-        <StyledInput
-          label="Table"
-          placeholder="users"
-          value={table}
-          onChange={(v) => updateDB({ table: v })}
-        />
-      )}
-
-      <StyledInput
-        label="Custom Query (optional, overrides table)"
-        placeholder="SELECT * FROM users WHERE active = true"
-        value={query}
-        onChange={(v) => updateDB({ query: v })}
-      />
-
-      <StyledInput
-        label="Poll Interval (seconds, 0 = one-shot)"
-        placeholder="0"
-        value={String(pollInterval)}
-        onChange={(v) => updateDB({ poll_interval_seconds: parseInt(v) || 0 })}
-      />
-
-      {deployedConnectionId ? (
-        <div className="p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-md">
-          <p className="text-xs text-green-600 dark:text-green-300">
-            Pipeline deployed. The database consumer is running and publishing rows to NATS.
-          </p>
-        </div>
-      ) : (
-        <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">
-          Configure the source database, then deploy the pipeline to start pulling data.
-        </p>
-      )}
-    </div>
-  )
-}
-
-function DatabaseProducerConfig({
-  config,
-  setConfig,
-}: {
-  config: Record<string, unknown>
-  setConfig: (config: Record<string, unknown>) => void
-}) {
-  const [testStatus, setTestStatus] = useState<{ ok?: boolean; error?: string; tables?: string[] } | null>(null)
-  const [testing, setTesting] = useState(false)
-
-  const dbConfig = (config.database as Record<string, unknown>) || {}
-  const host = (dbConfig.host as string) || ''
-  const port = (dbConfig.port as number) || 5432
-  const user = (dbConfig.user as string) || ''
-  const password = (dbConfig.password as string) || ''
-  const database = (dbConfig.database as string) || ''
-  const table = (dbConfig.table as string) || ''
-  const mode = (dbConfig.mode as string) || 'create_insert'
-
-  const updateDB = (updates: Record<string, unknown>) => {
-    setConfig({
-      ...config,
-      database: { ...dbConfig, ...updates },
-    })
-  }
-
-  const testConnection = async () => {
-    setTesting(true)
-    setTestStatus(null)
-    try {
-      const resp = await fetch('http://localhost:9500/test-connection/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host, port, user, password, database }),
-      })
-      const data = await resp.json()
-      setTestStatus(data)
-    } catch {
-      setTestStatus({ ok: false, error: 'Cannot reach db-producer service. Is it running?' })
-    }
-    setTesting(false)
-  }
-
-  return (
-    <div className="space-y-3">
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 100px', gap: '8px' }}>
-        <StyledInput
-          label="Host"
-          placeholder="localhost or db.example.com"
-          value={host}
-          onChange={(v) => updateDB({ host: v })}
-        />
-        <StyledInput
-          label="Port"
-          placeholder="5432"
-          value={String(port)}
-          onChange={(v) => updateDB({ port: parseInt(v) || 5432 })}
-        />
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-        <StyledInput
-          label="Username"
-          placeholder="postgres"
-          value={user}
-          onChange={(v) => updateDB({ user: v })}
-        />
-        <SecretInput
-          label="Password"
-          placeholder="••••••••"
-          field="password"
-          config={dbConfig}
-          defaultSecretName={`pg-pwd-${host || 'db'}`}
-          onChange={(patch) => updateDB(patch)}
-        />
-      </div>
-      <StyledInput
-        label="Database"
-        placeholder="my_database"
-        value={database}
-        onChange={(v) => updateDB({ database: v })}
-      />
-
-      <button
-        onClick={testConnection}
-        disabled={testing || !host || !database || !user}
-        style={{
-          width: '100%',
-          padding: '8px 12px',
-          backgroundColor: testing ? '#9ca3af' : '#2563eb',
-          color: '#fff',
-          border: 'none',
-          borderRadius: '6px',
-          fontSize: '13px',
-          fontWeight: 600,
-          cursor: testing ? 'not-allowed' : 'pointer',
-        }}
-      >
-        {testing ? 'Testing...' : 'Test Connection'}
-      </button>
-
-      {testStatus && (
-        <div style={{
-          padding: '8px 12px',
-          borderRadius: '6px',
-          fontSize: '12px',
-          backgroundColor: testStatus.ok ? '#f0fdf4' : '#fef2f2',
-          border: `1px solid ${testStatus.ok ? '#bbf7d0' : '#fecaca'}`,
-          color: testStatus.ok ? '#166534' : '#991b1b',
-        }}>
-          {testStatus.ok ? (
-            <>
-              <strong>Connected!</strong>
-              {testStatus.tables && testStatus.tables.length > 0 && (
-                <div style={{ marginTop: '4px' }}>
-                  Existing tables: {testStatus.tables.join(', ')}
-                </div>
-              )}
-            </>
-          ) : (
-            <>{testStatus.error}</>
-          )}
-        </div>
-      )}
-
-      <StyledInput
-        label="Target Table"
-        placeholder="my_table"
-        value={table}
-        onChange={(v) => updateDB({ table: v })}
-      />
-      <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-        <code className="bg-neutral-100 dark:bg-neutral-800 px-1 rounded">table</code> or{' '}
-        <code className="bg-neutral-100 dark:bg-neutral-800 px-1 rounded">schema.table</code>; a bare name goes to{' '}
-        <code className="bg-neutral-100 dark:bg-neutral-800 px-1 rounded">public</code>.
-      </p>
-
-      <StyledSelect
-        label="Write Mode"
-        value={mode}
-        onChange={(v) => updateDB({ mode: v })}
-        options={[
-          { value: 'create_insert', label: 'Create table + Insert rows' },
-          { value: 'insert', label: 'Insert into existing table' },
-        ]}
-      />
-
-      <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">
-        Data flowing through the pipeline will be written to this database. For testing, use <code className="bg-neutral-100 dark:bg-neutral-800 px-1 rounded">postgres-target</code> (port 5433).
-      </p>
-    </div>
-  )
-}
-
 const FILTER_OPERATORS: Array<{ value: string; label: string }> = [
   { value: 'equals', label: 'Equals' },
   { value: 'not_equals', label: 'Not Equals' },
@@ -1312,18 +983,13 @@ function FilterConfig({
         const endpoint = api?.endpoints?.[0]
         if (!api?.base_url || !endpoint) { setDataError('Input has no API config'); return }
 
-        const resp = await fetch('http://localhost:9800/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            base_url: api.base_url,
-            path: endpoint.path || '/',
-            params: endpoint.params || '',
-            auth_type: endpoint.auth_type || 'none',
-            auth_value: endpoint.auth_value || '',
-          }),
+        const result = await fetchConnectorSample('api', {
+          base_url: api.base_url,
+          path: endpoint.path || '/',
+          params: endpoint.params || '',
+          auth_type: endpoint.auth_type || 'none',
+          auth_value: endpoint.auth_value || '',
         })
-        const result = await resp.json()
         if (result.ok) {
           setSampleData(result.data)
           setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3)))
@@ -1333,12 +999,7 @@ function FilterConfig({
       } else if (consumerType === 'database') {
         const db = consumerConfig?.database as Record<string, unknown> | undefined
         if (!db?.host) { setDataError('Input has no database config'); return }
-        const resp = await fetch('http://localhost:9300/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...db, limit: 5 }),
-        })
-        const result = await resp.json()
+        const result = await fetchConnectorSample('database', { ...db, limit: 5 })
         if (result.ok) {
           setSampleData(result.rows)
           setExpandedPaths(new Set(collectPaths(result.rows, '', 0, 3)))
@@ -1372,12 +1033,7 @@ function FilterConfig({
         const watchPath = fileCfg?.path
         if (watchPath) {
           try {
-            const resp = await fetch('http://localhost:9200/sample-data/', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ path: watchPath }),
-            })
-            const result = await resp.json()
+            const result = await fetchConnectorSample('file', { path: watchPath })
             if (result.ok) {
               setSampleData(result.data)
               setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3)))
@@ -1418,16 +1074,11 @@ function FilterConfig({
       } else if (consumerType === 'kafka') {
         const kc = consumerConfig?.kafka as Record<string, unknown> | undefined
         if (!kc?.brokers || !kc?.topic) { setDataError('Input has no Kafka brokers/topic'); return }
-        const resp = await fetch('http://localhost:9220/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            brokers: kc.brokers, topic: kc.topic, consumer_group: kc.consumer_group,
-            auth_type: kc.auth_type, username: kc.username, password: kc.password,
-            ca_cert: kc.ca_cert, client_cert: kc.client_cert, client_key: kc.client_key,
-          }),
+        const result = await fetchConnectorSample('kafka', {
+          brokers: kc.brokers, topic: kc.topic, consumer_group: kc.consumer_group,
+          auth_type: kc.auth_type, username: kc.username, password: kc.password,
+          ca_cert: kc.ca_cert, client_cert: kc.client_cert, client_key: kc.client_key,
         })
-        const result = await resp.json()
         if (result.ok) {
           setSampleData(result.data)
           setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3)))
@@ -1437,12 +1088,7 @@ function FilterConfig({
       } else if (consumerType === 'rabbitmq') {
         const rc = consumerConfig?.rabbitmq as Record<string, unknown> | undefined
         if (!rc?.url || !rc?.queue) { setDataError('Input has no RabbitMQ URL/queue'); return }
-        const resp = await fetch('http://localhost:9230/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: rc.url, username: rc.username, password: rc.password, queue: rc.queue }),
-        })
-        const result = await resp.json()
+        const result = await fetchConnectorSample('rabbitmq', { url: rc.url, username: rc.username, password: rc.password, queue: rc.queue })
         if (result.ok) {
           setSampleData(result.data)
           setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3)))
@@ -1454,12 +1100,7 @@ function FilterConfig({
         const sap = (consumerConfig?.sap_s4hana as Record<string, unknown>) || {}
         if (!sap.api_base_url && !sap.host) { setDataError('Set the SAP host or API base URL first'); return }
         if (!sap.entity_set) { setDataError('Set the entity set first'); return }
-        const resp = await fetch('http://localhost:9290/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...sap, tenant_id: currentTenant?.id }),
-        })
-        const result = await resp.json()
+        const result = await fetchConnectorSample('sap_s4hana', sap)
         if (result.ok) {
           setSampleData(result.data)
           setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3)))
@@ -1470,12 +1111,7 @@ function FilterConfig({
         // Live pre-deploy sample: the worker reads the newest file in the dir.
         const sftp = (consumerConfig?.sftp as Record<string, unknown>) || {}
         if (!sftp.host) { setDataError('Set the SFTP host first'); return }
-        const resp = await fetch('http://localhost:9210/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...sftp, tenant_id: currentTenant?.id }),
-        })
-        const result = await resp.json()
+        const result = await fetchConnectorSample('sftp', sftp)
         if (result.ok) {
           setSampleData(result.data)
           setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3)))
@@ -1486,12 +1122,7 @@ function FilterConfig({
         // Live pre-deploy sample: the worker reads the newest object under prefix.
         const cs = (consumerConfig?.cloud_storage as Record<string, unknown>) || {}
         if (!cs.bucket) { setDataError('Set the cloud storage bucket first'); return }
-        const resp = await fetch('http://localhost:9240/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...cs, tenant_id: currentTenant?.id }),
-        })
-        const result = await resp.json()
+        const result = await fetchConnectorSample('cloud_storage', cs)
         if (result.ok) {
           setSampleData(result.data)
           setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3)))
@@ -1504,16 +1135,10 @@ function FilterConfig({
         if (!sf.instance_url || !sf.oauth_grant_id) { setDataError('Set the Salesforce instance URL and connect an account first'); return }
         if (!sf.soql) { setDataError('Enter a SOQL query first'); return }
         if (!currentTenant?.id) { setDataError('No active tenant'); return }
-        const resp = await fetch('http://localhost:9250/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            tenant_id: currentTenant.id,
-            instance_url: sf.instance_url, oauth_grant_id: sf.oauth_grant_id,
-            api_version: sf.api_version, soql: sf.soql,
-          }),
+        const result = await fetchConnectorSample('salesforce', {
+          instance_url: sf.instance_url, oauth_grant_id: sf.oauth_grant_id,
+          api_version: sf.api_version, soql: sf.soql,
         })
-        const result = await resp.json()
         if (result.ok) {
           setSampleData(result.data)
           setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3)))
@@ -1523,41 +1148,25 @@ function FilterConfig({
       } else if (consumerType === 'sitoo') {
         const sc = (consumerConfig?.sitoo as Record<string, unknown>) || {}
         if (!sc.api_id || !sc.account_id || !sc.site_id) { setDataError('Set the Sitoo API ID, account ID and site ID first'); return }
-        const resp = await fetch('http://localhost:9260/sample-data/', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...sc, tenant_id: currentTenant?.id }),
-        })
-        const result = await resp.json()
+        const result = await fetchConnectorSample('sitoo', sc)
         if (result.ok) { setSampleData(result.data); setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3))) }
         else { setDataError(result.error || 'No Sitoo data to sample yet') }
       } else if (consumerType === 'business_central') {
         const bc = (consumerConfig?.business_central as Record<string, unknown>) || {}
         if (!bc.client_id || (!bc.client_secret && !bc.client_secret_secret_id)) { setDataError('Set the Business Central client ID and secret first'); return }
-        const resp = await fetch('http://localhost:9310/sample-data/', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...bc, tenant_id: currentTenant?.id }),
-        })
-        const result = await resp.json()
+        const result = await fetchConnectorSample('business_central', bc)
         if (result.ok) { setSampleData(result.data); setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3))) }
         else { setDataError(result.error || 'No Business Central data to sample yet') }
       } else if (consumerType === 'visma') {
         const vc = (consumerConfig?.visma as Record<string, unknown>) || {}
         if (!vc.client_id || !vc.base_url || !vc.resource) { setDataError('Set the Visma client ID, base URL and resource first'); return }
-        const resp = await fetch('http://localhost:9320/sample-data/', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...vc, tenant_id: currentTenant?.id }),
-        })
-        const result = await resp.json()
+        const result = await fetchConnectorSample('visma', vc)
         if (result.ok) { setSampleData(result.data); setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3))) }
         else { setDataError(result.error || 'No Visma data to sample yet') }
       } else if (consumerType === 'brightpearl') {
         const bp = (consumerConfig?.brightpearl as Record<string, unknown>) || {}
         if (!bp.app_ref || (!bp.staff_token && !bp.staff_token_secret_id) || !bp.resource) { setDataError('Set the Brightpearl app ref, staff token and resource first'); return }
-        const resp = await fetch('http://localhost:9280/sample-data/', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...bp, tenant_id: currentTenant?.id }),
-        })
-        const result = await resp.json()
+        const result = await fetchConnectorSample('brightpearl', bp)
         if (result.ok) { setSampleData(result.data); setExpandedPaths(new Set(collectPaths(result.data, '', 0, 3))) }
         else { setDataError(result.error || 'No Brightpearl data to sample yet') }
       } else if (consumerType === 'direct') {
@@ -2064,16 +1673,11 @@ function ConverterConfig({
     try {
       if (consumerType === 'database') {
         const dc = (consumerConfig.database as Record<string, unknown>) || {}
-        const resp = await fetch('http://localhost:9300/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            host: dc.host, port: dc.port || 5432, user: dc.user,
-            password: dc.password, database: dc.database,
-            table: dc.table, query: dc.query, limit: 3,
-          }),
+        const data = await fetchConnectorSample('database', {
+          host: dc.host, port: dc.port || 5432, user: dc.user,
+          password: dc.password, database: dc.database,
+          table: dc.table, query: dc.query, limit: 3,
         })
-        const data = await resp.json()
         if (data.ok && data.rows) {
           setPreviewInput(JSON.stringify(data.rows, null, 2))
         } else {
@@ -2088,12 +1692,7 @@ function ConverterConfig({
           setPreviewInput('// Set a watch directory on the file consumer first')
           return
         }
-        const resp = await fetch('http://localhost:9200/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: watchPath }),
-        })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('file', { path: watchPath })
         if (data.ok) {
           setPreviewInput(JSON.stringify(data.data, null, 2))
         } else {
@@ -2106,15 +1705,10 @@ function ConverterConfig({
           setPreviewInput('// Set the API base URL and an endpoint on the input first')
           return
         }
-        const resp = await fetch('http://localhost:9800/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            base_url: api.base_url, path: (ep.path as string) || '/', params: (ep.params as string) || '',
-            auth_type: (ep.auth_type as string) || 'none', auth_value: (ep.auth_value as string) || '',
-          }),
+        const data = await fetchConnectorSample('api', {
+          base_url: api.base_url, path: (ep.path as string) || '/', params: (ep.params as string) || '',
+          auth_type: (ep.auth_type as string) || 'none', auth_value: (ep.auth_value as string) || '',
         })
-        const data = await resp.json()
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No data'))
       } else if (consumerType === 'tenant') {
         const t = (consumerConfig.tenant as { source_tenant_id?: string; source_connection_id?: string }) || {}
@@ -2133,85 +1727,56 @@ function ConverterConfig({
           setPreviewInput('// Set the Salesforce instance URL, account and a SOQL query first')
           return
         }
-        const resp = await fetch('http://localhost:9250/sample-data/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            tenant_id: currentTenant?.id, instance_url: sf.instance_url,
-            oauth_grant_id: sf.oauth_grant_id, api_version: sf.api_version, soql: sf.soql,
-          }),
+        const data = await fetchConnectorSample('salesforce', {
+          instance_url: sf.instance_url,
+          oauth_grant_id: sf.oauth_grant_id, api_version: sf.api_version, soql: sf.soql,
         })
-        const data = await resp.json()
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No data'))
       } else if (consumerType === 'kafka') {
         const kc = (consumerConfig.kafka as Record<string, unknown>) || {}
         if (!kc.brokers || !kc.topic) { setPreviewInput('// Set the Kafka brokers and topic on the input first'); return }
-        const resp = await fetch('http://localhost:9220/sample-data/', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...kc, tenant_id: currentTenant?.id }),
-        })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('kafka', kc)
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No messages on the topic yet'))
       } else if (consumerType === 'rabbitmq') {
         const rc = (consumerConfig.rabbitmq as Record<string, unknown>) || {}
         if (!rc.url || !rc.queue) { setPreviewInput('// Set the RabbitMQ URL and queue on the input first'); return }
-        const resp = await fetch('http://localhost:9230/sample-data/', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...rc, tenant_id: currentTenant?.id }),
-        })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('rabbitmq', rc)
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No messages on the queue yet'))
       } else if (consumerType === 'sap_s4hana') {
         const sap = (consumerConfig.sap_s4hana as Record<string, unknown>) || {}
         if (!sap.api_base_url && !sap.host) { setPreviewInput('// Set the SAP host or API base URL first'); return }
         if (!sap.entity_set) { setPreviewInput('// Set the entity set first'); return }
-        const resp = await fetch('http://localhost:9290/sample-data/', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...sap, tenant_id: currentTenant?.id }),
-        })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('sap_s4hana', sap)
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No data from SAP'))
       } else if (consumerType === 'sftp') {
         const sftp = (consumerConfig.sftp as Record<string, unknown>) || {}
         if (!sftp.host) { setPreviewInput('// Set the SFTP host first'); return }
-        const resp = await fetch('http://localhost:9210/sample-data/', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...sftp, tenant_id: currentTenant?.id }),
-        })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('sftp', sftp)
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No files in the remote directory yet'))
       } else if (consumerType === 'cloud_storage') {
         const cs = (consumerConfig.cloud_storage as Record<string, unknown>) || {}
         if (!cs.bucket) { setPreviewInput('// Set the cloud storage bucket first'); return }
-        const resp = await fetch('http://localhost:9240/sample-data/', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...cs, tenant_id: currentTenant?.id }),
-        })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('cloud_storage', cs)
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No objects under the prefix yet'))
       } else if (consumerType === 'sitoo') {
         const sc = (consumerConfig.sitoo as Record<string, unknown>) || {}
         if (!sc.api_id || !sc.account_id || !sc.site_id) { setPreviewInput('// Set the Sitoo API ID, account ID and site ID first'); return }
-        const resp = await fetch('http://localhost:9260/sample-data/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...sc, tenant_id: currentTenant?.id }) })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('sitoo', sc)
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No Sitoo data yet'))
       } else if (consumerType === 'business_central') {
         const bc = (consumerConfig.business_central as Record<string, unknown>) || {}
         if (!bc.client_id || (!bc.client_secret && !bc.client_secret_secret_id)) { setPreviewInput('// Set the Business Central client ID and secret first'); return }
-        const resp = await fetch('http://localhost:9310/sample-data/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...bc, tenant_id: currentTenant?.id }) })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('business_central', bc)
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No Business Central data yet'))
       } else if (consumerType === 'visma') {
         const vc = (consumerConfig.visma as Record<string, unknown>) || {}
         if (!vc.client_id || !vc.base_url || !vc.resource) { setPreviewInput('// Set the Visma client ID, base URL and resource first'); return }
-        const resp = await fetch('http://localhost:9320/sample-data/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...vc, tenant_id: currentTenant?.id }) })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('visma', vc)
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No Visma data yet'))
       } else if (consumerType === 'brightpearl') {
         const bp = (consumerConfig.brightpearl as Record<string, unknown>) || {}
         if (!bp.app_ref || (!bp.staff_token && !bp.staff_token_secret_id) || !bp.resource) { setPreviewInput('// Set the Brightpearl app ref, staff token and resource first'); return }
-        const resp = await fetch('http://localhost:9280/sample-data/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...bp, tenant_id: currentTenant?.id }) })
-        const data = await resp.json()
+        const data = await fetchConnectorSample('brightpearl', bp)
         setPreviewInput(data.ok ? JSON.stringify(data.data, null, 2) : '// Error: ' + (data.error || 'No Brightpearl data yet'))
       } else if (consumerType === 'direct') {
         setPreviewInput('// ' + DIRECT_NO_SAMPLE)
@@ -2290,20 +1855,15 @@ function ConverterConfig({
   const runPreview = async () => {
     setPreviewing(true)
     try {
-      const resp = await fetch('http://localhost:9600/preview/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mappings, drop_unmapped: dropUnmapped,
-          output_format: outputFormat,
-          csv_delimiter: csvDelimiter, csv_headers: csvHeaders,
-          text_template: textTemplate,
-          xml_root_tag: xmlRootTag, xml_row_tag: xmlRowTag,
-          sample_data: previewInput,
-        }),
+      const data = await previewConversion({
+        mappings, drop_unmapped: dropUnmapped,
+        output_format: outputFormat,
+        csv_delimiter: csvDelimiter, csv_headers: csvHeaders,
+        text_template: textTemplate,
+        xml_root_tag: xmlRootTag, xml_row_tag: xmlRowTag,
+        sample_data: previewInput,
       })
-      const data = await resp.json()
-      setPreviewOutput(data.result_text || JSON.stringify(data.result, null, 2))
+      setPreviewOutput((data.result_text as string) || JSON.stringify(data.result, null, 2))
     } catch (err) {
       setPreviewOutput('Error: ' + (err instanceof Error ? err.message : 'Preview failed'))
     }

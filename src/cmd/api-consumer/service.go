@@ -94,7 +94,7 @@ func (s *apiConsumer) Configure(ctx context.Context, res *sdk.Resources) error {
 		}
 	}
 
-	s.RegisterHTTPHandler("/sample-data/", s.handleSampleData())
+	s.RegisterInternalHTTPHandler("/sample-data/", s.handleSampleData())
 
 	res.Health.SetReady(true)
 	return nil

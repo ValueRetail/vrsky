@@ -1007,6 +1007,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// the platform open an outbound connection to a customer system using
 	// config supplied in the request. See schema_discovery_proxy.go.
 	mux.Handle("POST /api/v1/schema-discovery/{source}", editor(http.HandlerFunc(h.DiscoverSchema)))
+	// The builder's pre-deploy sample and the converter's Test Transform, for
+	// the same reason (#753): the workers answer only this API.
+	mux.Handle("POST /api/v1/connector-sample/{source}", editor(http.HandlerFunc(h.ConnectorSample)))
+	mux.Handle("POST /api/v1/converter-preview", editor(http.HandlerFunc(h.ConverterPreview)))
 
 	// Sample data for filter preview
 	mux.Handle("GET /api/v1/connections/{id}/sample-data", viewer(http.HandlerFunc(h.GetSampleData)))

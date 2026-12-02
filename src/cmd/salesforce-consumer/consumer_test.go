@@ -25,6 +25,10 @@ func TestSalesforceConsumer_RoundTrip(t *testing.T) {
 		tenant = "tenant-x"
 	)
 
+	// The fake Salesforce below is a local http server, which instance_url
+	// accepts only with the operator's dev switch on (#753).
+	t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "true")
+
 	// Fake Salesforce query endpoint.
 	var gotAuth, gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

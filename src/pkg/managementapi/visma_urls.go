@@ -3,6 +3,7 @@ package managementapi
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/vismaurl"
@@ -14,11 +15,14 @@ import (
 // which is the check that sees where a hostname resolves. An unset token_url
 // means the Visma Connect default.
 func validateVismaURLs(node *Node, raw map[string]json.RawMessage) []string {
-	var block map[string]json.RawMessage
-	if json.Unmarshal(raw["visma"], &block) != nil {
+	block, dup, _ := foldedBlock(raw, "visma")
+	if dup != "" {
+		return []string{fmt.Sprintf("node %s (visma): %s is set more than once, in keys that differ only in case (served by %s)", node.ID, dup, nodeConfigRules[nodeKind{node.Type, "visma"}].service)}
+	}
+	if block == nil {
 		return nil
 	}
-	err := vismaurl.Check(stringField(block, "base_url"), stringField(block, "token_url"), safeurl.AllowPrivateFromEnv())
+	err := vismaurl.Check(strings.TrimSpace(rawString(block, "base_url")), strings.TrimSpace(rawString(block, "token_url")), safeurl.AllowPrivateFromEnv())
 	if err == nil {
 		return nil
 	}

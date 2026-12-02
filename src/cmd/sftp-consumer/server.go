@@ -23,15 +23,9 @@ func writeTestJSON(w http.ResponseWriter, status int, body map[string]interface{
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// testGate applies CORS + method gating; returns true if the caller should stop.
+// testGate gates the method; returns true if the caller should stop. No CORS:
+// only the management API calls these endpoints (#753).
 func testGate(w http.ResponseWriter, r *http.Request) bool {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusNoContent)
-		return true
-	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return true

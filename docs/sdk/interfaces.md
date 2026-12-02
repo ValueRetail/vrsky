@@ -164,6 +164,16 @@ serves an extra handler on the auxiliary HTTP port (`WORKER_HTTP_PORT`, or
 `FILE_PRODUCER_HTTP_PORT`). file-producer uses this for its `/files`
 management API.
 
+`RegisterInternalHTTPHandler(pattern, handler)` does the same, but the route
+answers only a request carrying the management API's `WORKER_AUX_TOKEN` in
+`X-Worker-Aux-Token` (`pkg/workerauth`): 401 without it, and 503 for every
+call when the worker has no token configured. Use it for the builder's editor
+endpoints, `/test-connection/`, `/sample-data/` and `/schema/`, which dial a
+host from the request and resolve the request's tenant's secrets (#753). A
+guard test in `pkg/workerauth` fails if one of those three is registered with
+plain `RegisterHTTPHandler`. Those handlers send no CORS headers: only the
+API calls them.
+
 ## Filter/Converter republish
 
 When a filter forwards (keep=true) or a converter emits, the SDK republishes

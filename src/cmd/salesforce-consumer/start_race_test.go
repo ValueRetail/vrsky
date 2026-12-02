@@ -93,6 +93,7 @@ func newSRFixture(t *testing.T) *srFixture {
 		db:           db,
 		logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		httpClient:   srv.Client(),
+		allowPrivate: true, // srv is a local mock (#753)
 		active:       make(map[string]context.CancelFunc),
 		publish:      func(context.Context, *envelope.Envelope) error { return nil },
 		resolveToken: func(context.Context, string, string, bool) (string, error) { return "fake-token", nil },

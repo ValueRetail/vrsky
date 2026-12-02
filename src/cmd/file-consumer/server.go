@@ -288,14 +288,6 @@ func (s *fileConsumer) handleEvents() http.HandlerFunc {
 // under HOST_HOME (same allowlist as the file-producer's file manager).
 func (s *fileConsumer) handleSampleData() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-
 		var dirPath, tenantID string
 		switch r.Method {
 		case http.MethodGet:
