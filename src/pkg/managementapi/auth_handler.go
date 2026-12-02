@@ -180,6 +180,17 @@ func (h *Handler) RegisterUser(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
+	// Every failure writes a row, so failures are limited per address like
+	// login's: spent before the token is read, handed back on success. See
+	// auth_limit.go.
+	limits := h.authLimits
+	now := limits.now()
+	addr := clientAddr(r)
+	if wait, ok, first := limits.verifyEmail.Take(addr, now); !ok {
+		h.refuseLimited(w, r, "verify_email", "address", addr, "", wait, first)
+		return
+	}
+
 	// Get token from query params
 	rawToken := r.URL.Query().Get("token")
 	if rawToken == "" {
@@ -211,6 +222,7 @@ func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	limits.verifyEmail.Refund(addr, now)
 	h.logAuthEvent(ctx, r, userID, email, "email_verified", "success", nil)
 
 	// Redirect to login page with success message
@@ -478,6 +490,17 @@ func (h *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
+	// Every failure writes a row (and costs a bcrypt hash), so failures are
+	// limited per address like login's: spent before the body is read,
+	// handed back on success. See auth_limit.go.
+	limits := h.authLimits
+	now := limits.now()
+	addr := clientAddr(r)
+	if wait, ok, first := limits.resetPassword.Take(addr, now); !ok {
+		h.refuseLimited(w, r, "reset_password", "address", addr, "", wait, first)
+		return
+	}
+
 	// Parse request body
 	var req ResetPasswordRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -527,6 +550,7 @@ func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	limits.resetPassword.Refund(addr, now)
 	h.logAuthEvent(ctx, r, userID, email, "password_reset", "success", nil)
 
 	_ = writeJSON(w, http.StatusOK, MessageResponse{
@@ -716,6 +740,9 @@ func tokenFailure(err error) string {
 const (
 	auditEmailMax     = 255
 	auditUserAgentMax = 500
+	// auditErrorMax bounds error_reason (TEXT), which can carry text from
+	// outside: an identity provider's error body can be a megabyte (#770).
+	auditErrorMax = 512
 )
 
 // auditText makes a client-supplied value storable in auth_audit_log: valid
@@ -734,7 +761,7 @@ func auditText(s string, max int) string {
 // logAuthEvent logs an authentication event to the audit log
 func (h *Handler) logAuthEvent(ctx context.Context, r *http.Request, userID *string, email, eventType, status string, errorReason *string) {
 	if errorReason != nil {
-		errorReason = stringPtr(auditText(*errorReason, 0))
+		errorReason = stringPtr(auditText(*errorReason, auditErrorMax))
 	}
 	log := &AuthAuditLog{
 		UserID:      userID,

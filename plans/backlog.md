@@ -1822,6 +1822,18 @@ Last updated 2026-10-28.
     refused URL is classed for delivery (dead-letter, not retry). Delivery
     semantics, so its own PR. Found in #753. Filed as #894.
 
+242. **SSO calls a workspace owner's issuer with no limits.** Sign-up is
+    open and `validateOIDCUpsert` only asks for an `https://` issuer, so
+    anyone can point their workspace's SSO at a server they run. go-oidc
+    reads a failed discovery body with `io.ReadAll` (no cap) and the
+    oauth2 token exchange reads up to 1 MiB, in the management API's
+    memory, and the issuer can be any address the API can reach (SSRF).
+    Pass an `http.Client` with a timeout, a body limit and a check that
+    refuses private and link-local addresses through `oidc.ClientContext`
+    to discovery, the JWKS fetch and the exchange. Auth, so
+    `agent:needs-human`. The audit rows themselves are capped since #770.
+    Found in the #770 review.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

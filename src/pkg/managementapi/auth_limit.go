@@ -25,6 +25,11 @@ import (
 // costs the guesser something whichever way it comes in. Sign-up is limited
 // per address on every request, because every request hashes a password
 // (bcrypt cost 12, about a quarter of a second of CPU).
+//
+// Email verification, password reset and SSO sign-in (start and callback)
+// are limited per client address on the login-address numbers, failures
+// only. Every junk request to them writes an auth_audit_log row; these limits
+// are what bound the rows (plans/auth-route-rate-limit.md).
 const (
 	// defaultLoginMaxFailures is how many failed logins an address, or an
 	// account, gets in a row. AUTH_LOGIN_MAX_FAILURES overrides it; 0 = off.
@@ -51,7 +56,7 @@ const (
 
 var authLimited = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "vrsky_auth_limited_total",
-	Help: "Requests to the auth routes refused with 429: endpoint is login, signup, forgot_password or change_password; scope is address or account.",
+	Help: "Requests to the auth routes refused with 429: endpoint is login, signup, forgot_password, change_password, verify_email, reset_password or oidc_login; scope is address or account.",
 }, []string{"endpoint", "scope"})
 
 // authLimits holds the buckets. A Handler always has one (NewHandler gives
@@ -63,6 +68,9 @@ type authLimits struct {
 	forgot         *failurelimit.Limiter // forgot-password requests per client address (sign-up numbers)
 	forgotEmail    *failurelimit.Limiter // forgot-password requests per submitted email
 	changePassword *failurelimit.Limiter // wrong current passwords per user (login account numbers)
+	verifyEmail    *failurelimit.Limiter // failed email verifications per client address (login address numbers)
+	resetPassword  *failurelimit.Limiter // failed password resets per client address (login address numbers)
+	oidc           *failurelimit.Limiter // failed SSO starts and callbacks per client address (login address numbers)
 	now            func() time.Time
 }
 
@@ -74,6 +82,9 @@ func newAuthLimits(loginMaxFailures, signupMaxAttempts int) *authLimits {
 		forgot:         failurelimit.New(signupMaxAttempts, signupRefill),
 		forgotEmail:    failurelimit.New(forgotEmailMax, forgotEmailRefill),
 		changePassword: failurelimit.New(loginMaxFailures, loginAccountRefill),
+		verifyEmail:    failurelimit.New(loginMaxFailures, loginAddressRefill),
+		resetPassword:  failurelimit.New(loginMaxFailures, loginAddressRefill),
+		oidc:           failurelimit.New(loginMaxFailures, loginAddressRefill),
 		now:            time.Now,
 	}
 }

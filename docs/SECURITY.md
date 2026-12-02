@@ -284,6 +284,9 @@ bucket (`pkg/failurelimit`).
 | login | client address | 10, then 1/min | failures only |
 | login | submitted email | 10, then 1/5 min | failures only |
 | sign-up | client address | 5, then 1/10 min | every request |
+| verify-email | client address | 10, then 1/min | failures only |
+| reset-password | client address | 10, then 1/min | failures only |
+| SSO start and callback (one bucket) | client address | 10, then 1/min | failures only |
 
 - **Failures only** means an attempt is spent before anything is looked up
   and handed back once the password proved right, so genuine use is never
@@ -303,8 +306,9 @@ bucket (`pkg/failurelimit`).
 - Past the limit the answer is `429 RateLimited` with `Retry-After`; the
   block is logged and audited once when it starts, and refusals are counted
   in `vrsky_auth_limited_total{endpoint,scope}`.
-- Knobs: `AUTH_LOGIN_MAX_FAILURES`, `AUTH_SIGNUP_MAX_ATTEMPTS` (0 = off).
-  Counters are in memory per replica.
+- Knobs: `AUTH_LOGIN_MAX_FAILURES` (login, change-password, and the
+  verify-email, reset-password and SSO rows), `AUTH_SIGNUP_MAX_ATTEMPTS` (sign-up and
+  forgot-password per address); 0 = off. Counters are in memory per replica.
 
 Forgot-password is limited per address (the sign-up numbers) and per
 submitted email (3, then one per 10 minutes): it sends mail. Change-password
@@ -313,7 +317,25 @@ back per 5 minutes; a right one is handed back), so a stolen session cannot
 grind the password out of it. Both answer 429 and count in the same metric
 (`endpoint="forgot_password"` / `"change_password"`).
 
-Not limited: OIDC sign-in, reset-password (a random single-use token),
+Verify-email, reset-password and SSO sign-in (`GET
+/api/v1/auth/oidc/{slug}/login` and `GET /api/v1/auth/oidc/callback`) are
+limited per address on the login-address numbers (#770,
+`plans/auth-route-rate-limit.md`). Their tokens are random, so guessing is
+not the worry: every failed request writes an `auth_audit_log` row, and
+without a limit anyone could fill the security log with junk links or forged
+callbacks. The attempt is spent before the token, body or state cookie is
+read, so every failure path counts, including the callback's state and
+nonce checks and the ones that write no row; a verified address, a finished
+reset or a completed SSO sign-in hands it back, so an office signing in
+through SSO at once is not blocked by its own successes. N junk requests
+from one address write at most 10 failure rows and one `blocked` row, then
+one of each per minute. The block row's `event_type` is the metric's
+endpoint: `verify_email`, `reset_password` or `oidc_login`. The provider's
+`error=` value on the callback goes into the row cut to 64 characters, and
+every `error_reason` is cut to 512 (an identity provider's error body, which
+a workspace owner's own provider controls, used to go in whole).
+
+Not limited: `GET /api/v1/auth/oidc/{slug}/available` (writes no row),
 API-key and session-token checks (random secrets; guessing is not a
 realistic attack).
 
