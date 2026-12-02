@@ -35,6 +35,11 @@
 SINGLETON_PRODUCERS=" bifrost-catalogue-producer "
 set -euo pipefail
 
+# Never run this script with -x (bash -x, set -x): the trace prints the
+# tokens ensure_file_api_secret and ensure_worker_aux_secret generate.
+# shellcheck source=token-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/token-lib.sh"
+
 REG="${REG:-vrskyprodacr}"
 ACR="${REG}.azurecr.io/vrsky"
 NS=vrsky-platform
@@ -58,9 +63,70 @@ ensure_file_api_secret() {
   fi
   echo "==> creating worker-file-api token secret"
   [ -n "${DRY_RUN:-}" ] && return
-  kubectl -n "$NS" create secret generic worker-file-api \
-    --from-literal=producer_token="$(openssl rand -hex 32)" \
-    --from-literal=consumer_token="$(openssl rand -hex 32)"
+  # Both tokens are generated and checked before the create (#892): an empty
+  # file token means "allow all" to the file workers, and the Secret is never
+  # replaced once made. The values go in on stdin, not in argv.
+  local producer consumer
+  gen_hex_token producer
+  gen_hex_token consumer
+  printf 'producer_token=%s\nconsumer_token=%s\n' "$producer" "$consumer" \
+    | kubectl -n "$NS" create secret generic worker-file-api --from-env-file=/dev/stdin >/dev/null
+  echo "    created"
+}
+
+# The shared token the management API sends to the connectors' editor
+# endpoints (Test Connection, sample data, schema discovery; #753, #889).
+# Since #753 those endpoints answer only a request carrying it, so a cluster
+# without it has the builder's editor calls refused. Created here once and
+# never rotated: an existing Secret is left as it is.
+#
+# gen_hex_token (token-lib.sh) checks the value is 64 hex characters before
+# the create, and works without openssl, which the in-cluster runtime may not
+# have. A Secret with an empty token would be kept forever. The value goes
+# in on stdin, not in argv, and is never printed.
+ensure_worker_aux_secret() {
+  if kubectl -n "$NS" get secret worker-aux-token >/dev/null 2>&1; then
+    return
+  fi
+  echo "==> creating worker-aux-token secret"
+  [ -n "${DRY_RUN:-}" ] && return
+  local token
+  gen_hex_token token
+  printf '%s' "$token" \
+    | kubectl -n "$NS" create secret generic worker-aux-token --from-file=token=/dev/stdin >/dev/null
+  echo "    created"
+}
+
+# Connectors that serve an editor endpoint (/test-connection/, /sample-data/,
+# /schema/) on their aux port, and so need WORKER_AUX_TOKEN. Only these get
+# it: anything holding the token can call every worker's editor endpoints.
+# TestWorkerAuxTokenReachesEveryEditorConnector derives this list from the
+# code (src/cmd/*) and fails when they differ.
+EDITOR_CONNECTORS="
+api-consumer brightpearl-consumer business-central-consumer
+cloud-storage-consumer db-consumer db-producer file-consumer kafka-consumer
+nats-consumer rabbitmq-consumer salesforce-consumer sap-s4hana-consumer
+sftp-consumer sitoo-consumer visma-consumer webhook-consumer
+"
+
+# aux_token_env <name> — WORKER_AUX_TOKEN for an editor connector. Optional:
+# without the Secret the pod still starts and runs its pipelines, and the
+# editor endpoints refuse every call and say so in the log (fail closed in
+# pkg/workerauth). A required ref would stop the whole connector instead.
+aux_token_env() {
+  local c
+  for c in $EDITOR_CONNECTORS; do
+    [ "$c" = "$1" ] || continue
+    cat <<EOF
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
+EOF
+    return
+  done
 }
 FILES_SIZE="${FILES_SIZE:-50Gi}"
 # The webhook consumer's edge mTLS port (#454): ingress-nginx proxies the mTLS
@@ -414,6 +480,7 @@ ${affinity:+$affinity
               key: secretkey
 EOF
   extra_env "$name"
+  aux_token_env "$name"
   if [ -n "$port" ]; then
     cat <<EOF
         - name: WORKER_HTTP_PORT
@@ -502,6 +569,8 @@ fi
 # Before applying: the file connectors mount worker-file-api, so a missing
 # secret would leave them stuck in CreateContainerConfigError.
 ensure_file_api_secret
+# And the editor token, so the connectors restarted below start with it.
+ensure_worker_aux_secret
 
 echo ">>> validating $MANIFEST"
 kubectl apply --dry-run=client -f "$MANIFEST" >/dev/null

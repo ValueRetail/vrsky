@@ -167,6 +167,19 @@ spec:
             secretKeyRef:
               name: worker-file-api
               key: consumer_token
+        # Sent as X-Worker-Aux-Token on the calls this API forwards to the
+        # connectors' editor endpoints (Test Connection, sample data, schema
+        # discovery; #753). They answer nothing without it, so it is what
+        # keeps every other pod off them. Same Secret as the connectors in
+        # deploy-connectors-azure.sh, which creates it once. Optional: without
+        # it the API starts and refuses those calls with a message naming the
+        # variable; nothing else uses it.
+        - name: WORKER_AUX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: worker-aux-token
+              key: token
+              optional: true
         - name: MGMT_API_LISTEN
           value: ":3000"
         - name: MGMT_API_CORS_ORIGINS

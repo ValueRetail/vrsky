@@ -1737,6 +1737,27 @@ Last updated 2026-10-28.
     message saying to stop the publisher. Changes pipeline delivery
     semantics. Found while adding the `direct` source.
 
+239. **A rebuild stalls on `worker-file-api`.** (Numbered after #883's
+    233–238.) management-api's manifest needs `worker-file-api` (not
+    optional), but only `deploy-connectors-azure.sh` creates it, and
+    `deploy-azure.sh` applies management-api and waits for it to be ready
+    first. On an empty cluster that wait times out and the rebuild stops.
+    Create it before step 4 the way #889 does for `worker-aux-token`. A
+    deploy script change, so `agent:needs-human`. Found in #889. Filed as
+    #891.
+
+240. **`ensure_file_api_secret` can create empty file tokens.** It runs
+    `--from-literal=producer_token="$(openssl rand -hex 32)"`; a failed
+    substitution does not stop `set -e`, so without openssl the Secret is
+    created with empty tokens, which the file workers read as "allow all",
+    and the "create once" rule keeps them. Check the value first, as
+    `ensure_worker_aux_secret` does (#889). Whether the `az aks command
+    invoke` runtime has openssl is not verified. Secrets handling, so
+    `agent:needs-human`. Found in #889. Filed as #892. The script
+    half is done in #890: both file tokens now come from `gen_hex_token`
+    (no openssl needed) and are checked before the create; the workers
+    failing closed on an empty token and the human check stay in #892.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

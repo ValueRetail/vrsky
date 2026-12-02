@@ -19,15 +19,8 @@ import (
 // render before it applies, so this is what production gets.
 func renderConnectorManifest(t *testing.T, script []byte) []byte {
 	t.Helper()
-	dir := t.TempDir()
-	azure := filepath.Join(dir, "infrastructure", "azure")
-	if err := os.MkdirAll(azure, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(azure, "deploy-connectors-azure.sh")
-	if err := os.WriteFile(path, script, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := connectorDeployTree(t, script)
+	dir := filepath.Dir(filepath.Dir(filepath.Dir(path)))
 	cmd := exec.Command("bash", path)
 	// Only what the script needs: its defaults, not whatever REG or FILES_*
 	// the caller's shell happens to export.

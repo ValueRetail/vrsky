@@ -3597,6 +3597,12 @@ case "$verb" in
       done
       exit 0
     fi
+    # missing-secret-<name>: that Secret does not exist (any namespace).
+    for f in "$d"/missing-secret-*; do
+      [ -e "$f" ] || continue
+      n="${f##*/missing-secret-}"
+      [[ "$args" == *" $n "* ]] && notfound secrets "$n"
+    done
     if [[ "$args" == *acr-pull* ]]; then
       if [[ "$args" == *vrsky-platform* && -f "$d/acr.json" ]]; then cat "$d/acr.json"; exit 0; fi
       notfound secrets acr-pull
@@ -3636,6 +3642,11 @@ case "$verb" in
       s="$(printf '%s' "$p" | grep -oE '"suspend" *: *(true|false)' | grep -oE 'true|false')"
       sed -E "s/^(  suspend:) (true|false)/\1 $s/" "$f"
     fi
+    exit 0 ;;
+  create)
+    # create secret … --from-file=k=/dev/stdin or --from-env-file=/dev/stdin:
+    # keep what it read, like apply -f -.
+    [[ "$args" == *"/dev/stdin"* ]] && cat > "$d/stdin-$$"
     exit 0 ;;
   *) exit 0 ;;
 esac
@@ -3678,7 +3689,7 @@ func runDeployBackup(t *testing.T, acr bool, config map[string]string, failCronA
 // runWithStubKubectl runs an in-cluster script from the repo root against
 // stubKubectl. files go into the stub's directory: acr.json and config.json,
 // and the switches fail-cronjob-apply, fail-secret-apply, fail-get,
-// fail-ns-get, no-database-ns and no-ui-ns.
+// fail-ns-get, no-database-ns, no-ui-ns and missing-secret-<name>.
 func runWithStubKubectl(t *testing.T, script string, files map[string]string) deployBackupRun {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
@@ -4289,5 +4300,542 @@ if [[ -o pipefail ]]; then echo "pipefail leaked into the caller"; fi
 		if strings.Contains(r.out, leak) {
 			t.Errorf("the output has %q\n%s", leak, r.out)
 		}
+	}
+}
+
+// editorRouteRe finds a worker registering an editor endpoint on its aux
+// port: /test-connection/, /sample-data/ or /schema/ through
+// RegisterHTTPHandler (before #753), or anything through
+// RegisterInternalHTTPHandler (#753 puts every editor route there).
+var editorRouteRe = regexp.MustCompile(
+	`\.(?:RegisterInternalHTTPHandler\(|RegisterHTTPHandler\(\s*"/(?:test-connection|sample-data|schema)/")`)
+
+// editorConnectors returns the src/cmd directories whose code registers an
+// editor route; each is deployed as vrsky-<dir>.
+func editorConnectors(t *testing.T) map[string]bool {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join("..", "..", "cmd", "*", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, p := range paths {
+		if strings.HasSuffix(p, "_test.go") {
+			continue
+		}
+		body, err := os.ReadFile(p) //nolint:gosec // paths come from the repo's own tree
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(body), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "//") {
+				continue
+			}
+			if editorRouteRe.MatchString(line) {
+				out[filepath.Base(filepath.Dir(p))] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+type k8sEnvVar struct {
+	Name      string `yaml:"name"`
+	Value     string `yaml:"value"`
+	ValueFrom *struct {
+		SecretKeyRef *struct {
+			Name     string `yaml:"name"`
+			Key      string `yaml:"key"`
+			Optional bool   `yaml:"optional"`
+		} `yaml:"secretKeyRef"`
+	} `yaml:"valueFrom"`
+}
+
+type k8sDeploymentEnv struct {
+	Kind     string `yaml:"kind"`
+	Metadata struct {
+		Name string `yaml:"name"`
+	} `yaml:"metadata"`
+	Spec struct {
+		Template struct {
+			Spec struct {
+				Containers []struct {
+					Env []k8sEnvVar `yaml:"env"`
+				} `yaml:"containers"`
+			} `yaml:"spec"`
+		} `yaml:"template"`
+	} `yaml:"spec"`
+}
+
+// deploymentEnvs maps each Deployment in a (multi-document) manifest to the
+// env of its containers.
+func deploymentEnvs(t *testing.T, manifest []byte) map[string][]k8sEnvVar {
+	t.Helper()
+	got := map[string][]k8sEnvVar{}
+	dec := yaml.NewDecoder(strings.NewReader(string(manifest)))
+	for {
+		var d k8sDeploymentEnv
+		err := dec.Decode(&d)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("parse manifest: %v", err)
+		}
+		if d.Kind != "Deployment" {
+			continue
+		}
+		var env []k8sEnvVar
+		for _, c := range d.Spec.Template.Spec.Containers {
+			env = append(env, c.Env...)
+		}
+		got[d.Metadata.Name] = env
+	}
+	return got
+}
+
+// auxTokenProblem says what is wrong with env's WORKER_AUX_TOKEN, or "" when
+// it is a secretKeyRef to worker-aux-token/token, optional. present reports
+// whether the entry is there at all.
+func auxTokenProblem(env []k8sEnvVar) (present bool, problem string) {
+	for _, e := range env {
+		if e.Name != "WORKER_AUX_TOKEN" {
+			continue
+		}
+		if e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
+			return true, "is not a secretKeyRef (a literal value would put the token in the repository)"
+		}
+		ref := e.ValueFrom.SecretKeyRef
+		if ref.Name != "worker-aux-token" || ref.Key != "token" {
+			return true, fmt.Sprintf("refers to %s/%s, want worker-aux-token/token, the Secret deploy-connectors-azure.sh creates", ref.Name, ref.Key)
+		}
+		if !ref.Optional {
+			return true, "is not optional: a missing Secret would stop the pod, pipelines and all, " +
+				"where the code already refuses editor calls without the token"
+		}
+		return true, ""
+	}
+	return false, "has no WORKER_AUX_TOKEN"
+}
+
+// The management API and every connector that serves an editor endpoint
+// get WORKER_AUX_TOKEN from the worker-aux-token Secret, and no other
+// connector does (#889). Since #753 a worker answers its editor endpoints
+// (Test Connection, sample data, schema discovery) only with that token, and
+// refuses everything without it, so a connector missing from the manifest
+// has its editors switched off in production. Anything holding the token
+// can call every worker's editor endpoints, which resolve tenant secrets,
+// so it goes nowhere else.
+//
+// The list comes from the code, not from the script's EDITOR_CONNECTORS, so
+// a new editor route on a new connector fails here until the script names
+// it. Checked in a fresh render (what the deploy applies) and in the
+// committed connectors.yaml.
+func TestWorkerAuxTokenReachesEveryEditorConnector(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	editors := editorConnectors(t)
+	if len(editors) < 10 {
+		t.Fatalf("found %d connectors with an editor route (%v); the registration call probably changed, update editorRouteRe",
+			len(editors), sortedNames(editors))
+	}
+
+	script, err := os.ReadFile(filepath.Join(root, "infrastructure", "azure", "deploy-connectors-azure.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := os.ReadFile(filepath.Join(root, "infrastructure", "kubernetes", "connectors", "connectors.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []struct {
+		name     string
+		manifest []byte
+	}{{"rendered", renderConnectorManifest(t, script)}, {"committed", committed}} {
+		envs := deploymentEnvs(t, m.manifest)
+		if len(envs) < 10 {
+			t.Fatalf("%s connector manifest: %d Deployments; the layout probably moved", m.name, len(envs))
+		}
+		for name := range editors {
+			env, ok := envs["vrsky-"+name]
+			if !ok {
+				t.Errorf("%s connector manifest has no vrsky-%s, but src/cmd/%s serves an editor endpoint", m.name, name, name)
+				continue
+			}
+			if _, problem := auxTokenProblem(env); problem != "" {
+				t.Errorf("%s connector manifest: vrsky-%s serves an editor endpoint but its WORKER_AUX_TOKEN %s. "+
+					"Add it to EDITOR_CONNECTORS in deploy-connectors-azure.sh and regenerate with GENERATE_ONLY=1",
+					m.name, name, problem)
+			}
+		}
+		for dep, env := range envs {
+			if editors[strings.TrimPrefix(dep, "vrsky-")] {
+				continue
+			}
+			if present, _ := auxTokenProblem(env); present {
+				t.Errorf("%s connector manifest: %s gets WORKER_AUX_TOKEN but serves no editor endpoint; "+
+					"the token opens every worker's editor endpoints, so only the connectors that need it hold it",
+					m.name, dep)
+			}
+		}
+	}
+
+	api, err := os.ReadFile(filepath.Join(root, "infrastructure", "kubernetes", "management-api", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, ok := deploymentEnvs(t, api)["vrsky-management-api"]
+	if !ok {
+		t.Fatal("management-api/deployment.yaml has no vrsky-management-api Deployment")
+	}
+	if _, problem := auxTokenProblem(env); problem != "" {
+		t.Errorf("management-api/deployment.yaml: WORKER_AUX_TOKEN %s. The API sends it on every editor call; "+
+			"without it the builder's Test Connection and schema discovery are refused", problem)
+	}
+}
+
+// connectorDeployTree copies deploy-connectors-azure.sh and the token-lib.sh
+// it sources into a temp tree laid out like the repo, so a run writes its
+// connectors.yaml there, and returns the script's path. script is the
+// script's content.
+func connectorDeployTree(t *testing.T, script []byte) string {
+	t.Helper()
+	lib, err := os.ReadFile(filepath.Join("..", "..", "..", "infrastructure", "azure", "token-lib.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	azure := filepath.Join(t.TempDir(), "infrastructure", "azure")
+	if err := os.MkdirAll(azure, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(azure, "token-lib.sh"), lib, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(azure, "deploy-connectors-azure.sh")
+	if err := os.WriteFile(path, script, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// runtimeBin returns a directory standing in for the in-cluster runtime's
+// PATH: bash, awk, grep, and the coreutils the connector deploy already
+// calls (cat, dirname, mkdir), plus extra tools by name. openssl, when
+// given, is a fake that runs opensslBody. The stub kubectl comes on top.
+func runtimeBin(t *testing.T, opensslBody string, extra ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, tool := range append([]string{"bash", "awk", "grep", "cat", "dirname", "mkdir"}, extra...) {
+		p, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s not on PATH", tool)
+		}
+		if err := os.Symlink(p, filepath.Join(dir, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if opensslBody != "" {
+		body := "#!" + filepath.Join(dir, "bash") + "\n" + opensslBody + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "openssl"), []byte(body), 0o755); err != nil { //nolint:gosec // must be executable
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// bashHasSRANDOM reports whether the bash on PATH is 5.1 or newer, the
+// last source gen_hex_token falls back to.
+func bashHasSRANDOM(t *testing.T) bool {
+	t.Helper()
+	out, err := exec.Command("bash", "-c", `(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )) && echo yes`).Output()
+	return err == nil && strings.TrimSpace(string(out)) == "yes"
+}
+
+var (
+	hex64    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	anyHex64 = regexp.MustCompile(`[0-9a-f]{64}`)
+)
+
+// The two Secrets deploy-connectors-azure.sh creates, worker-file-api and
+// worker-aux-token, run as part of the whole connector deploy against the
+// stub kubectl in a PATH shaped like the in-cluster runtime (#889, #892).
+//
+//   - A missing Secret is created once, before the apply and the restarts,
+//     with freshly generated 64-hex tokens passed on stdin, never in argv and
+//     never in the output.
+//   - That works without openssl: od over /dev/urandom, or bash's $SRANDOM.
+//     The runtime is only known to have bash, curl, jq, kubectl, helm, awk
+//     and grep, and the first deploy after a merge must not go red on it.
+//   - An existing Secret is left alone: never rotated.
+//   - A broken generator stops the deploy before any create or apply, instead
+//     of creating a Secret with an empty token that "never rotate" then
+//     keeps; for the file tokens empty means "allow all".
+func TestEnsureWorkerAuxSecret(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not on PATH")
+	}
+	const fixed = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "infrastructure", "azure", "deploy-connectors-azure.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srandom := bashHasSRANDOM(t)
+
+	type secretCase struct {
+		name        string
+		missing     []string // Secrets that do not exist yet
+		openssl     string   // fake openssl's body; "" for no openssl at all
+		extra       []string // more tools on PATH
+		wantErr     bool
+		wantCreated []string
+		wantSaid    string
+		wantToken   string // the aux token, when it is known
+	}
+	cases := []secretCase{
+		{name: "aux missing, openssl", missing: []string{"worker-aux-token"}, openssl: "echo " + fixed,
+			wantCreated: []string{"worker-aux-token"}, wantToken: fixed},
+		{name: "both present: left alone", openssl: "echo " + fixed},
+		{name: "no openssl, od", missing: []string{"worker-aux-token"}, extra: []string{"od"},
+			wantCreated: []string{"worker-aux-token"}},
+		{name: "both missing, no openssl, od", missing: []string{"worker-file-api", "worker-aux-token"}, extra: []string{"od"},
+			wantCreated: []string{"worker-file-api", "worker-aux-token"}},
+		{name: "openssl fails", missing: []string{"worker-aux-token"}, openssl: "exit 1", wantErr: true,
+			wantSaid: "openssl rand -hex 32 did not give 64 hex characters"},
+		{name: "openssl prints junk", missing: []string{"worker-aux-token"}, openssl: "echo not-a-token", wantErr: true,
+			wantSaid: "openssl rand -hex 32 did not give 64 hex characters"},
+		{name: "file tokens, broken generator", missing: []string{"worker-file-api", "worker-aux-token"}, openssl: "exit 0",
+			wantErr: true, wantSaid: "openssl rand -hex 32 did not give 64 hex characters"},
+	}
+	// Neither openssl nor od: bash's $SRANDOM where there is one, else a
+	// clear stop. Which one depends on the bash running the test.
+	if srandom {
+		cases = append(cases, secretCase{name: "neither openssl nor od: $SRANDOM", missing: []string{"worker-file-api", "worker-aux-token"},
+			wantCreated: []string{"worker-file-api", "worker-aux-token"}})
+	} else {
+		cases = append(cases, secretCase{name: "neither openssl nor od, bash before 5.1", missing: []string{"worker-aux-token"},
+			wantErr: true, wantSaid: "no way to generate a token here"})
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script := connectorDeployTree(t, src)
+			files := map[string]string{}
+			for _, s := range tc.missing {
+				files["missing-secret-"+s] = ""
+			}
+			bin := runtimeBin(t, tc.openssl, tc.extra...)
+			r := runBashWithStubKubectl(t, files, "-c", `PATH="$1:$STUB_DIR"; exec "$1/bash" "$2"`, "wrapper", bin, script)
+			logs := fmt.Sprintf("output:\n%s\ncalls:\n%v", r.out, r.calls)
+
+			created := map[string]string{} // Secret name -> what its create read on stdin
+			firstCreate, firstApply, firstRestart := -1, -1, -1
+			for i, argv := range r.calls {
+				joined := " " + strings.Join(argv, " ") + " "
+				verb := kubectlVerb(argv)
+				for _, a := range argv {
+					if anyHex64.MatchString(a) {
+						t.Errorf("call %d %v carries a token in argv; it goes on stdin", i, argv)
+					}
+				}
+				for _, s := range []string{"worker-file-api", "worker-aux-token"} {
+					if !strings.Contains(joined, " "+s+" ") && !strings.Contains(joined, "secret/"+s) {
+						continue
+					}
+					switch verb {
+					case "get":
+					case "create":
+						if _, dup := created[s]; dup {
+							t.Errorf("call %d %v creates %s a second time", i, argv, s)
+						}
+						if !strings.Contains(joined, " -n vrsky-platform ") || !strings.Contains(joined, " secret generic "+s+" ") {
+							t.Errorf("call %d %v: want `-n vrsky-platform create secret generic %s`", i, argv, s)
+						}
+						created[s] = r.stdins[i]
+						if firstCreate < 0 {
+							firstCreate = i
+						}
+					default:
+						t.Errorf("call %d %v changes %s other than by a create", i, argv, s)
+					}
+				}
+				if verb == "apply" && !strings.Contains(joined, "--dry-run") && firstApply < 0 {
+					firstApply = i
+				}
+				if verb == "rollout" && strings.Contains(joined, " restart ") && firstRestart < 0 {
+					firstRestart = i
+				}
+			}
+			for s, in := range created {
+				for _, v := range strings.FieldsFunc(in, func(r rune) bool { return r == '\n' || r == '=' }) {
+					if hex64.MatchString(v) && strings.Contains(r.out, v) {
+						t.Errorf("the deploy printed a %s token\n%s", s, r.out)
+					}
+				}
+			}
+			if strings.Contains(r.out, fixed) {
+				t.Errorf("the deploy printed the token\n%s", r.out)
+			}
+
+			if tc.wantSaid != "" && !strings.Contains(r.out, tc.wantSaid) {
+				t.Errorf("the output does not say %q\n%s", tc.wantSaid, logs)
+			}
+			if tc.wantErr {
+				if r.err == nil {
+					t.Errorf("exit 0 although no token could be generated\n%s", logs)
+				}
+				if len(created) != 0 {
+					t.Errorf("created %v without a valid token\n%s", sortedNames(created), logs)
+				}
+				if firstApply >= 0 || firstRestart >= 0 {
+					t.Errorf("the deploy went on to apply or restart after a token failed\n%s", logs)
+				}
+				return
+			}
+			if r.err != nil {
+				t.Fatalf("exit: %v\n%s", r.err, logs)
+			}
+			if firstApply < 0 || firstRestart < 0 {
+				t.Fatalf("no apply or no restart against the stub; the script's flow changed\n%s", logs)
+			}
+			if len(created) != len(tc.wantCreated) {
+				t.Fatalf("created %v, want %v (an existing Secret is never created again)\n%s",
+					sortedNames(created), tc.wantCreated, logs)
+			}
+			if firstCreate >= 0 && (firstCreate > firstApply || firstCreate > firstRestart) {
+				t.Errorf("a Secret is created (call %d) after the apply (%d) or the restarts (%d); "+
+					"the connectors would start without it\n%s", firstCreate, firstApply, firstRestart, logs)
+			}
+			for _, s := range tc.wantCreated {
+				in, ok := created[s]
+				if !ok {
+					t.Errorf("%s was not created\n%s", s, logs)
+					continue
+				}
+				switch s {
+				case "worker-aux-token":
+					if !hex64.MatchString(in) {
+						t.Errorf("worker-aux-token was created from %q on stdin, want 64 hex characters", in)
+					}
+					if tc.wantToken != "" && in != tc.wantToken {
+						t.Errorf("worker-aux-token got %q, want the generated %q", in, tc.wantToken)
+					}
+				case "worker-file-api":
+					m := regexp.MustCompile(`^producer_token=([0-9a-f]{64})\nconsumer_token=([0-9a-f]{64})\n$`).FindStringSubmatch(in)
+					if m == nil {
+						t.Errorf("worker-file-api was created from %q on stdin, want two 64-hex tokens as an env file", in)
+					} else if m[1] == m[2] {
+						t.Error("worker-file-api's producer and consumer tokens are the same")
+					}
+				}
+			}
+		})
+	}
+}
+
+// gen_hex_token, sourced on its own: each source gives 64 hex characters,
+// two calls give different values, and with no usable source it fails
+// without setting the variable: no openssl, no od and no live $SRANDOM
+// (bash before 5.1, or SRANDOM unset, which reads as empty and would
+// otherwise print as zeros), or a value of all zeros.
+func TestGenHexToken(t *testing.T) {
+	const zeros = "0000000000000000000000000000000000000000000000000000000000000000"
+	srandom := bashHasSRANDOM(t)
+	cases := []struct {
+		name     string
+		extra    []string
+		openssl  string
+		prelude  string // shell run after sourcing the lib, before the calls
+		needs51  bool   // only meaningful on bash 5.1+
+		wantErr  bool
+		wantSaid string
+	}{
+		{name: "openssl", openssl: `[ "$*" = "rand -hex 32" ] || exit 1; od -v -An -N32 -tx1 /dev/urandom | tr -d ' \n'; echo`, extra: []string{"od", "tr"}},
+		{name: "od", extra: []string{"od"}},
+		{name: "srandom or nothing", wantErr: !srandom, wantSaid: "no way to generate a token here"},
+		{name: "srandom unset", prelude: "unset SRANDOM", needs51: true, wantErr: true, wantSaid: "no way to generate a token here"},
+		{name: "all zeros refused", openssl: "echo " + zeros, wantErr: true, wantSaid: "all zeros"},
+	}
+	lib, err := filepath.Abs(filepath.Join("..", "..", "..", "infrastructure", "azure", "token-lib.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.needs51 && !srandom {
+				t.Skip("bash on PATH is older than 5.1: no $SRANDOM to unset")
+			}
+			bin := runtimeBin(t, tc.openssl, tc.extra...)
+			script := `set -euo pipefail; . "$2"; ` + tc.prelude + `
+a=unset; b=unset
+rc=0; gen_hex_token a || rc=$?; gen_hex_token b || true
+echo "rc=$rc a=$a b=$b"`
+			cmd := exec.Command(filepath.Join(bin, "bash"), "-c", `PATH="$1"; `+script, "wrapper", bin, lib)
+			out, _ := cmd.CombinedOutput()
+			m := regexp.MustCompile(`rc=(\d+) a=(\S+) b=(\S+)`).FindStringSubmatch(string(out))
+			if m == nil {
+				t.Fatalf("no result line\n%s", out)
+			}
+			if tc.wantErr {
+				if m[1] == "0" || m[2] != "unset" {
+					t.Errorf("want a failure that leaves the variable alone, got rc=%s a=%s\n%s", m[1], m[2], out)
+				}
+				if !strings.Contains(string(out), tc.wantSaid) {
+					t.Errorf("the output does not say %q\n%s", tc.wantSaid, out)
+				}
+				return
+			}
+			if m[1] != "0" || !hex64.MatchString(m[2]) || !hex64.MatchString(m[3]) {
+				t.Fatalf("want two 64-hex tokens, got rc=%s a=%s b=%s\n%s", m[1], m[2], m[3], out)
+			}
+			if m[2] == m[3] || m[2] == zeros {
+				t.Errorf("two calls gave %s and %s", m[2], m[3])
+			}
+		})
+	}
+}
+
+// On a rebuild, deploy-azure.sh applies management-api's manifest (step 4,
+// through deploy-vrsky-platform.sh) before anyone runs
+// deploy-connectors-azure.sh. The API reads WORKER_AUX_TOKEN at start, so the
+// Secret has to exist by then, or the API runs without it until a restart
+// (#889). The script needs az and a cluster, so this reads it.
+func TestRebuildCreatesWorkerAuxTokenBeforeTheAPI(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("..", "..", "..", "infrastructure", "azure", "deploy-azure.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code []string
+	for _, l := range strings.Split(string(body), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			code = append(code, l)
+		}
+	}
+	src := strings.Join(code, "\n")
+	check := strings.Index(src, "get secret worker-aux-token")
+	create := strings.Index(src, "create secret generic worker-aux-token")
+	platform := strings.Index(src, `bash "$WORK/deploy-vrsky-platform.sh"`)
+	switch {
+	case platform < 0:
+		t.Fatal("deploy-azure.sh no longer runs deploy-vrsky-platform.sh; update this test")
+	case create < 0:
+		t.Fatal("deploy-azure.sh does not create the worker-aux-token Secret")
+	case create > platform:
+		t.Error("deploy-azure.sh creates worker-aux-token after the platform deploy that applies management-api")
+	case check < 0 || check > create:
+		t.Error("deploy-azure.sh must check for an existing worker-aux-token before creating it: never rotate it")
+	}
+	if create >= 0 && !strings.Contains(src[create:], "--from-file=token=/dev/stdin") {
+		t.Error("deploy-azure.sh must create worker-aux-token with key token from stdin (--from-file=token=/dev/stdin): " +
+			"the key the manifests read, and the value kept out of argv")
+	}
+	// The same generator as the connector deploy, which works without openssl
+	// and checks the value; sourced before the create.
+	gen := strings.Index(src, "gen_hex_token WORKER_AUX")
+	lib := strings.Index(src, "/token-lib.sh")
+	if gen < 0 || lib < 0 || lib > gen || (create >= 0 && gen > create) {
+		t.Error("deploy-azure.sh must source token-lib.sh and generate the value with gen_hex_token before the create")
+	}
+	if strings.Contains(src, "openssl") {
+		t.Error("deploy-azure.sh calls openssl itself; generate tokens with gen_hex_token (token-lib.sh)")
 	}
 }
