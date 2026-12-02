@@ -216,6 +216,8 @@ func TestConnectorSample_ForwardsWithTokenAndSessionTenant(t *testing.T) {
 		{"salesforce", `{"instance_url":"https://x.my.salesforce.com","oauth_grant_id":"g","soql":"SELECT Id FROM Account","tenant_id":"victim"}`, "/salesforce-consumer/9250/sample-data/"},
 		{"kafka", `{"brokers":"k.example.com:9092","topic":"t","tenant_id":"victim"}`, "/kafka-consumer/9220/sample-data/"},
 		{"business_central", `{"client_id":"c","client_secret_secret_id":"b-secret","tenant_id":"victim"}`, "/business-central-consumer/9310/sample-data/"},
+		// encoding/json on the worker matches keys without regard to case.
+		{"rabbitmq", `{"url":"amqp://mq.example.com","queue":"q","Tenant_ID":"victim","TENANT_ID":"victim"}`, "/rabbitmq-consumer/9230/sample-data/"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.source, func(t *testing.T) {
@@ -235,7 +237,31 @@ func TestConnectorSample_ForwardsWithTokenAndSessionTenant(t *testing.T) {
 			if body["tenant_id"] != "tenant-a" {
 				t.Errorf("worker got tenant_id %v, want the session's", body["tenant_id"])
 			}
+			for k := range body {
+				if k != "tenant_id" && strings.EqualFold(k, "tenant_id") {
+					t.Errorf("worker got a second tenant key %q", k)
+				}
+			}
 		})
+	}
+}
+
+// An answer over the cap is refused, not cut short into broken JSON under a
+// 200; a sample up to the cap gets through.
+func TestConnectorSample_AnswerSize(t *testing.T) {
+	f := newFakeWorker(t)
+	pointWorkersAt(t, f)
+	pad := strings.Repeat("x", 1<<20) // well past the discovery cap, under the sample cap
+	f.reply = `{"ok":true,"data":"` + pad + `"}`
+	rec := postSample(t, "tenant-a", "file", `{"path":"/in"}`)
+	if rec.Code != http.StatusOK || rec.Body.Len() != len(f.reply) {
+		t.Fatalf("1 MiB sample: status %d, %d bytes; want 200 and the whole answer", rec.Code, rec.Body.Len())
+	}
+
+	f.reply = `{"ok":true,"data":"` + strings.Repeat("x", maxSampleAnswer) + `"}`
+	rec = postSample(t, "tenant-a", "file", `{"path":"/in"}`)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "larger than") {
+		t.Fatalf("oversize sample: status %d body %.200s, want 502", rec.Code, rec.Body.String())
 	}
 }
 
@@ -246,6 +272,11 @@ func TestConnectorSample_RefusesPrivateAddressAndUnknownSource(t *testing.T) {
 	rec := postSample(t, "tenant-a", "api", `{"base_url":"http://192.168.1.10","path":"/"}`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "private, loopback or link-local") {
 		t.Fatalf("private base_url: status %d body %s, want 400 with the rule's message", rec.Code, rec.Body.String())
+	}
+	// The API source's path may be a full URL, which replaces base_url.
+	rec = postSample(t, "tenant-a", "api", `{"base_url":"https://api.example.com","path":"http://169.254.169.254/latest/meta-data/"}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "private, loopback or link-local") {
+		t.Fatalf("private path URL: status %d body %s, want 400 with the rule's message", rec.Code, rec.Body.String())
 	}
 	rec = postSample(t, "tenant-a", "sitoo", `{"base_url":"https://10.0.0.1/api","api_id":"x"}`)
 	if rec.Code != http.StatusBadRequest {
@@ -446,6 +477,7 @@ func TestWithTenant(t *testing.T) {
 		wantErr bool
 	}{
 		{`{"a":1,"tenant_id":"victim"}`, false},
+		{`{"a":1,"Tenant_ID":"victim","tenant_ID":"victim"}`, false},
 		{``, false},
 		{`null`, false},
 		{`[1]`, true},
@@ -462,6 +494,11 @@ func TestWithTenant(t *testing.T) {
 		var m map[string]any
 		if json.Unmarshal(out, &m) != nil || m["tenant_id"] != "tenant-a" {
 			t.Errorf("withTenant(%q) = %s, want tenant_id tenant-a", tc.in, out)
+		}
+		for k := range m {
+			if k != "tenant_id" && strings.EqualFold(k, "tenant_id") {
+				t.Errorf("withTenant(%q) = %s, kept %q", tc.in, out, k)
+			}
 		}
 	}
 }

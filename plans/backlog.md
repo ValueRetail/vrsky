@@ -1769,6 +1769,25 @@ Last updated 2026-10-28.
     other connectors' sample handlers do. Not checked against a running
     stack. Found in #753.
 
+237. **Put `WORKER_AUX_TOKEN` in the manifests.** An
+    `ensure_worker_aux_secret` in `deploy-connectors-azure.sh` that creates
+    `worker-aux-token` once with `openssl rand -hex 32` (as
+    `ensure_file_api_secret` does for `worker-file-api`), and a
+    `secretKeyRef` to it on management-api and the 16 connectors listed in
+    `docs/operator/install.md`. Without it the token lives only in the
+    cluster and a rebuild from git comes up with editor calls refused. A
+    manifest change, so a PR with `agent:needs-human`; it should land with
+    or before #753's PR. Found in the #753 review.
+
+238. **webhook-consumer's `/tunnel/` routes are open on every pod.**
+    `/tunnel/start`, `/stop`, `/status` and `/register` are plain routes
+    with CORS `*`, and the production image ships cloudflared: any pod in
+    the cluster can publish the consumer's aux port on a trycloudflare URL,
+    and `/tunnel/register` POSTs to any `registration_url`. The builder only
+    uses them when `appConfig.isDev`. Register them only behind a dev flag
+    the manifests never set, or behind `RegisterInternalHTTPHandler`.
+    Found in the #753 review.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource
@@ -1807,4 +1826,5 @@ Last updated 2026-10-28.
    (#753), before that PR merges: without it production refuses Test
    Connection, sample data and schema discovery. The Secret, the env entry
    and the list of Deployments are in `docs/operator/install.md`
-   ("Worker editor token").
+   ("Worker editor token"). Agent item 237 moves this into the manifests;
+   with it merged and applied, this step is reviewing that PR.

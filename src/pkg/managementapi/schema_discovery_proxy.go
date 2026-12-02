@@ -105,12 +105,17 @@ var converterPreview = schemaSource{"data-converter", 9600, "/preview/"}
 // fetched data, larger than a connector config.
 const maxPreviewBody = 1 << 20
 
+// maxSampleAnswer bounds a worker's sample-data answer. The file, SFTP and
+// cloud-storage workers return up to 256 KB of a file as a JSON string, so
+// the answer can be well past maxDiscoveryBody once escaped.
+const maxSampleAnswer = 4 << 20
+
 // DiscoverSchema forwards a schema-discovery request to the worker that owns
 // that source type.
 //
 // POST /api/v1/schema-discovery/{source}
 func (h *Handler) DiscoverSchema(w http.ResponseWriter, r *http.Request) {
-	forwardEditorCall(w, r, schemaSources)
+	forwardEditorCall(w, r, schemaSources, maxDiscoveryBody)
 }
 
 // ConnectorSample forwards a sample-data request for a draft source node to
@@ -118,13 +123,14 @@ func (h *Handler) DiscoverSchema(w http.ResponseWriter, r *http.Request) {
 //
 // POST /api/v1/connector-sample/{source}
 func (h *Handler) ConnectorSample(w http.ResponseWriter, r *http.Request) {
-	forwardEditorCall(w, r, sampleSources)
+	forwardEditorCall(w, r, sampleSources, maxSampleAnswer)
 }
 
 // forwardEditorCall checks a draft source config (size, {secret:} placement,
 // URL rules), sets tenant_id from the session, and forwards it with the
 // internal token to the worker that table names for the {source} path value.
-func forwardEditorCall(w http.ResponseWriter, r *http.Request, table map[string]schemaSource) {
+// answerLimit bounds the worker's answer.
+func forwardEditorCall(w http.ResponseWriter, r *http.Request, table map[string]schemaSource, answerLimit int64) {
 	ctx := r.Context()
 
 	tenantID, err := GetTenantIDFromContext(ctx)
@@ -171,7 +177,7 @@ func forwardEditorCall(w http.ResponseWriter, r *http.Request, table map[string]
 	// The URL rules a save would apply (safeurl, connectorurl), before the
 	// worker dials anything (#753). The worker checks again at dial time.
 	if len(body) > 0 {
-		if msg := draftURLError("consumer", sourceType, map[string]json.RawMessage{sourceType: raw}); msg != "" {
+		if msg := draftURLError("consumer", sourceType, map[string]json.RawMessage{sourceType: editorURLConfig(sourceType, raw)}); msg != "" {
 			_ = writeError(w, http.StatusBadRequest, "InvalidConfig", msg, nil)
 			return
 		}
@@ -182,6 +188,7 @@ func forwardEditorCall(w http.ResponseWriter, r *http.Request, table map[string]
 	// Several of these calls already sent tenant_id, and the workers use it to
 	// resolve stored secrets. A browser could put any workspace's id there.
 	// The overwrite is the point of routing through here.
+	dropTenantKeys(body)
 	body["tenant_id"] = tenantID
 
 	out, err := json.Marshal(body)
@@ -193,7 +200,7 @@ func forwardEditorCall(w http.ResponseWriter, r *http.Request, table map[string]
 	// Discovery reaches out to the customer's system — a slow SFTP or a cold
 	// SAP gateway is normal — so the budget is generous, but bounded: without
 	// one a stuck connector would hold a management-api request open forever.
-	proxyToWorker(w, r, src, out, "the "+sourceType+" connector", true, maxDiscoveryBody, 60*time.Second)
+	proxyToWorker(w, r, src, out, "the "+sourceType+" connector", true, answerLimit, 60*time.Second)
 }
 
 // ConverterPreview forwards the converter's Test Transform to data-converter
@@ -227,7 +234,9 @@ func (h *Handler) ConverterPreview(w http.ResponseWriter, r *http.Request) {
 // proxyToWorker POSTs body to src and copies the worker's JSON answer back.
 // With token set, the call carries WORKER_AUX_TOKEN and is not made without
 // one. A worker's token refusal is answered as 502, not passed through: the
-// builder treats a 401 as an expired session.
+// builder treats a 401 as an expired session. An answer over limit is
+// refused with 502 rather than cut short, which would hand the builder
+// broken JSON under a 200.
 func proxyToWorker(w http.ResponseWriter, r *http.Request, src schemaSource, body []byte,
 	name string, token bool, limit int64, timeout time.Duration) {
 	upstream := fmt.Sprintf(workerAddrTemplate(), src.service, src.port) + src.path
@@ -249,9 +258,14 @@ func proxyToWorker(w http.ResponseWriter, r *http.Request, src schemaSource, bod
 	}
 	defer resp.Body.Close()
 
-	rb, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	rb, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		_ = writeError(w, http.StatusBadGateway, "ConnectorUnreachable", "could not read the answer from "+name, nil)
+		return
+	}
+	if int64(len(rb)) > limit {
+		_ = writeError(w, http.StatusBadGateway, "AnswerTooLarge",
+			fmt.Sprintf("the answer from %s is larger than %d KiB", name, limit>>10), nil)
 		return
 	}
 	if token {

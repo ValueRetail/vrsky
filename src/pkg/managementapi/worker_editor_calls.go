@@ -59,8 +59,48 @@ func withTenant(body []byte, tenantID string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	dropTenantKeys(m)
 	m["tenant_id"] = t
 	return json.Marshal(m)
+}
+
+// dropTenantKeys removes every key that encoding/json would read as
+// tenant_id. It matches field names without regard to case, so a
+// "Tenant_ID" left next to the session's "tenant_id" could win on the worker
+// if the keys came out in another order.
+func dropTenantKeys[V any](m map[string]V) {
+	for k := range m {
+		if strings.EqualFold(k, "tenant_id") {
+			delete(m, k)
+		}
+	}
+}
+
+// editorURLConfig turns a sample or discovery body into the shape the
+// save-time URL rules read. The API source's body is flat ({base_url, path,
+// params}), while validateAPIConsumerURLs reads endpoints[]; without this the
+// check would only see base_url. Other types are returned as they are.
+func editorURLConfig(sourceType string, raw []byte) json.RawMessage {
+	if sourceType != "api" {
+		return raw
+	}
+	var flat struct {
+		BaseURL   string          `json:"base_url"`
+		Path      string          `json:"path"`
+		Params    string          `json:"params"`
+		Endpoints json.RawMessage `json:"endpoints"`
+	}
+	if json.Unmarshal(raw, &flat) != nil || len(flat.Endpoints) > 0 {
+		return raw
+	}
+	out, err := json.Marshal(map[string]any{
+		"base_url":  flat.BaseURL,
+		"endpoints": []map[string]string{{"path": flat.Path, "params": flat.Params}},
+	})
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // draftURLError applies the URL rules a save or start applies (#616, #639,

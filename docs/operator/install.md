@@ -73,9 +73,14 @@ the connector's auxiliary port. The connectors answer those calls only when
 they carry the API's `WORKER_AUX_TOKEN` (#753); any other pod in the cluster
 gets 401. With no token set, a connector refuses every such call (503) and
 logs `WORKER_AUX_TOKEN is not set: refusing every call to this editor
-endpoint` at start, and the management API logs the same at start and
-answers the builder with a message naming the variable. Nothing else
-depends on it: pipelines run without it.
+endpoint` at start. The management API logs `WORKER_AUX_TOKEN is not set:
+Test Connection, sample data and schema discovery are refused until it is`
+at start and answers the builder with a message naming the variable.
+Nothing else depends on it: pipelines run without it.
+
+The steps below are the manual form. Until the manifests and
+`deploy-connectors-azure.sh` carry them (`plans/backlog.md`, agent item
+237), a cluster rebuilt from git comes up without the token.
 
 1. Create the Secret once (the value never goes in git or chat):
 

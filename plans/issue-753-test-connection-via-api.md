@@ -144,12 +144,33 @@ until this is done (that is the fail-closed part):
          key: token
    ```
 
-The full steps are in `docs/operator/install.md`.
+The full steps are in `docs/operator/install.md`. Done by hand, the token
+lives only in the cluster; backlog item 237 puts the Secret and the
+`secretKeyRef`s into `deploy-connectors-azure.sh` and the manifests (the
+`worker-file-api` pattern). This PR may not touch `infrastructure/`, so
+that is a separate `agent:needs-human` PR, which should land with or
+before this one.
 
 (k) Out of scope, filed in `plans/backlog.md`: the NetworkPolicy (233),
 the token on `/events/` and `/preview/` (234), a private-address rule for
-Postgres/SFTP/Kafka/RabbitMQ hosts (235), and the DB editor endpoints not
-resolving `password_secret_id` (236). The operator step is human item 14.
+Postgres/SFTP/Kafka/RabbitMQ hosts (235), the DB editor endpoints not
+resolving `password_secret_id` (236), the token in the manifests (237) and
+webhook-consumer's open `/tunnel/` routes (238). The operator step is human
+item 14.
+
+(l) The database editors moved from `PropertyEditor.tsx` to
+`DatabaseConfigEditors.tsx` unchanged apart from the Test Connection call.
+A test that renders `PropertyEditor` pulls its 4000 lines into coverage and
+drops the global numbers below the thresholds; the moved editors can be
+rendered on their own.
+
+(m) After review: a worker's answer over the cap is refused with 502
+instead of being cut into broken JSON under a 200, and samples get a 4 MiB
+cap (file samples are up to 256 KB of file, JSON-escaped; discovery keeps
+256 KiB). The API source's flat sample body is checked with its `path` and
+`params`, since a full URL in `path` replaces `base_url`. Every key that
+`encoding/json` would read as `tenant_id` (any case) is dropped before the
+session's is set, rather than relying on key order.
 
 ## Packages and directories
 

@@ -507,9 +507,12 @@ the internet cannot reach them, but every pod in the cluster can.
 Not covered yet: Postgres, SFTP, Kafka and RabbitMQ hosts have no
 private-address rule, at test time or at run time, and the SSE `/events/`
 streams and data-converter's `/preview/` do not check the token (the API
-proxies them and checks the tenant). A NetworkPolicy that lets only the
-management API reach the aux ports would add a second layer; that is a
-manifest change and is in `plans/backlog.md`.
+proxies them; the preview dials nothing and resolves no secret).
+webhook-consumer's `/tunnel/` routes (start a cloudflared quick tunnel,
+register a webhook URL) are a dev tool the builder uses only in dev, but
+they are registered and open on every pod. A NetworkPolicy that lets only
+the management API reach the aux ports would add a second layer; that is a
+manifest change. All three are in `plans/backlog.md`.
 
 ## Threat model
 
