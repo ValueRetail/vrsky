@@ -39,7 +39,8 @@ import (
 //	   - validate ID token (signature, issuer, audience, nonce)
 //	   - extract email + sub
 //	   - check allowed_domains (if set)
-//	   - find user by oidc_subject; if not found auto-provision
+//	   - find user by (issuer, oidc_subject); never link an existing
+//	     account by email; auto-provision only a verified, unused email
 //	   - mint session
 //	   - set vrsky_session cookie + redirect to /
 //
@@ -302,8 +303,21 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	// 7. Find or auto-provision the user.
 	provider := cfg.IssuerURL // good-enough unique scope per IdP
-	user, err := h.findOrProvisionOIDCUser(ctx, provider, subject, email, claims.Name, cfg)
-	if err != nil {
+	user, err := h.findOrProvisionOIDCUser(ctx, provider, subject, email, claims.Name, claims.EmailVerified)
+	switch {
+	case errors.Is(err, errOIDCEmailTaken):
+		h.logAuthEvent(ctx, r, nil, email, "oidc_login", "denied",
+			stringPtr("email belongs to an account not linked to this identity"))
+		_ = writeError(w, http.StatusForbidden, "AccountExists",
+			"an account with this email already exists; sign in with your password", nil)
+		return
+	case errors.Is(err, errOIDCEmailUnverified):
+		h.logAuthEvent(ctx, r, nil, email, "oidc_login", "denied",
+			stringPtr("idp did not verify the email"))
+		_ = writeError(w, http.StatusForbidden, "EmailNotVerified",
+			"your identity provider has not verified this email address", nil)
+		return
+	case err != nil:
 		h.logAuthEvent(ctx, r, nil, email, "oidc_login", "failed",
 			stringPtr("user provision: "+err.Error()))
 		_ = writeError(w, http.StatusInternalServerError, "ProvisionFailed",
@@ -352,25 +366,35 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
+// Refusals from findOrProvisionOIDCUser. The callback maps them to 403s
+// with fixed messages and audit reasons.
+var (
+	errOIDCEmailTaken      = errors.New("an account with this email exists and is not linked to this identity")
+	errOIDCEmailUnverified = errors.New("identity provider did not verify the email")
+)
+
 // findOrProvisionOIDCUser implements the user-side of the auto-provision
-// flow described in #68: look up by oidc_subject; fall back to email
-// match (to link a pre-existing password account to SSO); otherwise
-// create a new user with the tenant's default_role.
-func (h *Handler) findOrProvisionOIDCUser(ctx context.Context, provider, subject, email, fullName string, cfg *OIDCConfig) (*User, error) {
+// flow described in #68. A user is found by (provider, subject) only. An
+// existing account is never linked because the IdP asserts its email: the
+// IdP is chosen by a workspace admin, so its email claim proves nothing
+// about accounts outside that workspace. Otherwise a new user is created,
+// but only for an email the IdP says it verified.
+func (h *Handler) findOrProvisionOIDCUser(ctx context.Context, provider, subject, email, fullName string, emailVerified bool) (*User, error) {
 	if u, err := h.repo.GetUserByOIDCSubject(ctx, provider, subject); err != nil {
 		return nil, err
 	} else if u != nil {
 		return u, nil
 	}
 
-	// Existing user with the same email? Link them.
-	if existing, err := h.repo.GetUserByEmail(ctx, email); err == nil && existing != nil {
-		if err := h.repo.LinkUserOIDC(ctx, existing.ID, provider, subject); err != nil {
-			return nil, err
-		}
-		existing.OIDCProvider = provider
-		existing.OIDCSubject = subject
-		return existing, nil
+	existing, err := h.repo.GetUserByEmail(ctx, email)
+	switch {
+	case err == nil && existing != nil:
+		return nil, errOIDCEmailTaken
+	case err != nil && !errors.Is(err, auth.ErrUserNotFound):
+		return nil, err
+	}
+	if !emailVerified {
+		return nil, errOIDCEmailUnverified
 	}
 
 	// First sign-in: create a fresh user. No password — they will always

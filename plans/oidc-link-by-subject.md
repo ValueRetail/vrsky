@@ -1,0 +1,89 @@
+# OIDC sign-in links accounts by subject only
+
+Tracked in a private security advisory (GHSA-2x37-rvgw-3x33), not in a
+public issue.
+
+## Goal
+
+The OIDC callback must not attach an existing VRSky account to a
+workspace-configured identity provider because the IdP asserts the same
+email. An account is found by `(oidc_provider, oidc_subject)` and nothing
+else. New accounts are only created for an email the IdP says it verified.
+
+## Acceptance criteria
+
+1. No user has the IdP's `(issuer, sub)` and a user with the asserted email
+   exists: the callback refuses with 403 `AccountExists` and the fixed
+   message "an account with this email already exists; sign in with your
+   password". It writes an `oidc_login` / `denied` audit row with a fixed
+   reason, mints no session, and leaves the user row (including
+   `oidc_provider` / `oidc_subject`) unchanged.
+2. No user has the `(issuer, sub)`, no user has the email, and the ID token
+   lacks `email_verified: true`: refused with 403 `EmailNotVerified`,
+   `denied` audit row, no user created.
+3. A user already linked to `(issuer, sub)` signs in as before, whatever the
+   token says about `email_verified`.
+4. First sign-in with a verified, unused email: a user is created and
+   linked, a session is minted. The callback adds no tenant membership (see
+   below); the test asserts the new user is in no workspace other than the
+   config's own.
+5. docs/SECURITY.md says how OIDC accounts are linked.
+
+## Touched
+
+- `src/pkg/managementapi/auth_oidc.go`: `findOrProvisionOIDCUser` drops the
+  email fallback and checks `email_verified` before creating a user; the
+  callback maps the two refusals to 403s with audit rows.
+- `src/pkg/managementapi/auth_oidc_db_test.go` (new): callback tests against
+  Postgres (`testdb`) and a fake IdP (`httptest` server serving discovery,
+  JWKS and a token endpoint; RS256 signed with the stdlib).
+- `docs/SECURITY.md`, `plans/backlog.md`.
+
+## Decisions made without asking
+
+- Refuse rather than link. There is no "link SSO to my signed-in account"
+  flow today (no route or UI for it), so the message points at password
+  sign-in and the flow goes to the backlog (item 243).
+- `email_verified` is required only on the create path. A user already
+  linked by subject is identified by the subject; requiring the claim there
+  would lock out linked users of IdPs that don't send it, for no gain.
+- The existing-email check runs before the `email_verified` check, so the
+  audit reason names the real cause.
+- Auto-provisioning stays, without the `allowed_domains` gate. The admin
+  who sets up the IdP also sets `allowed_domains`, and nothing verifies
+  that the workspace owns those domains, so requiring a non-empty list
+  would not stop a hostile admin. It would break workspaces that use SSO
+  without the list. Tightening auto-provisioning properly (domain
+  verification or invite-bound provisioning) is a backlog item; details are
+  in the advisory, not here (backlog item 244).
+- Tenant membership: the callback creates the user and grants no
+  membership in any workspace; `default_role` is stored but unused. That is
+  unchanged here (a new user joins through an invite or member-add, as
+  before). Backlog item 245.
+- The refusal tells the caller that an account with the email exists. Any
+  workspace admin can already learn that through member-add, so this adds
+  no new disclosure.
+- Status codes: 403 for both refusals, same as the existing
+  `DomainNotAllowed` denial.
+
+## Risks
+
+- IdPs that don't send `email_verified` can no longer create new users
+  through SSO; already linked users are unaffected. Microsoft Entra ID may
+  not send the claim by default; not checked against a live tenant.
+- A user who used to sign in by SSO through the email fallback and was
+  linked that way keeps working (they are linked by subject now). A
+  password user who never signed in by SSO can't start using SSO until the
+  link flow exists.
+- PR #896 edits the same callback (rate limits). This diff keeps to
+  `findOrProvisionOIDCUser` and the error mapping after it, so either PR
+  rebases on the other easily.
+
+## Verification
+
+From `src/`: `go build ./...`, `go vet ./...`, `golangci-lint run`,
+`make lint-tenant`, `make lint-connector`, and
+`go test -race -count=1 ./pkg/managementapi/...` with
+`VRSKY_TEST_POSTGRES_URL` pointing at a throwaway `postgres:16-alpine`
+container. Mutation: restore the email fallback and confirm the takeover
+test fails.

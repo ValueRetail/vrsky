@@ -376,6 +376,27 @@ denied at callback time, before any session is minted.
    user / mints a session / sets `vrsky_session` cookie
 5. Browser is redirected to `/`
 
+### How OIDC accounts are linked
+
+An OIDC identity is the pair (issuer URL, `sub`). The callback finds the
+user linked to that pair and signs them in; the `email` claim plays no part
+in finding an existing account.
+
+- No user is linked to the pair, and a user with the token's email
+  already exists: the sign-in is refused (403 `AccountExists`, "an account
+  with this email already exists; sign in with your password"). The
+  account is not linked or changed and no session is created. There is no
+  flow yet for linking SSO to an existing account.
+- No user has the pair or the email: a new user is created and linked,
+  but only when the ID token has `email_verified: true`. Otherwise the
+  sign-in is refused (403 `EmailNotVerified`). An IdP that does not send
+  the claim can still sign in users who are already linked, but cannot
+  create new ones.
+- Creating a user through SSO adds no workspace membership; the user joins
+  a workspace through an invite or member-add as usual.
+
+Both refusals are written to `auth_audit_log` as `oidc_login` / `denied`.
+
 ### Local development with Keycloak
 
 The reference dev setup is Keycloak in compose:
@@ -399,7 +420,8 @@ is allowed as a special case for local dev.
 
 ### Audit
 
-Every OIDC login attempt — success, failure, denial-by-domain — emits a row
+Every OIDC login attempt — success, failure, denial (by domain, by an
+existing account with the email, or by an unverified email) — emits a row
 in `auth_audit_log` with event type `oidc_login`. The general audit log
 (#72) records the callback hit as `oauth.write`.
 
