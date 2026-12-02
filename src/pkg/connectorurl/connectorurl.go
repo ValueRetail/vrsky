@@ -92,6 +92,16 @@ func BifrostCatalogue(baseURL string, allowPrivate bool) error {
 	return safeurl.CheckBaseURL(baseURL, allowPrivate)
 }
 
+// RetailheroCatalogueReport checks the url the Retailhero catalogue report
+// destination posts Bifrost's reports to with the tenant's workload bearer
+// (#898). It is required: it is the tenant's own Retailhero.
+func RetailheroCatalogueReport(rawURL string, allowPrivate bool) error {
+	if strings.TrimSpace(rawURL) == "" {
+		return errors.New("url is required (Retailhero's catalogue report intake)")
+	}
+	return safeurl.CheckURL("url", rawURL, allowPrivate)
+}
+
 // SAPConfig is the part of an SAP S/4HANA node that decides where requests go.
 type SAPConfig struct {
 	Host       string // e.g. my347623.s4hana.ondemand.com, optionally :port

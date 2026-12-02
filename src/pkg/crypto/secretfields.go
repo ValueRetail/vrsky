@@ -73,6 +73,9 @@ var secretFields = map[string][]secretField{
 	// The connector resolves token_secret_id itself and refuses every
 	// placeholder (#840); listed so the management API reads it the same way.
 	"bifrost_catalogue": {field("bifrost_catalogue.token", false)},
+	// The Retailhero catalogue report destination (#898), served by the same
+	// worker and read the same way: only token_secret_id is resolved.
+	"retailhero_catalogue_report": {field("retailhero_catalogue_report.token", false)},
 }
 
 // secretField is one credential setting: a dotted path, and whether it takes

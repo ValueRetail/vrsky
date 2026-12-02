@@ -206,3 +206,86 @@ Limits worth knowing:
 - The message is held in memory while it is delivered, and a delivery may take
   at most 20 minutes. The payload size is bounded by the platform's claim-check
   limit (128 MiB by default).
+
+## Reports back to Retailhero
+
+Bifrost writes a catalogue report for every committed import and for every
+till that loaded a catalogue version, one JSON line each in its
+`reports.jsonl` (ValueRetail/Bifrost#1238). The destination
+`retailhero_catalogue_report`, served by the same worker, carries those lines
+to Retailhero, which shows them on the publication page
+(ValueRetail/Retailhero#3946). VRSky reads none of the report's fields except
+`seq` and makes up nothing: the line goes as Bifrost wrote it.
+
+**Not usable end to end yet.** How VRSky reads `reports.jsonl` from Bifrost
+(a poll of catalogue-api, or a push like Basket's) is open in Bifrost#1238.
+Until a source exists the destination can be configured and tested, but
+nothing feeds it. What VRSky asked Bifrost for is on #898.
+
+```json
+{
+  "type": "retailhero_catalogue_report",
+  "retailhero_catalogue_report": {
+    "url": "https://retailhero.example.com/api/v1/pos-publication/catalogue-reports",
+    "token_secret_id": "<secret-uuid>",
+    "store_id": "D1-store-5"
+  }
+}
+```
+
+- `url` (required): Retailhero's report intake. `https`, no user name, query
+  string or fragment, not a private address (the same rule as `base_url`).
+- `token_secret_id` (required): the tenant workload bearer Retailhero issued
+  for its POS intake, the same credential the
+  [Bifrost sales template](bifrost-sales-to-retailhero.md) stores as
+  `http.token_secret_id`. Sent as `Authorization: Bearer`. A token inline on
+  the node is refused.
+- `store_id` (required): the Retailhero store this Bifrost catalogue serves.
+  One pipeline serves one catalogue-api, so one store.
+
+Each message is one report line, a JSON object with a whole-number `seq` from
+1. The destination posts `{"storeId": "<store_id>", "report": <the line>}`,
+with the line byte for byte (only the newline around it trimmed).
+
+| Retailhero answers | Result |
+|---|---|
+| 201 (recorded), 200 (the same store and seq again) | Done. |
+| 409 (the same seq with other content) | Retried, then the DLQ. Logged as an error with Retailhero's code; the next report goes ahead. |
+| Another 4xx | Retried, then the DLQ, with Retailhero's code; the next report goes ahead. |
+| 401, 403 | Retried, then the DLQ: check the credential. The next report waits (see below). |
+| 429 | Retried after `Retry-After`. |
+| 5xx, network error, redirect | Retried (1 s, 5 s, 30 s, 2 min), then the DLQ. |
+
+A message that is not a report (not a JSON object, no usable `seq`), or a node
+with a setting missing, is retried and kept in the DLQ too: a report is never
+dropped. No error text carries the URL or the credential.
+
+### Order and duplicates
+
+Retailhero takes one report per call, in `seq` order per store, and keys them
+on (store, seq). The destination keeps a lane per node in
+`connection_node_checkpoints` (removed with the connection): the highest `seq`
+it is done with. The lane is locked while a report is sent, so even two pods
+in a rolling update send one report of a store at a time.
+
+- The first report a lane sees is its start.
+- The next `seq` is sent. Delivered, or refused for good (409, another 4xx),
+  moves the lane on.
+- A later `seq` while the one before it is not done waits: it is retried
+  without being sent. If the gap has not closed after 2 minutes it is sent
+  anyway and logged as a warning (`Sent a catalogue report past a gap`). The
+  wait is shorter than the platform's retry window, so a held report goes out
+  on its last attempt rather than into the DLQ for waiting.
+- A `seq` the lane already passed (a redelivery, a lost answer, a replay from
+  the DLQ) is sent again with the same body. Retailhero answers it as a
+  repeat, so nothing is recorded twice.
+
+So reports reach Retailhero in order whenever each one goes through within its
+retries. A report that is still being retried after its successor gave up
+waiting, or one replayed from the DLQ later, arrives after the reports behind
+it; Retailhero records it under its own seq all the same. To keep the order
+strict when Retailhero has been down, replay the DLQ oldest first.
+
+A message that reaches both a `bifrost_catalogue` node and a report node is a
+catalogue delivery: the report node is skipped and an error logged. A report
+never decides whether a catalogue import succeeded.

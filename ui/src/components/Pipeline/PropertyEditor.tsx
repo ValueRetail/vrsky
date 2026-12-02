@@ -20,6 +20,7 @@ import CloudStorageConfigEditor from './CloudStorageConfigEditor'
 import NatsConfigEditor from './NatsConfigEditor'
 import DirectSourceInfo from './DirectSourceInfo'
 import BifrostCatalogueConfigEditor from './BifrostCatalogueConfigEditor'
+import RetailheroCatalogueReportConfigEditor from './RetailheroCatalogueReportConfigEditor'
 import WebhookSignatureConfig from './WebhookSignatureConfig'
 import OAuthGrantSelector from './OAuthGrantSelector'
 import { useAuthStore } from '../../store/authStore'
@@ -3009,6 +3010,7 @@ export default function PropertyEditor({
                 { value: 'brightpearl', label: 'Brightpearl (OMS)' },
                 { value: 'sap_s4hana', label: 'SAP S/4HANA (ERP)' },
                 { value: 'bifrost_catalogue', label: 'Bifrost catalogue (POS)' },
+                { value: 'retailhero_catalogue_report', label: 'Retailhero catalogue reports (from Bifrost)' },
               ]}
             />
 
@@ -3195,6 +3197,9 @@ export default function PropertyEditor({
             )}
             {config.type === 'bifrost_catalogue' && (
               <BifrostCatalogueConfigEditor config={config} setConfig={setConfig} />
+            )}
+            {config.type === 'retailhero_catalogue_report' && (
+              <RetailheroCatalogueReportConfigEditor config={config} setConfig={setConfig} />
             )}
             {config.type === 'sitoo' && (
               <SitooConfigEditor config={config} setConfig={setConfig} nodeType={nodeType} />

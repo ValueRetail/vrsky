@@ -151,6 +151,13 @@ var nodeConfigRules = map[nodeKind]nodeConfigRule{
 		{"bifrost_catalogue.base_url", "the origin of Bifrost's catalogue-api is required"},
 		{"bifrost_catalogue.token_secret_id", "the tenant token must be stored as a secret"},
 	}},
+	// Bifrost's catalogue reports to Retailhero (#898), served by the same
+	// worker. The token is only ever a stored secret.
+	{"producer", "retailhero_catalogue_report"}: {"bifrost-catalogue-producer", []configRequirement{
+		{"retailhero_catalogue_report.url", "Retailhero's catalogue report intake URL is required"},
+		{"retailhero_catalogue_report.token_secret_id", "the Retailhero credential must be stored as a secret"},
+		{"retailhero_catalogue_report.store_id", "the Retailhero store id this Bifrost catalogue serves is required"},
+	}},
 }
 
 // ValidateNodeConfigs checks that every node is configured completely enough

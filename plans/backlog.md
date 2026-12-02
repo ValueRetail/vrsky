@@ -1834,6 +1834,16 @@ Last updated 2026-10-28.
     `agent:needs-human`. The audit rows themselves are capped since #770.
     Found in the #770 review.
 
+243. **Read Bifrost's catalogue reports and add the template branch.** #898
+    built the `retailhero_catalogue_report` destination (lane, answers,
+    DLQ) but nothing feeds it: Bifrost#1238 has not chosen whether VRSky
+    polls catalogue-api (`since=<seq>`) or Bifrost pushes each line into
+    VRSKY_DATA. Once it has, build the source (a poller keeps one report in
+    flight per store and its cursor in the lane), add a branch to the
+    Retailhero → Bifrost template with the wizard asking once for the
+    Retailhero URL, credential and store id, and run the rehearsal on till
+    T07 in D1-store-5. Found in #898.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

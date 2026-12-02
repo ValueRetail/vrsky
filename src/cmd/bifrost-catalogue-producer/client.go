@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
@@ -279,36 +278,9 @@ func (c *bifrostClient) classify(op string, status int, body []byte, hdr http.He
 	}
 }
 
-// reason is Bifrost's own explanation for a refusal: the "error" member of
-// its JSON body ({"error": "…"}), or the body as text. The token is cut out in
-// case something echoes the Authorization header, control characters are
-// dropped and the length is capped.
-func (c *bifrostClient) reason(body []byte) string {
-	var j struct {
-		Error string `json:"error"`
-	}
-	text := strings.TrimSpace(string(body))
-	if json.Unmarshal(body, &j) == nil && strings.TrimSpace(j.Error) != "" {
-		text = j.Error
-	}
-	if c.token != "" {
-		text = strings.ReplaceAll(text, c.token, "[redacted]")
-	}
-	text = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, text)
-	text = strings.Join(strings.Fields(text), " ")
-	if text == "" {
-		return "no reason given"
-	}
-	if r := []rune(text); len(r) > maxReasonRunes {
-		text = string(r[:maxReasonRunes]) + "…"
-	}
-	return text
-}
+// reason is Bifrost's own explanation for a refusal (its {"error": "…"}
+// body), cleaned as cleanReason does.
+func (c *bifrostClient) reason(body []byte) string { return cleanReason(body, c.token) }
 
 // retryAfter reads Retry-After in seconds; without it, a few seconds. The SDK
 // clamps the wait to 1 s .. 2 min.

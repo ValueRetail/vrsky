@@ -82,6 +82,7 @@ item. Keys match in any case, the way the connectors read them.
 | `sap_s4hana` | `sap_s4hana.password`, `sap_s4hana.client_secret` | no |
 | `nats` | `nats.password`, `nats.creds`, `nats.nkey_seed`, `nats.ca_cert` | no |
 | `bifrost_catalogue` | `bifrost_catalogue.token` | no |
+| `retailhero_catalogue_report` | `retailhero_catalogue_report.token` | no |
 
 The Azure connection string takes only a reference: its `AccountName`,
 `BlobEndpoint` and `EndpointSuffix` become the service URL, and transport
