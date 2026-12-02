@@ -42,6 +42,11 @@ as no `.env`. To override one, set it in `.env` (or in the shell, e.g.
   losing it makes them unrecoverable. In production it is required, with the
   same value on the management-API and every worker that resolves secrets.
   See the [encryption-at-rest checklist](encryption-at-rest.md).
+- **`WORKER_AUX_TOKEN`**: the shared token the management API sends to the
+  connectors' editor endpoints (Test Connection, sample data, schema
+  discovery), which answer nothing else. Compose falls back to a dev value
+  on every service that needs it. See [Production](#production-kubernetes)
+  for the cluster.
 - **`VRSKY_FILES_HOST_DIR`**: the host folder file pipelines read from,
   mounted at `/data/input` in the file connectors. Empty means the
   repository's `data/input`. Any path style works, Windows ones included;
@@ -59,6 +64,48 @@ Manifests live under `infrastructure/kubernetes/`. See the detailed
 [deployment guide](../DEPLOYMENT_GUIDE.md) for the Helm/kustomize layout,
 the kube-prometheus monitoring stack, and the Loki/Tempo wiring. Once
 installed, production updates itself from `main`: see [Deploying](deploy.md).
+
+### Worker editor token (`WORKER_AUX_TOKEN`)
+
+The builder's Test Connection, "Show data structure", "Fetch from Input"
+and "Discover fields" go through the management API, which forwards them to
+the connector's auxiliary port. The connectors answer those calls only when
+they carry the API's `WORKER_AUX_TOKEN` (#753); any other pod in the cluster
+gets 401. With no token set, a connector refuses every such call (503) and
+logs `WORKER_AUX_TOKEN is not set: refusing every call to this editor
+endpoint` at start, and the management API logs the same at start and
+answers the builder with a message naming the variable. Nothing else
+depends on it: pipelines run without it.
+
+1. Create the Secret once (the value never goes in git or chat):
+
+   ```bash
+   kubectl -n vrsky-platform create secret generic worker-aux-token \
+     --from-literal=token="$(openssl rand -hex 32)"
+   ```
+
+2. Give the same value to the management API Deployment and to every
+   connector that serves an editor endpoint: db-consumer, db-producer,
+   sftp-consumer, kafka-consumer, rabbitmq-consumer, nats-consumer,
+   cloud-storage-consumer, file-consumer, api-consumer, salesforce-consumer,
+   sitoo-consumer, business-central-consumer, visma-consumer,
+   brightpearl-consumer, sap-s4hana-consumer and webhook-consumer:
+
+   ```yaml
+   - name: WORKER_AUX_TOKEN
+     valueFrom:
+       secretKeyRef:
+         name: worker-aux-token
+         key: token
+   ```
+
+3. Check: Test Connection on a draft Kafka or SFTP source in the builder
+   answers with the connector's result, not with a message about
+   `WORKER_AUX_TOKEN`.
+
+To rotate, update the Secret and restart the management API and those
+connectors; calls fail with a token-mismatch message until all of them have
+restarted.
 
 ## Verify the install
 

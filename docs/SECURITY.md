@@ -477,6 +477,40 @@ the connectors that have a mock (the dev stack only, #720); nothing under
 `infrastructure/` sets it. A node cannot set it, and it must stay off in
 production.
 
+## Connector editor endpoints (#753)
+
+The builder tests and previews a draft node before it is saved: Test
+Connection, sample data, schema discovery, the converter's Test Transform.
+The connectors serve these on their auxiliary port (`/test-connection/`,
+`/sample-data/`, `/schema/`). Those handlers dial the host the body names,
+with the credentials in the body, and several resolve stored secrets for the
+`tenant_id` in the body. The ports are ClusterIP Services on no Ingress, so
+the internet cannot reach them, but every pod in the cluster can.
+
+- The browser calls the management API (`POST /api/v1/connections/test`,
+  `/api/v1/connector-sample/{source}`, `/api/v1/schema-discovery/{source}`,
+  `/api/v1/converter-preview`), never a worker port. Each needs a session
+  with the editor role in the workspace.
+- The API sets `tenant_id` from the session on every body it forwards,
+  replacing whatever the draft sent, so a draft cannot have a connector
+  resolve another workspace's secret.
+- The API applies the URL rules a save applies (`pkg/safeurl`,
+  `pkg/connectorurl`) before the connector is called. The connectors check
+  again at dial time.
+- The connectors answer only a request carrying `WORKER_AUX_TOKEN` in
+  `X-Worker-Aux-Token`, compared in constant time (`pkg/workerauth`). Without
+  it they answer 401; with no token configured they refuse every call (503)
+  and log it at start. They send no CORS headers.
+- The upstream address is built from the API's own tables and
+  `WORKER_ADDR_TEMPLATE`, never from the request.
+
+Not covered yet: Postgres, SFTP, Kafka and RabbitMQ hosts have no
+private-address rule, at test time or at run time, and the SSE `/events/`
+streams and data-converter's `/preview/` do not check the token (the API
+proxies them and checks the tenant). A NetworkPolicy that lets only the
+management API reach the aux ports would add a second layer; that is a
+manifest change and is in `plans/backlog.md`.
+
 ## Threat model
 
 In scope:

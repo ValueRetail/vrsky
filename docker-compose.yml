@@ -336,6 +336,10 @@ services:
       dockerfile: src/cmd/management-api/Dockerfile
     container_name: vrsky-management-api
     environment:
+      # Shared with the connectors' editor endpoints (Test Connection,
+      # sample data, schema discovery), which answer only a call carrying it
+      # (#753, pkg/workerauth). Same value on every service that has it.
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       # Server configuration
       MGMT_API_LISTEN: ":3000"
       SERVICE_NAME: "VRSky Management API"
@@ -484,6 +488,7 @@ services:
       dockerfile: src/cmd/file-consumer/Dockerfile
     container_name: vrsky-file-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -574,6 +579,7 @@ services:
       - 1.1.1.1
       - 8.8.8.8
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -718,13 +724,14 @@ services:
       dockerfile: src/cmd/db-producer/Dockerfile
     container_name: vrsky-db-producer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
       # Must match management-api's ENCRYPTION_KEY — the resolver decrypts
       # *_secret_id references (e.g. the target-DB password) before connecting.
       ENCRYPTION_KEY: "${ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
-      # Aux HTTP port the SDK serves /events (SSE) + /test-connection on (UI connects here).
+      # Aux HTTP port the SDK serves /events (SSE) + /test-connection on (the management API calls these).
       WORKER_HTTP_PORT: "9500"
       NATS_SUBSCRIPTION_TOPIC: "vrsky.data.*.pipeline.*"
     ports:
@@ -746,10 +753,11 @@ services:
       dockerfile: src/cmd/api-consumer/Dockerfile
     container_name: vrsky-api-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
-      # Aux HTTP port the SDK serves /sample-data on (UI connects here).
+      # Aux HTTP port the SDK serves /sample-data on (the management API calls it).
       # Health is on 8080 (HEALTH_PORT).
       WORKER_HTTP_PORT: "9800"
       # Required by the secrets resolver (#66): decrypts auth_value_secret_id
@@ -777,6 +785,7 @@ services:
       dockerfile: src/cmd/salesforce-consumer/Dockerfile
     container_name: vrsky-salesforce-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -804,6 +813,7 @@ services:
       dockerfile: src/cmd/sitoo-consumer/Dockerfile
     container_name: vrsky-sitoo-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -858,6 +868,7 @@ services:
       dockerfile: src/cmd/business-central-consumer/Dockerfile
     container_name: vrsky-business-central-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -884,6 +895,7 @@ services:
       dockerfile: src/cmd/visma-consumer/Dockerfile
     container_name: vrsky-visma-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -908,6 +920,7 @@ services:
       dockerfile: src/cmd/brightpearl-consumer/Dockerfile
     container_name: vrsky-brightpearl-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -931,6 +944,7 @@ services:
       dockerfile: src/cmd/sftp-consumer/Dockerfile
     container_name: vrsky-sftp-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -990,6 +1004,7 @@ services:
       dockerfile: src/cmd/kafka-consumer/Dockerfile
     container_name: vrsky-kafka-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -1059,6 +1074,7 @@ services:
       dockerfile: src/cmd/rabbitmq-consumer/Dockerfile
     container_name: vrsky-rabbitmq-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -1086,6 +1102,7 @@ services:
       dockerfile: src/cmd/nats-consumer/Dockerfile
     container_name: vrsky-nats-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -1143,6 +1160,7 @@ services:
       dockerfile: src/cmd/cloud-storage-consumer/Dockerfile
     container_name: vrsky-cloud-storage-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -1438,6 +1456,7 @@ services:
       dockerfile: src/cmd/sap-s4hana-consumer/Dockerfile
     container_name: vrsky-sap-s4hana-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
@@ -1533,10 +1552,11 @@ services:
       dockerfile: src/cmd/db-consumer/Dockerfile
     container_name: vrsky-db-consumer
     environment:
+      WORKER_AUX_TOKEN: "${WORKER_AUX_TOKEN:-dev-worker-aux-token-change-me}"
       NATS_URL: "nats://nats:4222"
       DATABASE_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
       LOG_LEVEL: "info"
-      # Aux HTTP port the SDK serves /events (SSE) + /test-connection + /sample-data on (UI connects here).
+      # Aux HTTP port the SDK serves /events (SSE) + /test-connection + /sample-data on (the management API calls these).
       WORKER_HTTP_PORT: "9300"
       # Required by the secrets resolver (#66) — DB passwords are stored encrypted.
       ENCRYPTION_KEY: "${ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"

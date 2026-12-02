@@ -1737,6 +1737,38 @@ Last updated 2026-10-28.
     message saying to stop the publisher. Changes pipeline delivery
     semantics. Found while adding the `direct` source.
 
+233. **NetworkPolicy for the workers' aux ports.** Since #753 the editor
+    endpoints check `WORKER_AUX_TOKEN`; a Cilium NetworkPolicy that lets
+    only the management API (and, for webhook-consumer's `/webhook`, the
+    ingress controller) reach ports 9100-9900 on the connector pods would be
+    a second layer, and would cover the SSE `/events/` streams too. A
+    manifest change, so a human reviews and applies it. Found in #753.
+
+234. **`/events/` and data-converter's `/preview/` without the token.** The
+    SSE streams (file-consumer, db-consumer, db-producer, http-producer,
+    data-converter, data-filter, remote-agent) and the converter preview
+    answer any pod in the cluster. The API is their only caller (it proxies
+    both); `worker_events_proxy.go` and `ConverterPreview` could send
+    `WORKER_AUX_TOKEN` and the workers check it like the editor endpoints.
+    Found in #753.
+
+235. **No private-address rule for Postgres, SFTP, Kafka and RabbitMQ
+    hosts.** `pkg/safeurl` covers the HTTP connectors; the database, SFTP,
+    Kafka and RabbitMQ connectors dial any host a node names, at test time
+    and when running, including in-cluster services such as the platform's
+    own Postgres. A dial-time check like `safeurl`'s (with an operator
+    opt-out for customers whose systems sit on a private network that the
+    cluster reaches) would close it. Changes what a saved pipeline may do,
+    so a human decides. Found in #753.
+
+236. **The database editor endpoints ignore `password_secret_id`.**
+    db-consumer's and db-producer's test-connection, sample-data and schema
+    handlers read `password` only, so a saved node whose password became a
+    stored secret probably fails Test Connection and the sample. Resolve it
+    for the body's tenant (the API sets it from the session) the way the
+    other connectors' sample handlers do. Not checked against a running
+    stack. Found in #753.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource
@@ -1771,3 +1803,8 @@ Last updated 2026-10-28.
    `docs/operator/webhook-mtls.md`. Also say whether the cluster enforces
    NetworkPolicy (`az aks show --query networkProfile.networkPolicy`),
    which decides whether the optional policy there does anything.
+14. **Create `worker-aux-token` and give it to the API and the connectors**
+   (#753), before that PR merges: without it production refuses Test
+   Connection, sample data and schema discovery. The Secret, the env entry
+   and the list of Deployments are in `docs/operator/install.md`
+   ("Worker editor token").
