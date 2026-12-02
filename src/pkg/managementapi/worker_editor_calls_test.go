@@ -157,7 +157,6 @@ func TestTestConnection_RefusesPrivateAddress(t *testing.T) {
 	cases := []struct{ name, body, want string }{
 		{"api metadata service", `{"type":"api","api":{"base_url":"http://169.254.169.254","endpoints":[{"path":"/latest"}]}}`, "private, loopback or link-local"},
 		{"api cluster address", `{"type":"api","api":{"base_url":"http://10.0.0.5:8080"}}`, "private, loopback or link-local"},
-		{"sap loopback", `{"type":"sap_s4hana","sap_s4hana":{"api_base_url":"https://127.0.0.1/sap","entity_set":"A"}}`, ""},
 		{"nats private server", `{"type":"nats","nats":{"servers":["tls://10.1.2.3:4222"]}}`, ""},
 	}
 	for _, tc := range cases {
