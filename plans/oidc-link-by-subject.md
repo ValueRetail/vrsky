@@ -35,8 +35,9 @@ else. New accounts are only created for an email the IdP says it verified.
   email fallback and checks `email_verified` before creating a user; the
   callback maps the two refusals to 403s with audit rows.
 - `src/pkg/managementapi/auth_oidc_db_test.go` (new): callback tests against
-  Postgres (`testdb`) and a fake IdP (`httptest` server serving discovery,
-  JWKS and a token endpoint; RS256 signed with the stdlib).
+  Postgres (`testdb`) and the fake IdP from #896's
+  `auth_route_limit_db_test.go`, which gains `setClaims` so a test can pick
+  `sub`, `email` and `email_verified`.
 - `docs/SECURITY.md`, `plans/backlog.md`.
 
 ## Decisions made without asking
@@ -47,6 +48,8 @@ else. New accounts are only created for an email the IdP says it verified.
 - `email_verified` is required only on the create path. A user already
   linked by subject is identified by the subject; requiring the claim there
   would lock out linked users of IdPs that don't send it, for no gain.
+- `findOrProvisionOIDCUser` loses its unused `cfg` parameter and gains
+  `emailVerified`.
 - The existing-email check runs before the `email_verified` check, so the
   audit reason names the real cause.
 - Auto-provisioning stays, without the `allowed_domains` gate. The admin
@@ -75,9 +78,10 @@ else. New accounts are only created for an email the IdP says it verified.
   linked that way keeps working (they are linked by subject now). A
   password user who never signed in by SSO can't start using SSO until the
   link flow exists.
-- PR #896 edits the same callback (rate limits). This diff keeps to
-  `findOrProvisionOIDCUser` and the error mapping after it, so either PR
-  rebases on the other easily.
+- #896 (rate limits) landed first and is rebased under this change. Its
+  limiter calls are untouched. The two new refusals return before the
+  session is minted, so they spend the callback's per-address allowance
+  like every other failure there; only a session refunds it.
 
 ## Verification
 
