@@ -1856,11 +1856,7 @@ Last updated 2026-10-28.
    `docs/operator/webhook-mtls.md`. Also say whether the cluster enforces
    NetworkPolicy (`az aks show --query networkProfile.networkPolicy`),
    which decides whether the optional policy there does anything.
-14. **Add `WORKER_AUX_TOKEN` to the running management API, once** (#753,
-   #890). #890 creates the `worker-aux-token` Secret and wires the 16
-   connectors when `deploy-connectors-azure.sh` runs, but the deploy rolls
-   the management API by image only, so its env entry needs the one-time,
-   idempotent `kubectl patch` in `docs/operator/install.md` ("The
-   `worker-aux-token` Secret"), after the Secret exists. Until then the
-   API refuses Test Connection, sample data and schema discovery once
-   #753's PR is deployed.
+14. ~~**Add `WORKER_AUX_TOKEN` to the running management API, once**~~
+    (#753, #890, done: Ludvik ran the one-time `kubectl patch` from
+    `docs/operator/install.md` on 2026-12-02, after #890's deploy created
+    the `worker-aux-token` Secret.)
