@@ -863,6 +863,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Production (Kubernetes)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-worker-aux-token-secret" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The worker-aux-token Secret
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2609,6 +2626,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Production (Kubernetes)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-worker-aux-token-secret" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The worker-aux-token Secret
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2688,6 +2722,52 @@ as no <code>.env</code>. To override one, set it in <code>.env</code> (or in the
 <a href="../../DEPLOYMENT_GUIDE/">deployment guide</a> for the Helm/kustomize layout,
 the kube-prometheus monitoring stack, and the Loki/Tempo wiring. Once
 installed, production updates itself from <code>main</code>: see <a href="../deploy/">Deploying</a>.</p>
+<h3 id="the-worker-aux-token-secret">The <code>worker-aux-token</code> Secret<a class="headerlink" href="#the-worker-aux-token-secret" title="Permanent link">&para;</a></h3>
+<p>The management API and the connectors that serve the builder's editor
+endpoints (Test Connection, sample data, schema discovery) share a token,
+<code>WORKER_AUX_TOKEN</code>, from the Secret <code>worker-aux-token</code> (key <code>token</code>) in
+<code>vrsky-platform</code>. The connectors answer those endpoints only when the API's
+call carries it (#753), so no other pod in the cluster can use them.</p>
+<ul>
+<li><code>deploy-connectors-azure.sh</code> creates the Secret on its first run, before
+  it applies the connectors: 32 random bytes as 64 hex characters, from
+  <code>openssl rand -hex 32</code>, or <code>od</code> over <code>/dev/urandom</code>, or bash's <code>$SRANDOM</code>,
+  whichever the shell has (<code>infrastructure/azure/token-lib.sh</code>). It never
+  prints the value, passes it to kubectl on stdin, and never replaces an
+  existing Secret. <code>deploy-azure.sh</code> does the same before it applies the
+  management API on a rebuild.</li>
+<li>Only the deploy job (on a merge that changes the connector manifest or
+  the script) and Catch up with "connectors" ticked run that script. While
+  the cluster is parked the deploy job skips the rollout, so a change merged
+  then reaches the cluster only with a Catch up run that has "connectors"
+  ticked, or with the next connector-manifest merge after the cluster
+  starts. The script restarts every connector, so run it outside busy hours.</li>
+<li>The connectors that get it are <code>EDITOR_CONNECTORS</code> in that script; a test
+  keeps the list equal to the code. The management API gets it from
+  <code>infrastructure/kubernetes/management-api/deployment.yaml</code>.</li>
+<li>The reference is optional. Without the Secret every pod still starts and
+  pipelines run; only the editor calls are refused, with a log line naming
+  <code>WORKER_AUX_TOKEN</code>.</li>
+<li>The deploy pipeline rolls the management API by image only, so on a
+  running cluster its env entry has to be added once by hand, after the
+  Secret exists. This does nothing when the entry is already there, and the
+  <code>test</code> op makes the patch fail rather than touch the wrong container:</li>
+</ul>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>get<span class="w"> </span>deploy<span class="w"> </span>vrsky-management-api<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.spec.template.spec.containers[0].env[*].name}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-qw<span class="w"> </span>WORKER_AUX_TOKEN<span class="w"> </span><span class="se">\</span>
+<span class="o">||</span><span class="w"> </span>kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>patch<span class="w"> </span>deploy<span class="w"> </span>vrsky-management-api<span class="w"> </span>--type<span class="o">=</span>json<span class="w"> </span>-p<span class="w"> </span><span class="s1">'[</span>
+<span class="s1">    {"op":"test","path":"/spec/template/spec/containers/0/name","value":"management-api"},</span>
+<span class="s1">    {"op":"add","path":"/spec/template/spec/containers/0/env/-","value":{"name":"WORKER_AUX_TOKEN","valueFrom":{"secretKeyRef":{"name":"worker-aux-token","key":"token","optional":true}}}}</span>
+<span class="s1">  ]'</span>
+</code></pre></div>
+<p>Don't <code>kubectl apply -f</code> the manifest file for this: it names the
+  <code>ghcr.io</code> image, which this cluster can't pull (see
+  <code>deploy-core-azure.sh</code>).
+- To rotate, delete the Secret, run <code>deploy-connectors-azure.sh</code> (it creates
+  a new one and restarts the connectors), then
+  <code>kubectl -n vrsky-platform rollout restart deploy/vrsky-management-api</code>.
+  Editor calls fail between the two restarts.</p>
 <h2 id="verify-the-install">Verify the install<a class="headerlink" href="#verify-the-install" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsS<span class="w"> </span>http://localhost:3000/healthz<span class="w">   </span><span class="c1"># liveness</span>
 curl<span class="w"> </span>-fsS<span class="w"> </span>http://localhost:3000/readyz<span class="w">    </span><span class="c1"># readiness (drains on shutdown)</span>
