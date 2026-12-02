@@ -1743,7 +1743,8 @@ Last updated 2026-10-28.
     `deploy-azure.sh` applies management-api and waits for it to be ready
     first. On an empty cluster that wait times out and the rebuild stops.
     Create it before step 4 the way #889 does for `worker-aux-token`. A
-    deploy script change, so `agent:needs-human`. Found in #889.
+    deploy script change, so `agent:needs-human`. Found in #889. Filed as
+    #891.
 
 240. **`ensure_file_api_secret` can create empty file tokens.** It runs
     `--from-literal=producer_token="$(openssl rand -hex 32)"`; a failed
@@ -1752,7 +1753,10 @@ Last updated 2026-10-28.
     and the "create once" rule keeps them. Check the value first, as
     `ensure_worker_aux_secret` does (#889). Whether the `az aks command
     invoke` runtime has openssl is not verified. Secrets handling, so
-    `agent:needs-human`. Found in #889.
+    `agent:needs-human`. Found in #889. Filed as #892. The script
+    half is done in #890: both file tokens now come from `gen_hex_token`
+    (no openssl needed) and are checked before the create; the workers
+    failing closed on an empty token and the human check stay in #892.
 
 ## Human
 

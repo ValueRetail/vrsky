@@ -88,6 +88,27 @@ editors working.
   manifest file directly would also reset the image to the `ghcr.io` name
   that `deploy-core-azure.sh` says this cluster cannot pull.
 
+## Review round 1
+
+- Token generation no longer depends on openssl. `token-lib.sh` has
+  `gen_hex_token <var>`: openssl if on PATH (its output must be 64 hex or
+  the deploy stops), else `od` over `/dev/urandom`, else bash 5.1+'s
+  `$SRANDOM`, else a clear failure before any create or apply. The
+  in-cluster runtime is only known to have bash, curl, jq, kubectl, helm,
+  awk and grep. Used by `ensure_worker_aux_secret`, `deploy-azure.sh` and
+  now `ensure_file_api_secret` too (the script half of #892).
+- Values go to kubectl on stdin (`--from-file=token=/dev/stdin`,
+  `--from-env-file=/dev/stdin` for the two file tokens), not argv.
+- The one-time management-api patch is idempotent (jsonpath + `grep -qw`
+  guard) and starts with a JSON-patch `test` on the container name.
+- Docs and PR say when the script runs (deploy job on a connector-manifest
+  merge, Catch up with "connectors" ticked; nothing while parked) and that
+  it restarts every connector.
+- Tests run the connector deploy in a PATH shaped like the runtime (bash,
+  awk, grep, cat, dirname, mkdir, the stub kubectl), with and without a
+  fake openssl and od. The `$SRANDOM` case runs where bash is 5.1+ (CI);
+  on bash 3.2 (macOS) the same case expects the clear failure instead.
+
 ## Files
 
 - `infrastructure/azure/deploy-connectors-azure.sh`: `ensure_worker_aux_secret`,

@@ -68,10 +68,19 @@ endpoints (Test Connection, sample data, schema discovery) share a token,
 `vrsky-platform`. The connectors answer those endpoints only when the API's
 call carries it (#753), so no other pod in the cluster can use them.
 
-- `deploy-connectors-azure.sh` creates the Secret on its first run, from
-  `openssl rand -hex 32`, before it applies the connectors. It never prints
-  the value and never replaces an existing Secret. `deploy-azure.sh` does
-  the same before it applies the management API on a rebuild.
+- `deploy-connectors-azure.sh` creates the Secret on its first run, before
+  it applies the connectors: 32 random bytes as 64 hex characters, from
+  `openssl rand -hex 32`, or `od` over `/dev/urandom`, or bash's `$SRANDOM`,
+  whichever the shell has (`infrastructure/azure/token-lib.sh`). It never
+  prints the value, passes it to kubectl on stdin, and never replaces an
+  existing Secret. `deploy-azure.sh` does the same before it applies the
+  management API on a rebuild.
+- Only the deploy job (on a merge that changes the connector manifest or
+  the script) and Catch up with "connectors" ticked run that script. While
+  the cluster is parked the deploy job skips the rollout, so a change merged
+  then reaches the cluster only with a Catch up run that has "connectors"
+  ticked, or with the next connector-manifest merge after the cluster
+  starts. The script restarts every connector, so run it outside busy hours.
 - The connectors that get it are `EDITOR_CONNECTORS` in that script; a test
   keeps the list equal to the code. The management API gets it from
   `infrastructure/kubernetes/management-api/deployment.yaml`.
@@ -80,16 +89,22 @@ call carries it (#753), so no other pod in the cluster can use them.
   `WORKER_AUX_TOKEN`.
 - The deploy pipeline rolls the management API by image only, so on a
   running cluster its env entry has to be added once by hand, after the
-  Secret exists:
+  Secret exists. This does nothing when the entry is already there, and the
+  `test` op makes the patch fail rather than touch the wrong container:
 
   ```bash
-  kubectl -n vrsky-platform patch deploy vrsky-management-api --type=json -p \
-    '[{"op":"add","path":"/spec/template/spec/containers/0/env/-","value":{"name":"WORKER_AUX_TOKEN","valueFrom":{"secretKeyRef":{"name":"worker-aux-token","key":"token","optional":true}}}}]'
+  kubectl -n vrsky-platform get deploy vrsky-management-api \
+      -o jsonpath='{.spec.template.spec.containers[0].env[*].name}' \
+    | grep -qw WORKER_AUX_TOKEN \
+  || kubectl -n vrsky-platform patch deploy vrsky-management-api --type=json -p '[
+      {"op":"test","path":"/spec/template/spec/containers/0/name","value":"management-api"},
+      {"op":"add","path":"/spec/template/spec/containers/0/env/-","value":{"name":"WORKER_AUX_TOKEN","valueFrom":{"secretKeyRef":{"name":"worker-aux-token","key":"token","optional":true}}}}
+    ]'
   ```
 
-  Check first that it isn't there already
-  (`kubectl -n vrsky-platform get deploy vrsky-management-api -o yaml | grep WORKER_AUX_TOKEN`);
-  the patch adds a second entry if it is.
+  Don't `kubectl apply -f` the manifest file for this: it names the
+  `ghcr.io` image, which this cluster can't pull (see
+  `deploy-core-azure.sh`).
 - To rotate, delete the Secret, run `deploy-connectors-azure.sh` (it creates
   a new one and restarts the connectors), then
   `kubectl -n vrsky-platform rollout restart deploy/vrsky-management-api`.

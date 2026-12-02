@@ -35,6 +35,11 @@
 SINGLETON_PRODUCERS=" bifrost-catalogue-producer "
 set -euo pipefail
 
+# Never run this script with -x (bash -x, set -x): the trace prints the
+# tokens ensure_file_api_secret and ensure_worker_aux_secret generate.
+# shellcheck source=token-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/token-lib.sh"
+
 REG="${REG:-vrskyprodacr}"
 ACR="${REG}.azurecr.io/vrsky"
 NS=vrsky-platform
@@ -58,9 +63,15 @@ ensure_file_api_secret() {
   fi
   echo "==> creating worker-file-api token secret"
   [ -n "${DRY_RUN:-}" ] && return
-  kubectl -n "$NS" create secret generic worker-file-api \
-    --from-literal=producer_token="$(openssl rand -hex 32)" \
-    --from-literal=consumer_token="$(openssl rand -hex 32)"
+  # Both tokens are generated and checked before the create (#892): an empty
+  # file token means "allow all" to the file workers, and the Secret is never
+  # replaced once made. The values go in on stdin, not in argv.
+  local producer consumer
+  gen_hex_token producer
+  gen_hex_token consumer
+  printf 'producer_token=%s\nconsumer_token=%s\n' "$producer" "$consumer" \
+    | kubectl -n "$NS" create secret generic worker-file-api --from-env-file=/dev/stdin >/dev/null
+  echo "    created"
 }
 
 # The shared token the management API sends to the connectors' editor
@@ -69,9 +80,10 @@ ensure_file_api_secret() {
 # without it has the builder's editor calls refused. Created here once and
 # never rotated: an existing Secret is left as it is.
 #
-# The token goes through a variable and is checked before the create: in
-# --from-literal=x="$(openssl …)" a failed substitution does not stop set -e,
-# and a Secret with an empty token would then be kept forever. Never printed.
+# gen_hex_token (token-lib.sh) checks the value is 64 hex characters before
+# the create, and works without openssl, which the in-cluster runtime may not
+# have. A Secret with an empty token would be kept forever. The value goes
+# in on stdin, not in argv, and is never printed.
 ensure_worker_aux_secret() {
   if kubectl -n "$NS" get secret worker-aux-token >/dev/null 2>&1; then
     return
@@ -79,13 +91,9 @@ ensure_worker_aux_secret() {
   echo "==> creating worker-aux-token secret"
   [ -n "${DRY_RUN:-}" ] && return
   local token
-  token="$(openssl rand -hex 32)"
-  if ! [[ "$token" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "ERROR: could not generate the worker-aux-token value (openssl rand -hex 32); nothing created" >&2
-    return 1
-  fi
-  kubectl -n "$NS" create secret generic worker-aux-token \
-    --from-literal=token="$token" >/dev/null
+  gen_hex_token token
+  printf '%s' "$token" \
+    | kubectl -n "$NS" create secret generic worker-aux-token --from-file=token=/dev/stdin >/dev/null
   echo "    created"
 }
 

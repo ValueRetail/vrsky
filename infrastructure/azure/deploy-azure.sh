@@ -68,12 +68,14 @@ kubectl patch serviceaccount default -n vrsky-storage \
 # and generator as ensure_worker_aux_secret in deploy-connectors-azure.sh,
 # which runs after this script and then finds it. Made here because the API
 # reads it at start: created later, the API would run without it until its
-# next restart. Created once, never rotated, never printed.
+# next restart. Created once, never rotated, never printed; the value goes in
+# on stdin. Never run this script with -x: the trace would print it.
+# shellcheck source=token-lib.sh
+. "$REPO_ROOT/infrastructure/azure/token-lib.sh"
 if ! kubectl -n vrsky-platform get secret worker-aux-token >/dev/null 2>&1; then
-  WORKER_AUX="$(openssl rand -hex 32)"
-  [[ "$WORKER_AUX" =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: openssl rand -hex 32 failed" >&2; exit 1; }
-  kubectl -n vrsky-platform create secret generic worker-aux-token \
-    --from-literal=token="$WORKER_AUX" >/dev/null
+  gen_hex_token WORKER_AUX
+  printf '%s' "$WORKER_AUX" \
+    | kubectl -n vrsky-platform create secret generic worker-aux-token --from-file=token=/dev/stdin >/dev/null
   unset WORKER_AUX
 fi
 
