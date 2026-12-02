@@ -2,20 +2,11 @@ package managementapi
 
 import (
 	"context"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
-	"encoding/json"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	_ "github.com/lib/pq"
 	"golang.org/x/crypto/bcrypt"
@@ -23,92 +14,6 @@ import (
 	vcrypto "github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/testdb"
 )
-
-// fakeIdP is a minimal OpenID provider: discovery, JWKS and a token
-// endpoint that answers any code with an RS256 ID token carrying the claims
-// set by the test. Enough for go-oidc and oauth2 to run the real callback.
-type fakeIdP struct {
-	srv      *httptest.Server
-	key      *rsa.PrivateKey
-	clientID string
-
-	mu     sync.Mutex
-	claims map[string]any
-}
-
-func newFakeIdP(t *testing.T, clientID string) *fakeIdP {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &fakeIdP{key: key, clientID: clientID}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                                f.srv.URL,
-			"authorization_endpoint":                f.srv.URL + "/auth",
-			"token_endpoint":                        f.srv.URL + "/token",
-			"jwks_uri":                              f.srv.URL + "/jwks",
-			"response_types_supported":              []string{"code"},
-			"subject_types_supported":               []string{"public"},
-			"id_token_signing_alg_values_supported": []string{"RS256"},
-		})
-	})
-	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{
-			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "k1",
-			"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
-			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
-		}}})
-	})
-	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "at", "token_type": "Bearer", "expires_in": 3600,
-			"id_token": f.idToken(t),
-		})
-	})
-	f.srv = httptest.NewServer(mux)
-	t.Cleanup(f.srv.Close)
-	return f
-}
-
-// assert sets the claims the next ID token carries, on top of the standard
-// ones (iss, aud, iat, exp).
-func (f *fakeIdP) assert(claims map[string]any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.claims = claims
-}
-
-func (f *fakeIdP) idToken(t *testing.T) string {
-	f.mu.Lock()
-	claims := map[string]any{
-		"iss": f.srv.URL,
-		"aud": f.clientID,
-		"iat": time.Now().Unix(),
-		"exp": time.Now().Add(5 * time.Minute).Unix(),
-	}
-	for k, v := range f.claims {
-		claims[k] = v
-	}
-	f.mu.Unlock()
-	enc := func(v any) string {
-		b, err := json.Marshal(v)
-		if err != nil {
-			t.Error(err)
-		}
-		return base64.RawURLEncoding.EncodeToString(b)
-	}
-	signing := enc(map[string]string{"alg": "RS256", "typ": "JWT", "kid": "k1"}) + "." + enc(claims)
-	sum := sha256.Sum256([]byte(signing))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, f.key, crypto.SHA256, sum[:])
-	if err != nil {
-		t.Error(err)
-	}
-	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
-}
 
 // OIDC sign-in through a workspace's IdP finds accounts by (issuer, subject)
 // only. An account that exists under the asserted email but is not linked to
@@ -151,7 +56,7 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idp := newFakeIdP(t, "vrsky-b")
+	idp := newFakeIdP(t) // auth_route_limit_db_test.go
 	ct, err := vcrypto.Encrypt("client-secret", encKey)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +66,7 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := repo.UpsertOIDCConfig(ctx, &OIDCConfig{
-		TenantID: tenB.ID, IssuerURL: idp.srv.URL, ClientID: "vrsky-b",
+		TenantID: tenB.ID, IssuerURL: idp.URL, ClientID: "vrsky-test",
 		ClientSecretID: sec.ID, RedirectURL: "http://localhost/api/v1/auth/oidc/callback",
 		Scopes: []string{"openid", "email"}, DefaultRole: "viewer",
 	}); err != nil {
@@ -170,7 +75,7 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 
 	// A user linked earlier to B's IdP, and one linked to some other IdP.
 	linked := newUser("linked@example.org")
-	if err := repo.LinkUserOIDC(ctx, linked.ID, idp.srv.URL, "sub-linked"); err != nil {
+	if err := repo.LinkUserOIDC(ctx, linked.ID, idp.URL, "sub-linked"); err != nil {
 		t.Fatal(err)
 	}
 	elsewhere := newUser("elsewhere@example.com")
@@ -179,9 +84,9 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 	}
 
 	callback := func(claims map[string]any) *httptest.ResponseRecorder {
-		claims["nonce"] = "the-nonce"
-		idp.assert(claims)
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback?code=c&state=the-state", nil)
+		idp.setNonce("the-nonce")
+		idp.setClaims(claims)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback?code=good-code&state=the-state", nil)
 		for name, v := range map[string]string{
 			oidcStateCookie: "the-state", oidcVerifierCookie: "the-verifier",
 			oidcNonceCookie: "the-nonce", oidcSlugCookie: tenB.Slug,
@@ -321,7 +226,7 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 		if rec.Code != http.StatusFound || !hasSessionCookie(rec) {
 			t.Fatalf("want 302 with a session cookie, got %d %s", rec.Code, rec.Body.String())
 		}
-		u, err := repo.GetUserByOIDCSubject(ctx, idp.srv.URL, "sub-fresh")
+		u, err := repo.GetUserByOIDCSubject(ctx, idp.URL, "sub-fresh")
 		if err != nil || u == nil {
 			t.Fatalf("no user linked to the subject: %v", err)
 		}

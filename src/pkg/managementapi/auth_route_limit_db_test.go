@@ -367,12 +367,14 @@ func wantCode(t *testing.T, got, want int, what string) {
 
 // fakeIdP is an OpenID provider good enough for go-oidc: discovery, a JWKS
 // with one RSA key, and a token endpoint that accepts the code "good-code"
-// and signs an ID token carrying the nonce the test set.
+// and signs an ID token carrying the nonce the test set, plus any claims
+// set with setClaims.
 type fakeIdP struct {
 	*httptest.Server
-	key   *rsa.PrivateKey
-	mu    sync.Mutex
-	nonce string
+	key    *rsa.PrivateKey
+	mu     sync.Mutex
+	nonce  string
+	claims map[string]any
 }
 
 func newFakeIdP(t *testing.T) *fakeIdP {
@@ -430,18 +432,37 @@ func (p *fakeIdP) setNonce(n string) {
 	p.nonce = n
 }
 
+// setClaims replaces the default sub, email, email_verified and name in
+// the ID tokens from now on; a claim left out of the map is left out of the
+// token.
+func (p *fakeIdP) setClaims(c map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.claims = c
+}
+
 func (p *fakeIdP) idToken(t *testing.T) string {
 	p.mu.Lock()
 	nonce := p.nonce
+	identity := p.claims
 	p.mu.Unlock()
+	if identity == nil {
+		identity = map[string]any{
+			"sub": "sso-subject-1", "email": "sso.user@example.com",
+			"email_verified": true, "name": "SSO User",
+		}
+	}
 	b64 := base64.RawURLEncoding.EncodeToString
 	header, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "test", "typ": "JWT"})
 	now := time.Now()
-	claims, _ := json.Marshal(map[string]any{
-		"iss": p.URL, "sub": "sso-subject-1", "aud": "vrsky-test",
+	all := map[string]any{
+		"iss": p.URL, "aud": "vrsky-test",
 		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "nonce": nonce,
-		"email": "sso.user@example.com", "email_verified": true, "name": "SSO User",
-	})
+	}
+	for k, v := range identity {
+		all[k] = v
+	}
+	claims, _ := json.Marshal(all)
 	signing := b64(header) + "." + b64(claims)
 	sum := sha256.Sum256([]byte(signing))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, p.key, crypto.SHA256, sum[:])
