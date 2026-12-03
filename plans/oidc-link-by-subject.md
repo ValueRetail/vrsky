@@ -1,10 +1,9 @@
 # SSO off by default, and no linking by email
 
-Tracked in a private security advisory (GHSA-2x37-rvgw-3x33), not in a
-public issue. This is a partial fix: it switches SSO off by default and
-removes linking by email. The advisory stays open for the remaining items,
-which a follow-up PR handles; SSO stays off on the hosted service until
-then. No production workspace uses SSO (Ludvik, 2026-12-03).
+A P0 auth fix, tracked privately rather than in a public issue. This is a
+partial fix: it switches SSO off by default and removes linking by email.
+More SSO work follows in another PR; SSO stays off on the hosted service
+for now. No production workspace uses SSO (owner decision, 2026-12-03).
 
 ## Goal
 
@@ -57,11 +56,14 @@ And SSO as a whole is off unless the operator switches it on.
   `OIDCEnabledFromEnv`, `SetOIDCEnabled`, the `refuseOIDCDisabled` gate and
   a new public `GET /api/v1/auth/oidc/status`; `oidc_admin_handler.go` gates
   the upsert; `handler.go` (field and route), `openapi_registry.go`,
-  `cmd/management-api/main.go` (reads the setting, logs the line).
+  `cmd/management-api/main.go` (`configureSSO`, called by `setupServer`,
+  reads the setting and logs the line; `sso_wiring_test.go` pins it).
 - `src/pkg/managementapi/auth_oidc_disabled_db_test.go` (new), a unit test
   in `auth_oidc_test.go`; the existing OIDC DB tests switch SSO on.
 - `ui/src/pages/LoginPage.tsx` and its test.
 - `docs/SECURITY.md`, `docs/operator/troubleshooting.md`,
+  `docs/guide/getting-started.md`, `docs/llms-full.txt` (rebuilt from
+  `docs/guide/`, which also picks up earlier guide changes it had missed),
   `plans/backlog.md`.
 
 ## Decisions made without asking
@@ -81,8 +83,7 @@ And SSO as a whole is off unless the operator switches it on.
   that the workspace owns those domains, so requiring a non-empty list
   would not stop a hostile admin. It would break workspaces that use SSO
   without the list. Tightening auto-provisioning properly (domain
-  verification or invite-bound provisioning) is a backlog item; details are
-  in the advisory, not here (backlog item 244).
+  verification or invite-bound provisioning) is backlog item 244.
 - Tenant membership: the callback creates the user and grants no
   membership in any workspace; `default_role` is stored but unused. That is
   unchanged here (a new user joins through an invite or member-add, as

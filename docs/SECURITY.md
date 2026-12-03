@@ -349,8 +349,7 @@ encrypted in the `secrets` table (#66); only the UUID reference lives on
 
 SSO is off unless the management API's environment has
 `OIDC_SSO_ENABLED=true` (exactly that value; anything else, or unset, means
-off). It is off on the hosted service until the remaining items of a
-private security advisory are fixed. At startup the API logs one line
+off). SSO is off on the hosted service for now. At startup the API logs one line
 saying whether SSO is enabled.
 
 While it is off:

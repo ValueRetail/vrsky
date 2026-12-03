@@ -1842,11 +1842,10 @@ Last updated 2026-10-28.
     proves both identities), then point the `AccountExists` message at it.
     Authentication, so `agent:needs-human`.
 
-244. **Tighten OIDC auto-provisioning.** Follow-up to the same change;
-    the reasoning is in the private advisory, not here. Options: verify a
-    workspace's `allowed_domains` before they count for provisioning, or
-    provision only an email that has a pending invite to the IdP's
-    workspace. Authentication, so `agent:needs-human`.
+244. **Tighten OIDC auto-provisioning.** Follow-up to the same change.
+    Options: verify a workspace's `allowed_domains` before they count for
+    provisioning, or provision only an email that has a pending invite to
+    the IdP's workspace. Authentication, so `agent:needs-human`.
 
 245. **OIDC auto-provisioning ignores `default_role`.** A user created
     through a workspace's SSO gets no membership in that workspace;
