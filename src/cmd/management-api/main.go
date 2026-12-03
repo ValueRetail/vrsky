@@ -214,16 +214,16 @@ func initNATS(natsURL string, logger *log.Logger) (*nats.Conn, error) {
 	return nc, nil
 }
 
-// setupServer creates and configures the HTTP server. It also returns the
-// tenant provisioner so main() can drive its lifecycle (Stop on shutdown);
-// its background worker must outlive this function, so it must not be stopped
-// via defer here.
 // configureSSO switches single sign-on on only when OIDC_SSO_ENABLED is
 // exactly "true" and logs which way it is. sso_wiring_test.go pins this.
 func configureSSO(h *managementapi.Handler) {
 	h.SetOIDCEnabled(managementapi.OIDCEnabledFromEnv(slog.Default()))
 }
 
+// setupServer creates and configures the HTTP server. It also returns the
+// tenant provisioner so main() can drive its lifecycle (Stop on shutdown);
+// its background worker must outlive this function, so it must not be stopped
+// via defer here.
 func setupServer(config *Config, db *sql.DB, nc *nats.Conn, logger *log.Logger, shuttingDown *atomic.Bool) (*http.Server, *managementapi.TenantProvisioner) {
 	mux := http.NewServeMux()
 
