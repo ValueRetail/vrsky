@@ -211,6 +211,84 @@ func TestRaceSweepDB_InviteSpentOnce(t *testing.T) {
 	}
 }
 
+// An accept that arrives while a revoke holds the invite row must wait for
+// it and then see the invite revoked. Deterministic: the revoke's UPDATE is
+// held open in its own transaction until the accept is seen waiting on a
+// lock, and only then committed (#776 review).
+func TestRaceSweepDB_AcceptWaitsForAHeldRevoke(t *testing.T) {
+	db, repo := newSweepRepo(t, 2)
+	ctx := tokenRaceContext(t)
+	owner := sweepUser(t, repo, "owner@example.com")
+	invitee := sweepUser(t, repo, "invitee@example.com")
+	tenant, err := repo.CreateTenant(ctx, owner.ID, "Race", "race-held")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := repo.CreateInvite(ctx, tenant.ID, invitee.Email, "editor", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	revoke, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = revoke.Rollback() }()
+	if _, err := revoke.ExecContext(ctx, `UPDATE tenant_invites SET status = 'revoked'
+		WHERE tenant_id = $1 AND id = $2 AND status = 'pending'`, tenant.ID, inv.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.AcceptInvite(ctx, inv.Token, invitee.ID)
+		done <- err
+	}()
+
+	// Wait until some other backend in this database waits on a lock: the
+	// accept, blocked behind the revoke.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the accept finished while the revoke held the invite: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the accept never waited on the revoke's lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := revoke.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-done; !errors.Is(err, ErrInviteNotPending) {
+		t.Fatalf("accept after a held revoke: %v, want %v", err, ErrInviteNotPending)
+	}
+	var status string
+	var members int
+	if err := db.QueryRowContext(ctx, `SELECT status FROM tenant_invites WHERE tenant_id = $1 AND id = $2`,
+		tenant.ID, inv.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM user_tenant_roles WHERE tenant_id = $1 AND user_id = $2`,
+		tenant.ID, invitee.ID).Scan(&members); err != nil {
+		t.Fatal(err)
+	}
+	if status != "revoked" || members != 0 {
+		t.Fatalf("invite %s with %d memberships, want revoked with none", status, members)
+	}
+}
+
 // sweepSession is an active session for userID, as login stores it.
 func sweepSession(userID string) *Session {
 	now := time.Now().UTC()

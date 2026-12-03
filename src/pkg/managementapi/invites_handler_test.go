@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -125,7 +126,8 @@ func (r *inviteRepo) AcceptInvite(ctx context.Context, token, userID string) (*T
 	case time.Now().After(inv.ExpiresAt):
 		return nil, ErrInviteExpired
 	}
-	if err := r.AddTenantMember(ctx, inv.TenantID, userID, inv.Role); err != nil {
+	// As the real repository: an existing membership is kept, not an error.
+	if err := r.AddTenantMember(ctx, inv.TenantID, userID, inv.Role); err != nil && !errors.Is(err, ErrAlreadyMember) {
 		return nil, err
 	}
 	inv.Status = "accepted"

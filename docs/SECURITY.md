@@ -249,7 +249,8 @@ lock or a conditional update, not in Go between two statements (#767,
 - A login stores its session only if the password is still the one it
   verified. A reset or change that commits meanwhile either refuses the
   login (`401`, as a wrong password) or ends the new session with the
-  others.
+  others. Such a refused login does not count as a failed attempt for the
+  sign-in limits: the password it sent was right when checked.
 - An invite is acted on once. When an accept meets a revoke, a resend or
   another accept, the one that comes second gets the answer it would get
   afterwards (`409`, `404` or `410`), and a revoked invite never grants a

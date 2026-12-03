@@ -53,7 +53,8 @@ type Repository interface {
 	// UpdateUserLastLogin updates the last login timestamp
 	UpdateUserLastLogin(ctx context.Context, userID string) error
 
-	// UpdateUserPassword updates a user's password hash
+	// UpdateUserPassword writes a password hash with no check. Only tests
+	// call it; production code uses ChangeUserPassword or a reset token.
 	UpdateUserPassword(ctx context.Context, userID, passwordHash string) error
 
 	// ChangeUserPassword sets a new hash and ends every session, only while
