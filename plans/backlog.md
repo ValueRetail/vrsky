@@ -1855,6 +1855,15 @@ Last updated 2026-10-28.
     (only that workspace), or drop the field. Depends on 244.
     Authentication, so `agent:needs-human`.
 
+246. **Accept Entra's verified-email signal for SSO provisioning.** New
+    SSO users need `email_verified: true` in the ID token (since
+    `plans/oidc-link-by-subject.md`). Microsoft Entra ID may not send that
+    claim by default; it has an optional claim for a verified email domain
+    (`xms_edov`). Check what a real Entra tenant sends, then decide whether
+    `xms_edov` (or similar) counts as verified for provisioning, and
+    document the IdP setting in docs/SECURITY.md. Authentication, so
+    `agent:needs-human`.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

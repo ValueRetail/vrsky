@@ -388,14 +388,21 @@ in finding an existing account.
   account is not linked or changed and no session is created. There is no
   flow yet for linking SSO to an existing account.
 - No user has the pair or the email: a new user is created and linked,
-  but only when the ID token has `email_verified: true`. Otherwise the
-  sign-in is refused (403 `EmailNotVerified`). An IdP that does not send
-  the claim can still sign in users who are already linked, but cannot
-  create new ones.
+  but only when the ID token has `email_verified: true` (the JSON boolean,
+  or the string `"true"`, which some IdPs send). Otherwise the sign-in is
+  refused (403 `EmailNotVerified`).
 - Creating a user through SSO adds no workspace membership; the user joins
   a workspace through an invite or member-add as usual.
 
 Both refusals are written to `auth_audit_log` as `oidc_login` / `denied`.
+
+**Operators: new SSO users need `email_verified`.** Configure the IdP to
+send `email_verified: true` in the ID token, or users who have never
+signed in through SSO can't get an account that way. Users already linked
+by subject are unaffected and keep signing in whether or not the claim is
+sent. Microsoft Entra ID may not send `email_verified` by default (not
+verified against a live tenant); it has its own verified-domain signal,
+which VRSky doesn't read yet.
 
 ### Local development with Keycloak
 

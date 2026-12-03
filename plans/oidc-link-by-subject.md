@@ -1,7 +1,8 @@
 # OIDC sign-in links accounts by subject only
 
 Tracked in a private security advisory (GHSA-2x37-rvgw-3x33), not in a
-public issue.
+public issue. This is a partial fix: it removes linking by email. The
+advisory stays open for the remaining items, which a follow-up PR handles.
 
 ## Goal
 
@@ -17,17 +18,20 @@ else. New accounts are only created for an email the IdP says it verified.
    message "an account with this email already exists; sign in with your
    password". It writes an `oidc_login` / `denied` audit row with a fixed
    reason, mints no session, and leaves the user row (including
-   `oidc_provider` / `oidc_subject`) unchanged.
+   `oidc_provider` / `oidc_subject`) unchanged. This holds for password
+   accounts and for SSO-only accounts (no password) linked to another IdP.
 2. No user has the `(issuer, sub)`, no user has the email, and the ID token
-   lacks `email_verified: true`: refused with 403 `EmailNotVerified`,
-   `denied` audit row, no user created.
+   lacks `email_verified: true` (JSON `true` or exactly the string
+   `"true"`): refused with 403 `EmailNotVerified`, `denied` audit row, no
+   user created.
 3. A user already linked to `(issuer, sub)` signs in as before, whatever the
    token says about `email_verified`.
 4. First sign-in with a verified, unused email: a user is created and
    linked, a session is minted. The callback adds no tenant membership (see
    below); the test asserts the new user is in no workspace other than the
    config's own.
-5. docs/SECURITY.md says how OIDC accounts are linked.
+5. docs/SECURITY.md says how OIDC accounts are linked, and tells operators
+   that new SSO users need the IdP to send `email_verified: true`.
 
 ## Touched
 
@@ -66,6 +70,13 @@ else. New accounts are only created for an email the IdP says it verified.
 - The refusal tells the caller that an account with the email exists. Any
   workspace admin can already learn that through member-add, so this adds
   no new disclosure.
+- `email_verified` is decoded as any JSON value and counts only when it is
+  `true` or exactly the string `"true"`. On main it was a Go bool, so a
+  string claim made `Claims()` fail and the whole sign-in answered 401,
+  linked users included. Accepting the string was a two-line change; any
+  other value (`"TRUE"`, `"false"`, a number) counts as unverified.
+  Linked users don't depend on the claim, so a string claim no longer
+  blocks them either.
 - Status codes: 403 for both refusals, same as the existing
   `DomainNotAllowed` denial.
 
@@ -74,6 +85,7 @@ else. New accounts are only created for an email the IdP says it verified.
 - IdPs that don't send `email_verified` can no longer create new users
   through SSO; already linked users are unaffected. Microsoft Entra ID may
   not send the claim by default; not checked against a live tenant.
+  Backlog item 246 covers Entra's own verified-domain claim.
 - A user who used to sign in by SSO through the email fallback and was
   linked that way keeps working (they are linked by subject now). A
   password user who never signed in by SSO can't start using SSO until the
