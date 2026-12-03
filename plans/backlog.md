@@ -1843,6 +1843,11 @@ Last updated 2026-10-28.
     Retailhero → Bifrost template with the wizard asking once for the
     Retailhero URL, credential and store id, and run the rehearsal on till
     T07 in D1-store-5. Found in #898.
+    Binding: the reader publishes the next report for a store only after
+    the previous one is recorded in the lane, one in flight per lane.
+    Without that, reports queued behind a failing one exceed the
+    subscriber's delayed-NAK slots and are dead-lettered at once (#904
+    review). Now issue #905.
 
 244. **Refuse a shared source for catalogue and report nodes.** A
     `bifrost_catalogue` node and a `retailhero_catalogue_report` node fed

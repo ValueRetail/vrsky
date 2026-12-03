@@ -39,13 +39,20 @@ const (
 	reportRequestTimeout = 30 * time.Second
 	// defaultGapWait is how long a report waits for the one before it before
 	// it is sent anyway, counted from the head's first failure (or the
-	// gap's first sighting). It is under the platform's retry window (about
-	// 2 min 36 s from first attempt to DLQ), so a held report is sent on its
-	// last attempt rather than dead-lettered for waiting. The price: a head
-	// still on its last retry step (about 2 min 36 s after its first
-	// failure, later if attempts time out) can be overtaken by its
-	// successor. Retailhero records by (store, seq), so the records are the
-	// same; only the arrival order differs.
+	// gap's first sighting), on the wall clock of the pod that set it.
+	//
+	// A held report waits by being retried, so it waits out the backoff only
+	// while it has one of the subscriber's delayed-NAK slots (4 per
+	// connection, 8 per pod by default). With a slot, its last attempt
+	// comes about 2 min 36 s after its first, past the gap wait, so it is
+	// sent then rather than dead-lettered for waiting; the price is that a
+	// head still on its last retry step can be overtaken by its successor
+	// (Retailhero records by (store, seq), so only the arrival order
+	// differs). Without a slot it is NAK'd at once and spends its 5 attempts
+	// in milliseconds: every report held beyond the slots goes to the DLQ
+	// almost at once. The reader (#905) keeps one report per lane in flight
+	// so that queue does not form; TestRunner_HeldReportsOverTheDelayed-
+	// SlotsAreDeadLetteredAtOnce pins the behaviour.
 	defaultGapWait = 2 * time.Minute
 	// maxReportAnswerBytes caps what is read of Retailhero's answer.
 	maxReportAnswerBytes = 64 << 10

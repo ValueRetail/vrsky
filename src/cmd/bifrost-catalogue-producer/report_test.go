@@ -468,7 +468,8 @@ func TestCleanReason(t *testing.T) {
 
 // runReports starts the producer under the real runner with one report node
 // pointing at rh. The lane is in memory; the Postgres lane has its own test.
-func runReports(t *testing.T, rh *retailheroStub, store string) (*harness.ProducerHarness, chan string, *memLanes) {
+// backoff replaces the redelivery schedule (fastBackoff when not given).
+func runReports(t *testing.T, rh *retailheroStub, store string, backoff ...time.Duration) (*harness.ProducerHarness, chan string, *memLanes) {
 	t.Helper()
 	const connID = "report-conn"
 	t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "true")
@@ -480,7 +481,7 @@ func runReports(t *testing.T, rh *retailheroStub, store string) (*harness.Produc
 	mock.MatchExpectationsInOrder(false)
 	nodes := `[{"id":"r1","type":"producer","config":` + reportNodeJSON(rh.URL(), store) + `}]`
 	ct := secretCiphertext(t)
-	for i := 0; i < 80; i++ { // ServesConnection and Deliver read on every attempt
+	for i := 0; i < 200; i++ { // ServesConnection and Deliver read on every attempt
 		mock.ExpectQuery("FROM connections WHERE id").
 			WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(`[]`)))
 		mock.ExpectQuery(`FROM secrets`).WithArgs(harness.TestSecretID, "tenant-x").
@@ -490,8 +491,11 @@ func runReports(t *testing.T, rh *retailheroStub, store string) (*harness.Produc
 	p.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	lanes := &memLanes{}
 	p.lanes = lanes
+	if len(backoff) == 0 {
+		backoff = fastBackoff
+	}
 	h := harness.NewProducerHarness(t, p, harness.Options{
-		Name: "bifrost-catalogue-producer", DB: db, Tenant: "tenant-x", Connection: connID, Backoff: fastBackoff,
+		Name: "bifrost-catalogue-producer", DB: db, Tenant: "tenant-x", Connection: connID, Backoff: backoff,
 	})
 	return h, dlqLastError(t, h.NATS()), lanes
 }
@@ -586,4 +590,69 @@ func TestRunner_ConflictIsDeadLetteredAndVisible(t *testing.T) {
 	if got := rh.recorded()["S-1/1"]; got != tillLoadedLine(1, "v1") {
 		t.Errorf("record 1 = %s, want the first one", got)
 	}
+}
+
+// Held reports beyond the subscriber's delayed-NAK slots are dead-lettered at
+// once (#904 review). A held report is a retriable error, so it waits out the
+// backoff only while it has a delayed slot: 4 per connection by default
+// (messaging.SubscriberOpts.MaxDelayedPerConnection, 8 per pod). The failing
+// head takes one and three held reports the rest; every report after them is
+// NAK'd without a delay and spends its 5 attempts in milliseconds. The reader
+// (#905) keeps one report in flight per lane so this queue never forms; until
+// then the docs say to replay the DLQ oldest first.
+//
+// This pins the numbers: if the delayed-NAK budget changes, the split below
+// changes and this test fails, so the docs and the reader are revisited.
+func TestRunner_HeldReportsOverTheDelayedSlotsAreDeadLetteredAtOnce(t *testing.T) {
+	rh := newRetailheroStub(t)
+	rh.failNext(503, 503) // Retailhero recovers on report 1's third attempt
+	// A 1 s step: a report with a delayed slot cannot use its 5 attempts in
+	// under 4 s, so anything dead-lettered before report 1 is recorded went
+	// without waiting.
+	step := time.Second
+	h, _, lanes := runReports(t, rh, "S-1", step, step, step, step)
+	var lines []string
+	for seq := uint64(1); seq <= 12; seq++ {
+		lines = append(lines, tillLoadedLine(seq, fmt.Sprintf("v%d", seq)))
+	}
+	(&reportSourceStub{lines: lines}).publish(t, h)
+
+	const slotsPerConnection = 4 // the head plus three held reports
+	dead := map[uint64]bool{}
+	for range len(lines) - slotsPerConnection {
+		env := h.ExpectDLQ(t, 3*time.Second)
+		_, seq, err := parseReport(env.Payload)
+		if err != nil {
+			t.Fatalf("DLQ payload is not a report: %v", err)
+		}
+		dead[seq] = true
+	}
+	// All of them went while Retailhero had seen only report 1's first try.
+	if got := rh.arrivalLog(); len(got) != 1 || got[0] != "fault 503" {
+		t.Errorf("Retailhero calls before the held reports were dead-lettered = %v, want only report 1's first 503", got)
+	}
+	for seq := uint64(slotsPerConnection + 1); seq <= 12; seq++ {
+		if !dead[seq] {
+			t.Errorf("report %d not dead-lettered; dead-lettered: %v", seq, dead)
+		}
+	}
+
+	harness.Eventually(t, 15*time.Second, "reports 1-4 recorded", func() bool {
+		return len(rh.recorded()) == slotsPerConnection && lanes.get(laneKey{"tenant-x", "report-conn", "r1"}).Seq == slotsPerConnection
+	})
+	h.ExpectNoDLQ(t, 500*time.Millisecond)
+	for seq := 1; seq <= slotsPerConnection; seq++ {
+		if rh.recorded()[fmt.Sprintf("S-1/%d", seq)] == "" {
+			t.Errorf("report %d not recorded: %v", seq, rh.arrivalLog())
+		}
+	}
+	// Replayed oldest first, the dead-lettered ones are recorded in order.
+	for seq := uint64(slotsPerConnection + 1); seq <= 12; seq++ {
+		env := envelope.New()
+		env.ID = fmt.Sprintf("replay-%d", seq)
+		env.Payload = []byte(lines[seq-1])
+		h.Publish(t, env)
+	}
+	harness.Eventually(t, 15*time.Second, "all 12 recorded", func() bool { return len(rh.recorded()) == 12 })
+	h.ExpectNoDLQ(t, 300*time.Millisecond)
 }

@@ -53,7 +53,12 @@ What VRsky needs from Bifrost is posted on #898 and Bifrost#1238.
 4. Idempotent on (store, seq): a redelivered report is sent again with the
    same body (Retailhero answers 200); the lane is not moved twice.
 5. A lane can never stall for good: a gap that does not close within
-   `gapWait` (2 min) is passed, and logged.
+   `gapWait` (2 min) is passed, and logged. This holds for held reports
+   that have a delayed-NAK slot (4 per connection, 8 per pod, the failing
+   head included). Reports held beyond the slots do not wait: they are
+   dead-lettered within seconds and recovered by a DLQ replay (see "Held
+   reports and the delayed slots"). The reader (#905) keeps one report per
+   lane in flight, so that only happens after a restart or a lost message.
 6. The catalogue delivery's outcome never depends on a report: the two run on
    different messages, and a message that reaches both node types on one
    connection is delivered to the catalogue only.
@@ -126,8 +131,10 @@ POST, so two pods in a rolling update cannot both have the lane):
   gap is younger than `gapWait`, 2 minutes. The gap's clock starts when the
   head first fails or the gap is first seen, and stops when the lane moves.
   2 minutes is short of the platform's whole retry window (about
-  2 min 36 s), so the held report goes out on its last attempt instead of
-  into the DLQ for waiting. The cost: a head still on its last retry step
+  2 min 36 s), so a held report that has a delayed-NAK slot goes out on
+  its last attempt instead of into the DLQ for waiting (one without a slot
+  is dead-lettered at once; see "Held reports and the delayed slots"). The
+  cost: a head still on its last retry step
   (about 2 min 36 s after its first failure, later if attempts time out) can
   be overtaken. Counting the head's attempts in the lane would close that,
   but then a successor waiting on a head that recovers late is
@@ -138,6 +145,26 @@ POST, so two pods in a rolling update cannot both have the lane):
 
 Why held reports return an error instead of waiting in Deliver: a producer
 handles one message at a time, so waiting would stall every tenant.
+
+### Held reports and the delayed slots (review of #904)
+
+A held report waits by being retried. The subscriber NAKs a failed message
+with a delay only while it has a slot: `MaxDelayedPerConnection` (4) per
+connection and `MaxDelayed` (8) per pod, from `MaxAckPending` 32
+(`pkg/messaging/subscriber.go`). Over that it NAKs with no delay, and the
+message spends its 5 attempts in milliseconds and goes to the DLQ. So with
+a failing head, the head and three held reports wait out the backoff; every
+report after them is dead-lettered at once. The reviewer's probe: two 503s
+then recovery, 12 lines, 4 recorded and 8 dead-lettered.
+
+Decision (coordinator): no durable hold queue in this PR. Flow control
+belongs in the reader (#905), which publishes the next report of a store
+only after the previous one is recorded in the lane. Held reports then only
+occur after a restart or a lost message. Until the reader exists the
+documented recovery is a DLQ replay, oldest first, which keeps the records
+and their order. `TestRunner_HeldReportsOverTheDelayedSlotsAreDeadLetteredAtOnce`
+pins the split (4 recorded, 8 dead-lettered, before Retailhero sees a
+second call), so a change to the NAK budget fails it.
 
 What this does not guarantee: a predecessor still being retried after
 `gapWait`, or replayed from the DLQ later, reaches Retailhero after its
@@ -203,6 +230,18 @@ characters dropped, the token cut out, capped at 300 characters.
 - A report node's unreadable secret holds only the reports, never the
   connection's catalogue deliveries (review finding).
 - The gap rule trades strict order for never stalling. Documented above.
+- Held reports use the connection's and the pod's delayed-NAK slots for up
+  to `gapWait`. Meanwhile a catalogue node on the same connection, or other
+  tenants on the pod, can find no slot and be retried at once instead of on
+  the backoff. Reports held beyond the slots go to the DLQ within seconds.
+- A Retailhero that never answers holds the pod's serial dispatch for up to
+  30 s per POST, the same shape as Bifrost's own catalogue path.
+- `blocked_since` is each pod's wall clock; skew between pods shifts the
+  gap wait.
+- A Bifrost `seq` reset makes every report a 409 (the lane sends them as
+  repeats, Retailhero holds other content there). Recovery: clear the
+  store on Retailhero's side and replace the report node (new node id, new
+  lane). Documented on the connector page.
 - Retailhero's route is being built in parallel (Retailhero#3946); the
   answers above are the agreed contract, not a running system.
 

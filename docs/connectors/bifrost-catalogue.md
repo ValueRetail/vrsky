@@ -274,11 +274,21 @@ in a rolling update send one report of a store at a time.
 - A later `seq` while the one before it is not done waits: it is retried
   without being sent. If the gap has not closed after 2 minutes it is sent
   anyway and logged as a warning (`Sent a catalogue report past a gap`). The
-  2 minutes count from the first failure of the report it waits for. That is
-  shorter than the platform's retry window, so a held report goes out on its
-  last attempt rather than into the DLQ for waiting; it also means a report
-  still on its last retry (about 2 min 36 s after its first failure) can be
-  overtaken by the one after it.
+  2 minutes count from the first failure of the report it waits for, on the
+  wall clock of the pod that saw it, so clock skew between pods moves it.
+- Waiting means being retried, and a retry waits out its delay only while
+  the worker has a delayed slot for it: 4 per connection and 8 per pod. The
+  report being retried takes one, so up to three reports can wait behind it.
+  Those go out on their last attempt (about 2 min 36 s after their first),
+  after the 2 minutes, rather than into the DLQ; a report still on its last
+  retry can then be overtaken by the one after it. Every report beyond the
+  slots is retried at once, uses its 5 attempts in milliseconds and lands in
+  the DLQ (logged as `Handler error, retrying at once`). So if Retailhero is
+  down while many reports queue up, most of them are in the DLQ within
+  seconds. Nothing is lost: replay the DLQ oldest first once Retailhero is
+  back. The reader of Bifrost's reports, when it comes, sends one report per
+  store at a time, so a queue like that forms only after a restart or a lost
+  message.
 - A `seq` the lane already passed (a redelivery, a lost answer, a replay from
   the DLQ) is sent again with the same body. Retailhero answers it as a
   repeat, so nothing is recorded twice.
@@ -292,6 +302,27 @@ strict when Retailhero has been down, replay the DLQ oldest first.
 The body is built when the report is sent, from the node's `store_id` at that
 moment. Change `store_id` only when nothing is being retried or waiting in the
 DLQ, or those reports are recorded under the new store.
+
+If Bifrost starts its `seq` over (its report log recreated), every report
+fails with 409: the lane takes the low numbers for repeats and sends them,
+and Retailhero already holds other reports under those numbers. Bifrost
+must not reuse a `seq`. If it happened anyway, Retailhero's records for the
+store have to be cleared on Retailhero's side, and the lane reset here.
+There is no reset button: in the builder, delete the report node, add a new
+one with the same settings, and save. The new node has a new id, so it gets
+a fresh lane that starts at the next report it sees. Then replay the DLQ
+oldest first.
+
+Things to know when running it:
+
+- Waiting reports use the delayed slots above for up to the 2 minutes.
+  While they do, other messages on the same connection (a catalogue
+  delivery that fails, say) and other tenants' messages on the same pod can
+  find no slot. They are then retried at once instead of on the backoff,
+  and one that keeps failing reaches the DLQ within seconds.
+- The worker delivers one message at a time per pod. A Retailhero that
+  accepts the call and never answers holds the pod for up to 30 s per
+  report, the same as a hung Bifrost does on the catalogue path.
 
 A message that reaches both a `bifrost_catalogue` node and a report node is a
 catalogue delivery: the report node is skipped and an error logged. A report
