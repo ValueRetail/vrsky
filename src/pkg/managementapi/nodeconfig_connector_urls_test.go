@@ -347,6 +347,33 @@ func TestBifrostCatalogueStartChecks(t *testing.T) {
 	}
 }
 
+// The Retailhero catalogue report destination (#898): the required fields and
+// the URL rule the connector applies (connectorurl.RetailheroCatalogueReport).
+func TestRetailheroCatalogueReportStartChecks(t *testing.T) {
+	ok := func(u any) map[string]any {
+		return map[string]any{"url": u, "token_secret_id": "00000000-0000-0000-0000-000000000001", "store_id": "D1-store-5"}
+	}
+	const intake = "https://retailhero.example.com/api/v1/pos-publication/catalogue-reports"
+	prod := []string{"producer"}
+	runConnectorURLCases(t, "retailhero_catalogue_report", []connectorURLCase{
+		{name: "public https", block: ok(intake), sides: prod},
+		{name: "http", block: ok("http://retailhero.example.com/r"), sides: prod, wantErr: "must use https"},
+		{name: "private", block: ok("https://10.0.0.5/r"), sides: prod, wantErr: "private"},
+		{name: "metadata", block: ok("https://169.254.169.254/r"), sides: prod, wantErr: "private"},
+		{name: "userinfo", block: ok("https://u:" + urlSecret + "@retailhero.example.com/r"), sides: prod, wantErr: "user name"},
+		{name: "query", block: ok(intake + "?k=" + urlSecret), sides: prod, wantErr: "query"},
+		{name: "no url", block: map[string]any{"token_secret_id": "x", "store_id": "S"}, sides: prod, wantErr: "retailhero_catalogue_report.url is required"},
+		{name: "token only inline", block: map[string]any{"url": intake, "token": urlSecret, "store_id": "S"}, sides: prod, wantErr: "retailhero_catalogue_report.token_secret_id is required"},
+		{name: "no store", block: map[string]any{"url": intake, "token_secret_id": "x"}, sides: prod, wantErr: "retailhero_catalogue_report.store_id is required"},
+	})
+	if err := startOn("producer", `{"type":"retailhero_catalogue_report"}`); err == nil || !strings.Contains(err.Error(), "bifrost-catalogue-producer") {
+		t.Errorf("a missing block: %v, want an error naming bifrost-catalogue-producer", err)
+	}
+	if err := startOn("consumer", nodeCfg(t, "retailhero_catalogue_report", ok(intake))); err == nil {
+		t.Error("a retailhero_catalogue_report source was accepted")
+	}
+}
+
 // Salesforce (#753): both connectors send the tenant's OAuth bearer token to
 // instance_url, so it must be an https origin on a Salesforce domain.
 func TestValidateNodeConfigs_SalesforceURLs(t *testing.T) {

@@ -23,7 +23,7 @@ import (
 // (foldedBlock): "API_BASE_URL" reaches the connector's api_base_url.
 func validateConnectorURLs(node *Node, configType string, raw map[string]json.RawMessage) []string {
 	switch configType {
-	case "brightpearl", "front_systems", "sap_s4hana", "business_central", "bifrost_catalogue", "nats", "salesforce":
+	case "brightpearl", "front_systems", "sap_s4hana", "business_central", "bifrost_catalogue", "retailhero_catalogue_report", "nats", "salesforce":
 	default:
 		return nil
 	}
@@ -83,6 +83,8 @@ func validateConnectorURLs(node *Node, configType string, raw map[string]json.Ra
 		err = connectorurl.BusinessCentral(bc, allowPrivate)
 	case "bifrost_catalogue":
 		err = connectorurl.BifrostCatalogue(rawString(block, "base_url"), allowPrivate)
+	case "retailhero_catalogue_report":
+		err = connectorurl.RetailheroCatalogueReport(rawString(block, "url"), allowPrivate)
 	case "nats":
 		var servers []string
 		if json.Unmarshal(block[jsonFold("servers")], &servers) != nil {

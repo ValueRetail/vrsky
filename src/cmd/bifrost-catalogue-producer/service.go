@@ -55,6 +55,13 @@ type catalogueProducer struct {
 	// lets base_url be http or a private address, for a local Bifrost. Off in
 	// production; a tenant cannot set it.
 	allowPrivate bool
+
+	// lanes keeps each report node's lane (#898): Postgres in production.
+	// clock and gapWait are the lane's time and how long a report waits for
+	// the one before it; tests set them.
+	lanes   laneStore
+	clock   func() time.Time
+	gapWait time.Duration
 }
 
 // CatalogueConfig is the per-node configuration (config.bifrost_catalogue).
@@ -114,6 +121,15 @@ func (p *catalogueProducer) Configure(ctx context.Context, res *sdk.Resources) e
 		// forward the token.
 		p.httpClient = safeurl.NewClient(requestTimeout, p.allowPrivate)
 	}
+	if p.lanes == nil {
+		p.lanes = pgLanes{db: p.db}
+	}
+	if p.clock == nil {
+		p.clock = time.Now
+	}
+	if p.gapWait <= 0 {
+		p.gapWait = defaultGapWait
+	}
 	p.logger.Info("bifrost-catalogue-producer configured")
 	return nil
 }
@@ -126,6 +142,11 @@ func (p *catalogueProducer) Configure(ctx context.Context, res *sdk.Resources) e
 // Redelivery is safe whatever happened to the last attempt, including a crash
 // between commit and ack: a full import of the same list replaces the
 // catalogue with the same list, a delta upserts the same rows.
+//
+// A message for a Retailhero catalogue report node (#898) is a Bifrost report
+// and goes to Retailhero instead (report.go). The two never share a message: a
+// message that reaches both kinds of node is a catalogue delivery, so a report
+// can never change whether a catalogue delivery succeeded.
 func (p *catalogueProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -140,14 +161,32 @@ func (p *catalogueProducer) Deliver(ctx context.Context, env *envelope.Envelope)
 	}
 
 	var eligible []boundNode
-	for _, n := range nodes {
+	for _, n := range nodes.catalogue {
 		if n.rt.accepts(env) {
 			eligible = append(eligible, n)
 		}
 	}
-	if len(eligible) == 0 {
-		return nil
+	var reports []reportNode
+	for _, n := range nodes.reports {
+		if n.rt.accepts(env) {
+			reports = append(reports, n)
+		}
 	}
+	if len(eligible) == 0 {
+		if len(reports) == 0 {
+			return nil
+		}
+		return p.deliverReports(ctx, env, reports)
+	}
+	if len(reports) > 0 {
+		p.logger.Error("a message reaches both a Bifrost catalogue node and a Retailhero report node; it is delivered to the catalogue only. Give the report node its own source.",
+			"tenant_id", env.TenantID, "connection_id", env.IntegrationID, "envelope_id", env.ID)
+	}
+	return p.deliverCatalogue(ctx, env, eligible)
+}
+
+// deliverCatalogue runs the import for every eligible catalogue node.
+func (p *catalogueProducer) deliverCatalogue(ctx context.Context, env *envelope.Envelope, eligible []boundNode) error {
 
 	// A node with a setting missing is node config, not a bad message: it is
 	// retried and kept in the DLQ for a replay once fixed (#734).
@@ -447,11 +486,17 @@ func splitBatches(items []json.RawMessage, size, maxBytes int) [][]json.RawMessa
 	return out
 }
 
-// getNodes loads the connection and returns its Bifrost catalogue nodes, with
-// their token resolved. No such node is an error that is not
-// ErrConfigUnavailable: the envelope is not for us.
+// connNodes are a connection's nodes this worker serves.
+type connNodes struct {
+	catalogue []boundNode
+	reports   []reportNode
+}
+
+// getNodes loads the connection and returns its Bifrost catalogue nodes and
+// its Retailhero report nodes, with their token resolved. No such node is an
+// error that is not ErrConfigUnavailable: the envelope is not for us.
 // lint:tenant-ok — lookup is scoped by (id, tenant_id).
-func (p *catalogueProducer) getNodes(ctx context.Context, connectionID, tenantID string) ([]boundNode, error) {
+func (p *catalogueProducer) getNodes(ctx context.Context, connectionID, tenantID string) (*connNodes, error) {
 	var nodesJSON json.RawMessage
 	var edgesJSON []byte
 	if err := p.db.QueryRowContext(ctx,
@@ -465,7 +510,7 @@ func (p *catalogueProducer) getNodes(ctx context.Context, connectionID, tenantID
 		return nil, fmt.Errorf("parse nodes: %w", err)
 	}
 	reader := crypto.NewSQLSecretReader(p.db)
-	var out []boundNode
+	out := &connNodes{}
 	for _, n := range nodes {
 		if n.Type != "producer" {
 			continue
@@ -475,39 +520,73 @@ func (p *catalogueProducer) getNodes(ctx context.Context, connectionID, tenantID
 		var nc struct {
 			Type    string          `json:"type"`
 			Bifrost json.RawMessage `json:"bifrost_catalogue"`
+			Report  json.RawMessage `json:"retailhero_catalogue_report"`
 		}
-		if err := json.Unmarshal(n.Config, &nc); err != nil || nc.Type != "bifrost_catalogue" {
+		if err := json.Unmarshal(n.Config, &nc); err != nil {
 			continue
 		}
-		cfg := &CatalogueConfig{}
-		bn := boundNode{id: n.ID, cfg: cfg, rt: routeTo(n.ID, nodes, edgesJSON)}
-		if len(nc.Bifrost) > 0 && string(nc.Bifrost) != "null" {
-			bn.plainToken = hasPlaintextToken(nc.Bifrost)
-			// Only token_secret_id is resolved, by id, and nothing else in the
-			// block goes near the secrets table. Other settings can come back
-			// in an error text ("mode %q is not …"), a header (tenant_id) or
-			// Bifrost's audit (allow_shrink_reason), and secrets are
-			// write-only. crypto.ResolveNodeSecrets now applies the same rule
-			// to every connector (#853); this one keeps its own, stricter
-			// reading.
-			secretID, err := readBlock(nc.Bifrost, cfg)
-			switch {
-			case err != nil:
-				bn.badBlock = err
-			case secretID != "":
-				token, rerr := resolveToken(ctx, reader, tenantID, secretID)
-				if rerr != nil {
-					return nil, sdk.ConfigUnavailable(fmt.Errorf("resolve token_secret_id: %w", rerr))
-				}
+		switch nc.Type {
+		case "bifrost_catalogue":
+			cfg := &CatalogueConfig{}
+			bn := boundNode{id: n.ID, cfg: cfg, rt: routeTo(n.ID, nodes, edgesJSON)}
+			token, err := readNodeBlock(ctx, reader, tenantID, nc.Bifrost, cfg, &bn.plainToken, &bn.badBlock)
+			if err != nil {
+				return nil, err
+			}
+			if token != "" {
 				cfg.Token = token
 			}
+			out.catalogue = append(out.catalogue, bn)
+		case reportNodeType:
+			cfg := &ReportConfig{}
+			rn := reportNode{id: n.ID, cfg: cfg, rt: routeTo(n.ID, nodes, edgesJSON)}
+			token, err := readNodeBlock(ctx, reader, tenantID, nc.Report, cfg, &rn.plainToken, &rn.badBlock)
+			if err != nil {
+				// Held on the report node alone (retried, then the DLQ for a
+				// report): a report node's secret must not hold the
+				// connection's catalogue deliveries.
+				rn.badBlock = err
+			}
+			if token != "" {
+				cfg.Token = token
+			}
+			out.reports = append(out.reports, rn)
 		}
-		out = append(out, bn)
 	}
-	if len(out) == 0 {
+	if len(out.catalogue) == 0 && len(out.reports) == 0 {
 		return nil, errors.New("no bifrost catalogue producer node found")
 	}
 	return out, nil
+}
+
+// readNodeBlock decodes a node's settings block into cfg and returns its
+// token, resolved from token_secret_id. It sets plain when the block holds a
+// token in the clear and bad when the block can't be used; the error is a
+// failed secret read (ErrConfigUnavailable), which holds the message.
+//
+// Only token_secret_id is resolved, by id, and nothing else in the block goes
+// near the secrets table. Other settings can come back in an error text
+// ("mode %q is not …"), a header (tenant_id) or Bifrost's audit
+// (allow_shrink_reason), and secrets are write-only. crypto.ResolveNodeSecrets
+// now applies the same rule to every connector (#853); this one keeps its own,
+// stricter reading.
+func readNodeBlock(ctx context.Context, reader crypto.SecretReader, tenantID string, block json.RawMessage, cfg any, plain *bool, bad *error) (string, error) {
+	if len(block) == 0 || string(block) == "null" {
+		return "", nil
+	}
+	*plain = hasPlaintextToken(block)
+	secretID, err := readBlock(block, cfg)
+	switch {
+	case err != nil:
+		*bad = err
+	case secretID != "":
+		token, rerr := resolveToken(ctx, reader, tenantID, secretID)
+		if rerr != nil {
+			return "", sdk.ConfigUnavailable(fmt.Errorf("resolve token_secret_id: %w", rerr))
+		}
+		return token, nil
+	}
+	return "", nil
 }
 
 // ServesConnection reports whether this connection has a Bifrost catalogue
@@ -585,7 +664,7 @@ func hasPlaintextToken(block json.RawMessage) bool {
 // anywhere in the block is refused: only token_secret_id is resolved, so the
 // placeholder would otherwise go to Bifrost as written. The error names the
 // setting, never its value.
-func readBlock(block json.RawMessage, cfg *CatalogueConfig) (string, error) {
+func readBlock(block json.RawMessage, cfg any) (string, error) {
 	var generic any
 	if err := json.Unmarshal(block, &generic); err != nil {
 		return "", fmt.Errorf("settings cannot be read: %w", err)

@@ -1861,7 +1861,33 @@ Last updated 2026-10-28.
     (`xms_edov`). Check what a real Entra tenant sends, then decide whether
     `xms_edov` (or similar) counts as verified for provisioning, and
     document the IdP setting in docs/SECURITY.md. Authentication, so
-    `agent:needs-human`.
+    `agent:needs-human`. Now issue #907.
+
+247. **Read Bifrost's catalogue reports and add the template branch.** #898
+    built the `retailhero_catalogue_report` destination (lane, answers,
+    DLQ) but nothing feeds it: Bifrost#1238 has not chosen whether VRSky
+    polls catalogue-api (`since=<seq>`) or Bifrost pushes each line into
+    VRSKY_DATA. Once it has, build the source (a poller keeps one report in
+    flight per store and its cursor in the lane), add a branch to the
+    Retailhero → Bifrost template with the wizard asking once for the
+    Retailhero URL, credential and store id, and run the rehearsal on till
+    T07 in D1-store-5. Found in #898.
+    Binding: the reader publishes a store's next report only after the
+    lane has moved past the previous one, or once `gapWait` has passed
+    since that report first failed; one in flight per lane. (Waiting only
+    for the lane would stall it for good when the previous report is
+    dead-lettered: the lane never moves and no successor arrives to pass
+    the gap.)
+    Without that, reports queued behind a failing one exceed the
+    subscriber's delayed-NAK slots and are dead-lettered at once (#904
+    review). Now issue #905.
+
+248. **Refuse a shared source for catalogue and report nodes.** A
+    `bifrost_catalogue` node and a `retailhero_catalogue_report` node fed
+    by the same predecessor get the same messages; the worker treats them
+    as catalogue deliveries, so report lines go to Bifrost as items (and
+    are refused there) instead of to Retailhero. Refuse that topology when
+    the connection starts. Found in the #898 review. Now issue #906.
 
 ## Human
 

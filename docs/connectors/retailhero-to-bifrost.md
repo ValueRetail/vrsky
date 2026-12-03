@@ -244,6 +244,24 @@ built (`plans/backlog.md`). Until it is, watch for the error above, and when
 it shows, send the articles again with a newer batch or load the store with a
 full import (#856).
 
+## What comes back
+
+Bifrost reports each committed import and each till that loaded a catalogue
+version (ValueRetail/Bifrost#1238), and Retailhero shows those reports on the
+publication page (ValueRetail/Retailhero#3946). Retailhero ties a committed
+import to its batch through the import's `sequence`, which is the
+`fact.sequence` this template sends on `begin`, and a till's load through the
+catalogue `version`.
+
+VRSky carries the reports with the `retailhero_catalogue_report` destination
+([Reports back to Retailhero](bifrost-catalogue.md#reports-back-to-retailhero)),
+in a pipeline of its own: one report per message, verbatim, in seq order, to
+Retailhero's `POST /api/v1/pos-publication/catalogue-reports` with the store
+id and the tenant's workload credential. It is not part of this template yet:
+the source that reads Bifrost's reports waits on Bifrost#1238 choosing how
+they are fetched (#898). Until then the publication page says the tills'
+state is not observed.
+
 ## Setting it up
 
 The wizard asks for the Retailhero NATS server, the partner user's NKey seed,
