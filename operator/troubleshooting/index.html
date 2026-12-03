@@ -1252,6 +1252,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#single-sign-on-is-not-enabled-on-this-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "single sign-on is not enabled on this service"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#password-reset-mail-is-not-sent" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2810,6 +2821,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#single-sign-on-is-not-enabled-on-this-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "single sign-on is not enabled on this service"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#password-reset-mail-is-not-sent" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3082,6 +3104,17 @@ on that route only; <code>vrsky_auth_limited_total</code> names it as
 </code></pre></div>
 <p>Every management-api line is JSON (<code>service</code>, <code>level</code>, <code>msg</code>, then the
 fields), these included.</p>
+<h2 id="single-sign-on-is-not-enabled-on-this-service">"single sign-on is not enabled on this service"<a class="headerlink" href="#single-sign-on-is-not-enabled-on-this-service" title="Permanent link">&para;</a></h2>
+<p>SSO is off unless the management API runs with <code>OIDC_SSO_ENABLED=true</code>
+(exactly that value). The manifests don't set it, so it is off by default;
+SSO is off on the hosted service for now. While it is off the login page shows
+no SSO section, the SSO routes and saving a workspace's SSO settings answer
+403 <code>SSODisabled</code>, and reading or deleting an existing SSO config still
+works. The startup log says which way it is:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>logs<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>deploy/vrsky-management-api<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s2">"single sign-on"</span>
+</code></pre></div>
+<p>Details, and what new SSO users need from the identity provider, are in
+<code>docs/SECURITY.md</code> under "OIDC / SSO".</p>
 <h2 id="password-reset-mail-is-not-sent">Password-reset mail is not sent<a class="headerlink" href="#password-reset-mail-is-not-sent" title="Permanent link">&para;</a></h2>
 <p><code>kubectl logs -n vrsky-platform -l app=vrsky-management-api --all-containers | grep "reset mail"</code>
 names the reason. <code>535 5.7.3 Authentication unsuccessful</code> from

@@ -2378,6 +2378,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#switching-sso-on-oidc_sso_enabled" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Switching SSO on: OIDC_SSO_ENABLED
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#tenant-configuration" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2393,6 +2404,17 @@
     <span class="md-ellipsis">
       
         Sign-in flow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#how-oidc-accounts-are-linked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How OIDC accounts are linked
       
     </span>
   </a>
@@ -3140,6 +3162,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#switching-sso-on-oidc_sso_enabled" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Switching SSO on: OIDC_SSO_ENABLED
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#tenant-configuration" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3155,6 +3188,17 @@
     <span class="md-ellipsis">
       
         Sign-in flow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#how-oidc-accounts-are-linked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How OIDC accounts are linked
       
     </span>
   </a>
@@ -3876,6 +3920,25 @@ realistic attack).</p>
 <p>Each tenant can configure one OIDC provider. The client secret is stored
 encrypted in the <code>secrets</code> table (#66); only the UUID reference lives on
 <code>oidc_config</code>. The flow is auth-code with PKCE (S256), nonce, and state.</p>
+<h3 id="switching-sso-on-oidc_sso_enabled">Switching SSO on: <code>OIDC_SSO_ENABLED</code><a class="headerlink" href="#switching-sso-on-oidc_sso_enabled" title="Permanent link">&para;</a></h3>
+<p>SSO is off unless the management API's environment has
+<code>OIDC_SSO_ENABLED=true</code> (exactly that value; anything else, or unset, means
+off). SSO is off on the hosted service for now. At startup the API logs one line
+saying whether SSO is enabled.</p>
+<p>While it is off:</p>
+<ul>
+<li><code>GET /api/v1/auth/oidc/{slug}/available</code>, <code>GET
+  /api/v1/auth/oidc/{slug}/login</code> and <code>GET /api/v1/auth/oidc/callback</code>
+  answer 403 <code>SSODisabled</code>, "single sign-on is not enabled on this
+  service". The refusal comes before any other work: it writes no
+  <code>auth_audit_log</code> row and spends no attempt from the per-address limit
+  below, because there is nothing for that limit to protect.</li>
+<li><code>PUT /api/v1/tenants/{tenant_id}/oidc</code> answers the same, so no config
+  can be created or changed. <code>GET</code> and <code>DELETE</code> on that path still work,
+  so an admin can read and remove an old config.</li>
+<li><code>GET /api/v1/auth/oidc/status</code> answers <code>{"enabled": false}</code>. The login
+  page asks it and hides the SSO section unless it says <code>true</code>.</li>
+</ul>
 <h3 id="tenant-configuration">Tenant configuration<a class="headerlink" href="#tenant-configuration" title="Permanent link">&para;</a></h3>
 <p>Admins of a tenant call <code>PUT /api/v1/tenants/{tenant_id}/oidc</code> with:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
@@ -3902,6 +3965,31 @@ denied at callback time, before any session is minted.</p>
    user / mints a session / sets <code>vrsky_session</code> cookie</li>
 <li>Browser is redirected to <code>/</code></li>
 </ol>
+<h3 id="how-oidc-accounts-are-linked">How OIDC accounts are linked<a class="headerlink" href="#how-oidc-accounts-are-linked" title="Permanent link">&para;</a></h3>
+<p>An OIDC identity is the pair (issuer URL, <code>sub</code>). The callback finds the
+user linked to that pair and signs them in; the <code>email</code> claim plays no part
+in finding an existing account.</p>
+<ul>
+<li>No user is linked to the pair, and a user with the token's email
+  already exists: the sign-in is refused (403 <code>AccountExists</code>, "an account
+  with this email already exists; sign in with your password"). The
+  account is not linked or changed and no session is created. There is no
+  flow yet for linking SSO to an existing account.</li>
+<li>No user has the pair or the email: a new user is created and linked,
+  but only when the ID token has <code>email_verified: true</code> (the JSON boolean,
+  or the string <code>"true"</code>, which some IdPs send). Otherwise the sign-in is
+  refused (403 <code>EmailNotVerified</code>).</li>
+<li>Creating a user through SSO adds no workspace membership; the user joins
+  a workspace through an invite or member-add as usual.</li>
+</ul>
+<p>Both refusals are written to <code>auth_audit_log</code> as <code>oidc_login</code> / <code>denied</code>.</p>
+<p><strong>Operators: new SSO users need <code>email_verified</code>.</strong> Configure the IdP to
+send <code>email_verified: true</code> in the ID token, or users who have never
+signed in through SSO can't get an account that way. Users already linked
+by subject are unaffected and keep signing in whether or not the claim is
+sent. Microsoft Entra ID may not send <code>email_verified</code> by default (not
+verified against a live tenant); it has its own verified-domain signal,
+which VRSky doesn't read yet.</p>
 <h3 id="local-development-with-keycloak">Local development with Keycloak<a class="headerlink" href="#local-development-with-keycloak" title="Permanent link">&para;</a></h3>
 <p>The reference dev setup is Keycloak in compose:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">keycloak</span><span class="p">:</span>
@@ -3918,7 +4006,8 @@ tenant's OIDC config at <code>http://localhost:8081/realms/vrsky-dev</code>.</p>
 <p>Note: <code>redirect_url</code> must use <code>https://</code> in production. <code>http://localhost*</code>
 is allowed as a special case for local dev.</p>
 <h3 id="audit_1">Audit<a class="headerlink" href="#audit_1" title="Permanent link">&para;</a></h3>
-<p>Every OIDC login attempt — success, failure, denial-by-domain — emits a row
+<p>Every OIDC login attempt — success, failure, denial (by domain, by an
+existing account with the email, or by an unverified email) — emits a row
 in <code>auth_audit_log</code> with event type <code>oidc_login</code>. The general audit log
 (#72) records the callback hit as <code>oauth.write</code>.</p>
 <h2 id="outbound-urls-taken-from-tenant-config-616">Outbound URLs taken from tenant config (#616)<a class="headerlink" href="#outbound-urls-taken-from-tenant-config-616" title="Permanent link">&para;</a></h2>

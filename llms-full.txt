@@ -101,8 +101,12 @@ On the **Login** screen, enter your **email** and **password**, then sign in.
 
 ### Signing in with SSO
 
-If your workspace has single sign-on configured, you can sign in through your
-company's identity provider instead:
+The login screen shows an SSO section only when single sign-on is switched on
+for the service. SSO is off on the hosted service for now, so there you sign
+in with email and password.
+
+Where it is switched on, and your workspace has SSO configured, you can sign
+in through your company's identity provider instead:
 
 1. Type your **workspace slug**.
 2. Choose **Sign in with SSO**.
@@ -794,9 +798,29 @@ again.
 !!! note
     If usage still looks wrong after a while, raise it with an operator.
 
+## The site won't load, or a sender can't reach a webhook URL
+
+If the app shows a security or certificate warning that makes no sense, or a
+partner reports that their webhook deliveries fail with a certificate error
+while the pipeline looks fine on your side, the cause may be **outside the
+platform**: some internet providers block the kind of address the platform
+currently uses and answer with their own notice page instead.
+
+Two quick things you can check yourself:
+
+- Try the same URL from a different network — a phone on mobile data is enough.
+  If it works there, the problem is the network, not the platform.
+- Ask whoever reported it to try from a different network too.
+
+Send that answer to an operator along with the URL; the fix is on their side and
+is covered in the [operator troubleshooting guide](../operator/troubleshooting.md).
+
 ## Forgot your password
 
-Use the **reset link** on the login screen and follow the email instructions.
+Click **Forgot your password?** on the sign-in screen, enter your email, and
+open the link in the mail (it works once and expires). If the page says
+reset is *not available on this installation*, the operator has not
+configured mail yet; ask your workspace owner to set a password for you.
 
 ## Still stuck?
 
