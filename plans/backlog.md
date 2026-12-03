@@ -1897,7 +1897,7 @@ Last updated 2026-10-28.
     not `tenants.owner_id`) leaves it with no owner, and a failure partway
     leaves a half-deleted account. Do it in one transaction, take
     `lockTenantRoles` (#776) for each membership, refuse with 409 where the
-    user is the last owner. Found in #776.
+    user is the last owner. Found in #776. Now issue #912.
 
 250. **OIDC first sign-in creates the user and links it in two
     statements.** `findOrProvisionOIDCUser` calls `CreateUser` and then
@@ -1906,13 +1906,15 @@ Last updated 2026-10-28.
     exists" and nobody can sign in to. Two first sign-ins at once are kept
     apart by the unique indexes, but the loser gets a 500. Insert the user
     with its `oidc_provider`/`oidc_subject` in one statement and treat a
-    unique violation on the identity as "found". Found in #776.
+    unique violation on the identity as "found". Found in #776. Now issue
+    #913.
 
 251. **The agent gateway updates revoked agents.** `handleAnnounce` and
     `touch` in `src/cmd/remote-agent` update `agents` by id and tenant with
     no `revoked_at IS NULL`, so a request authenticated just before a
     revoke still writes `last_seen_at` and the directories, and the UI shows
-    a revoked agent as recently seen. Add the condition. Found in #776.
+    a revoked agent as recently seen. Add the condition. Found in #776. Now
+    issue #914.
 
 252. **A connector token refresh can write tokens into a revoked grant.**
     `UpdateTokens` (`repo_oauth.go`) reads the grant, then rewrites its
@@ -1920,7 +1922,7 @@ Last updated 2026-10-28.
     a refresh racing a revoke stores fresh tokens on the revoked grant.
     Readers check `IsRevoked`, so nothing uses them, but they should not be
     stored: make the grant update conditional and skip the secret writes
-    when it matches nothing. Found in #776.
+    when it matches nothing. Found in #776. Now issue #915.
 
 ## Human
 
