@@ -16,6 +16,10 @@ vi.mock('@/store/authStore', () => ({
   }),
 }))
 
+// The page asks the API whether SSO is on; by default it is off.
+const axiosGet = vi.fn()
+vi.mock('axios', () => ({ default: { get: (...args: unknown[]) => axiosGet(...args) } }))
+
 import LoginPage from './LoginPage'
 
 const show = () => render(<MemoryRouter><LoginPage /></MemoryRouter>)
@@ -23,6 +27,8 @@ const show = () => render(<MemoryRouter><LoginPage /></MemoryRouter>)
 beforeEach(() => {
   state = { sessionExpired: false, error: null }
   login.mockReset()
+  axiosGet.mockReset()
+  axiosGet.mockResolvedValue({ data: { enabled: false } })
 })
 
 describe('LoginPage session-expired notice', () => {
@@ -77,5 +83,46 @@ describe('LoginPage sign-in', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     await waitFor(() => expect(login).toHaveBeenCalled())
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+  })
+})
+
+describe('LoginPage single sign-on', () => {
+  it('hides the SSO section while the service has SSO off', async () => {
+    show()
+    await waitFor(() => expect(axiosGet).toHaveBeenCalledWith(expect.stringMatching(/\/api\/v1\/auth\/oidc\/status$/)))
+    expect(screen.queryByText(/Or sign in via SSO/)).toBeNull()
+    expect(screen.queryByPlaceholderText('Workspace slug')).toBeNull()
+  })
+
+  it('hides the SSO section when the status request fails', async () => {
+    axiosGet.mockRejectedValue(new Error('network'))
+    show()
+    await waitFor(() => expect(axiosGet).toHaveBeenCalled())
+    expect(screen.queryByText(/Or sign in via SSO/)).toBeNull()
+  })
+
+  it('shows the section when SSO is on, and the sign-in button for a workspace that has it', async () => {
+    axiosGet.mockImplementation((url: string) =>
+      Promise.resolve({
+        data: url.endsWith('/status') ? { enabled: true } : { available: true, label: 'Acme SSO' },
+      }),
+    )
+    show()
+    expect(await screen.findByText(/Or sign in via SSO/)).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('Workspace slug'), { target: { value: 'acme' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check' }))
+    expect(await screen.findByRole('button', { name: 'Sign in with Acme SSO' })).toBeInTheDocument()
+    expect(axiosGet).toHaveBeenCalledWith(expect.stringMatching(/\/api\/v1\/auth\/oidc\/acme\/available$/))
+  })
+
+  it('says so when the workspace has no SSO configured', async () => {
+    axiosGet.mockImplementation((url: string) =>
+      Promise.resolve({ data: url.endsWith('/status') ? { enabled: true } : { available: false } }),
+    )
+    show()
+    fireEvent.change(await screen.findByPlaceholderText('Workspace slug'), { target: { value: 'nope' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check' }))
+    expect(await screen.findByText(/No SSO is configured for that workspace/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Sign in with/ })).toBeNull()
   })
 })
