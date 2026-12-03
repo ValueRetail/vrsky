@@ -280,7 +280,7 @@ func (c *bifrostClient) classify(op string, status int, body []byte, hdr http.He
 
 // reason is Bifrost's own explanation for a refusal (its {"error": "…"}
 // body), cleaned as cleanReason does.
-func (c *bifrostClient) reason(body []byte) string { return cleanReason(body, c.token) }
+func (c *bifrostClient) reason(body []byte) string { return cleanReason(body, c.token, "error") }
 
 // retryAfter reads Retry-After in seconds; without it, a few seconds. The SDK
 // clamps the wait to 1 s .. 2 min.

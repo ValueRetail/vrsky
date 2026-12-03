@@ -542,7 +542,10 @@ func (p *catalogueProducer) getNodes(ctx context.Context, connectionID, tenantID
 			rn := reportNode{id: n.ID, cfg: cfg, rt: routeTo(n.ID, nodes, edgesJSON)}
 			token, err := readNodeBlock(ctx, reader, tenantID, nc.Report, cfg, &rn.plainToken, &rn.badBlock)
 			if err != nil {
-				return nil, err
+				// Held on the report node alone (retried, then the DLQ for a
+				// report): a report node's secret must not hold the
+				// connection's catalogue deliveries.
+				rn.badBlock = err
 			}
 			if token != "" {
 				cfg.Token = token

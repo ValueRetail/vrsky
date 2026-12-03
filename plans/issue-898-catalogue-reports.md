@@ -125,10 +125,14 @@ POST, so two pods in a rolling update cannot both have the lane):
 - s > L + 1 (a gap): held with a retriable "waits for report L + 1" while the
   gap is younger than `gapWait`, 2 minutes. The gap's clock starts when the
   head first fails or the gap is first seen, and stops when the lane moves.
-  2 minutes is past the last step of the platform's retry schedule (1 s, 5 s,
-  30 s, 2 min), so a head being retried normally is done by then, and short
-  of the whole window (about 2 min 36 s), so the held report goes out on its
-  last attempt instead of into the DLQ for waiting. After that it is sent
+  2 minutes is short of the platform's whole retry window (about
+  2 min 36 s), so the held report goes out on its last attempt instead of
+  into the DLQ for waiting. The cost: a head still on its last retry step
+  (about 2 min 36 s after its first failure, later if attempts time out) can
+  be overtaken. Counting the head's attempts in the lane would close that,
+  but then a successor waiting on a head that recovers late is
+  dead-lettered for waiting, which costs an operator a replay; the records
+  are the same either way. After that it is sent
   and, on success, L = s, logged as a warning naming the gap. A report that
   was in the gap and comes later (a DLQ replay) takes the s ≤ L path.
 
@@ -151,7 +155,7 @@ below.
 | 401, 403 | retried, DLQ; "check the node's token" | stays |
 | 429 | retried after Retry-After | stays |
 | other 4xx | retried, DLQ; Retailhero's code | L = s |
-| 5xx, network, 3xx | retried, DLQ | stays |
+| 408, 425, 5xx, network, 3xx | retried, DLQ | stays |
 
 Retailhero's reason is its JSON `code` or `error`, or the body, with control
 characters dropped, the token cut out, capped at 300 characters.
@@ -183,14 +187,21 @@ characters dropped, the token cut out, capped at 300 characters.
 - `src/pkg/managementapi/nodeconfig.go`, `connector_urls.go`: rule and URL
   check at start.
 - `ui/src/components/Pipeline/RetailheroCatalogueReportConfigEditor.tsx`
-  (new), `PropertyEditor.tsx`, `ui/src/types/nodeConfig.ts`.
+  (new), `PropertyEditor.tsx`. `ui/src/types/nodeConfig.ts` (template keys)
+  waits for the template.
+- `src/pkg/crypto/secretfields.go`, `docs/SECURITY.md`: the token is a
+  credential setting.
 - Docs: `docs/connectors/bifrost-catalogue.md`,
   `docs/connectors/retailhero-to-bifrost.md`.
 
 ## Risks
 
 - Holding a row lock across an HTTP call: bounded by the 30 s request
-  timeout; one lane per node, low volume.
+  timeout, and the waiter by `lock_timeout` (40 s) and
+  `idle_in_transaction_session_timeout` (90 s); one lane per node, low
+  volume.
+- A report node's unreadable secret holds only the reports, never the
+  connection's catalogue deliveries (review finding).
 - The gap rule trades strict order for never stalling. Documented above.
 - Retailhero's route is being built in parallel (Retailhero#3946); the
   answers above are the agreed contract, not a running system.
@@ -204,6 +215,9 @@ characters dropped, the token cut out, capped at 300 characters.
 - 401/403 do not move the lane (the credential is wrong, not the report);
   every other 4xx does.
 - `gapWait` = 2 minutes (above).
+- 408 and 425 are "not yet" (the lane waits), not refusals.
+- Bifrost's own error text is still read from `error` only; Retailhero's
+  from `error`, `code` or `message`.
 - No onboarding template until the reader exists.
 
 ## Verification

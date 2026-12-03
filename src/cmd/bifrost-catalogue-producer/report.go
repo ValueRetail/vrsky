@@ -38,11 +38,14 @@ const (
 	// for the duration of the call.
 	reportRequestTimeout = 30 * time.Second
 	// defaultGapWait is how long a report waits for the one before it before
-	// it is sent anyway. It is under the platform's retry window (about
+	// it is sent anyway, counted from the head's first failure (or the
+	// gap's first sighting). It is under the platform's retry window (about
 	// 2 min 36 s from first attempt to DLQ), so a held report is sent on its
-	// last attempt rather than dead-lettered for waiting, and over the
-	// window's last step, so a predecessor that is being retried normally
-	// is done by then.
+	// last attempt rather than dead-lettered for waiting. The price: a head
+	// still on its last retry step (about 2 min 36 s after its first
+	// failure, later if attempts time out) can be overtaken by its
+	// successor. Retailhero records by (store, seq), so the records are the
+	// same; only the arrival order differs.
 	defaultGapWait = 2 * time.Minute
 	// maxReportAnswerBytes caps what is read of Retailhero's answer.
 	maxReportAnswerBytes = 64 << 10
@@ -270,7 +273,7 @@ func (p *catalogueProducer) postReport(ctx context.Context, n reportNode, body [
 	}
 	defer func() { _ = resp.Body.Close() }()
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, maxReportAnswerBytes))
-	reason := cleanReason(answer, n.cfg.Token)
+	reason := cleanReason(answer, n.cfg.Token, "error", "code", "message")
 
 	switch status := resp.StatusCode; {
 	case status == http.StatusOK || status == http.StatusCreated:
@@ -281,6 +284,9 @@ func (p *catalogueProducer) postReport(ctx context.Context, n reportNode, body [
 		return reportNotYet, fmt.Errorf("%s: Retailhero answered %d (%s); check the node's token, then retry the message from the DLQ", what, status, reason)
 	case status == http.StatusTooManyRequests:
 		return reportNotYet, sdk.RateLimited(fmt.Errorf("%s: Retailhero answered 429 (%s)", what, reason), retryAfter(resp.Header))
+	case status == http.StatusRequestTimeout || status == http.StatusTooEarly:
+		// Not about the report: worth the same report again.
+		return reportNotYet, fmt.Errorf("%s: Retailhero answered %d (%s)", what, status, reason)
 	case status >= 400 && status < 500:
 		return reportRefused, fmt.Errorf("%s: Retailhero refused it with %d (%s)", what, status, reason)
 	default:
@@ -288,21 +294,18 @@ func (p *catalogueProducer) postReport(ctx context.Context, n reportNode, body [
 	}
 }
 
-// cleanReason is the other side's own explanation for an answer: the "error",
-// "code" or "message" member of a JSON body, or the body as text. The token is
-// cut out in case something echoes the Authorization header, control
-// characters are dropped and the length is capped (maxReasonRunes): the text
-// reaches the activity feed and the DLQ header.
-func cleanReason(body []byte, token string) string {
-	var j struct {
-		Error   string `json:"error"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}
+// cleanReason is the other side's own explanation for an answer: the first
+// of the members keys of a JSON body that is a non-blank string, or the body
+// as text. The token is cut out in case something echoes the Authorization
+// header, control characters are dropped and the length is capped
+// (maxReasonRunes): the text reaches the activity feed and the DLQ header.
+func cleanReason(body []byte, token string, keys ...string) string {
 	text := strings.TrimSpace(string(body))
+	var j map[string]json.RawMessage
 	if json.Unmarshal(body, &j) == nil {
-		for _, s := range []string{j.Error, j.Code, j.Message} {
-			if strings.TrimSpace(s) != "" {
+		for _, k := range keys {
+			var s string
+			if json.Unmarshal(j[k], &s) == nil && strings.TrimSpace(s) != "" {
 				text = s
 				break
 			}

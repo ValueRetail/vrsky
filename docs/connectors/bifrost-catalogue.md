@@ -254,7 +254,7 @@ with the line byte for byte (only the newline around it trimmed).
 | Another 4xx | Retried, then the DLQ, with Retailhero's code; the next report goes ahead. |
 | 401, 403 | Retried, then the DLQ: check the credential. The next report waits (see below). |
 | 429 | Retried after `Retry-After`. |
-| 5xx, network error, redirect | Retried (1 s, 5 s, 30 s, 2 min), then the DLQ. |
+| 408, 425, 5xx, network error, redirect | Retried (1 s, 5 s, 30 s, 2 min), then the DLQ. |
 
 A message that is not a report (not a JSON object, no usable `seq`), or a node
 with a setting missing, is retried and kept in the DLQ too: a report is never
@@ -274,8 +274,11 @@ in a rolling update send one report of a store at a time.
 - A later `seq` while the one before it is not done waits: it is retried
   without being sent. If the gap has not closed after 2 minutes it is sent
   anyway and logged as a warning (`Sent a catalogue report past a gap`). The
-  wait is shorter than the platform's retry window, so a held report goes out
-  on its last attempt rather than into the DLQ for waiting.
+  2 minutes count from the first failure of the report it waits for. That is
+  shorter than the platform's retry window, so a held report goes out on its
+  last attempt rather than into the DLQ for waiting; it also means a report
+  still on its last retry (about 2 min 36 s after its first failure) can be
+  overtaken by the one after it.
 - A `seq` the lane already passed (a redelivery, a lost answer, a replay from
   the DLQ) is sent again with the same body. Retailhero answers it as a
   repeat, so nothing is recorded twice.
@@ -286,6 +289,12 @@ waiting, or one replayed from the DLQ later, arrives after the reports behind
 it; Retailhero records it under its own seq all the same. To keep the order
 strict when Retailhero has been down, replay the DLQ oldest first.
 
+The body is built when the report is sent, from the node's `store_id` at that
+moment. Change `store_id` only when nothing is being retried or waiting in the
+DLQ, or those reports are recorded under the new store.
+
 A message that reaches both a `bifrost_catalogue` node and a report node is a
 catalogue delivery: the report node is skipped and an error logged. A report
-never decides whether a catalogue import succeeded.
+never decides whether a catalogue import succeeded, and a report node whose
+credential can't be read holds only the reports. Give the report node its own
+source: on a shared one the report lines go to the catalogue node instead.

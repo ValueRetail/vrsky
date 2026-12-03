@@ -1844,6 +1844,13 @@ Last updated 2026-10-28.
     Retailhero URL, credential and store id, and run the rehearsal on till
     T07 in D1-store-5. Found in #898.
 
+244. **Refuse a shared source for catalogue and report nodes.** A
+    `bifrost_catalogue` node and a `retailhero_catalogue_report` node fed
+    by the same predecessor get the same messages; the worker treats them
+    as catalogue deliveries, so report lines go to Bifrost as items (and
+    are refused there) instead of to Retailhero. Refuse that topology when
+    the connection starts. Found in the #898 review.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

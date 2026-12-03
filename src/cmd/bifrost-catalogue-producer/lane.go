@@ -49,6 +49,18 @@ func (s pgLanes) with(ctx context.Context, k laneKey, fn func(laneState) (laneSt
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// The handler's context has no deadline, and a pod handles one message
+	// at a time: a lane held by another pod (a rolling update) must not
+	// stall this one for longer than a report call, nor may a holder that
+	// lost its network keep the lock until TCP times out. A timeout is an
+	// ordinary retriable failure.
+	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '40s'`); err != nil {
+		return fmt.Errorf("report lane: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL idle_in_transaction_session_timeout = '90s'`); err != nil {
+		return fmt.Errorf("report lane: %w", err)
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO connection_node_checkpoints (tenant_id, connection_id, node_id, state, updated_at)
 		 VALUES ($1, $2, $3, '{}'::jsonb, now())

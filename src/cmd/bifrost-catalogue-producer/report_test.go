@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -139,6 +141,8 @@ func TestDeliverReport_Answers(t *testing.T) {
 		{name: "429 throttled", status: 429, wantErr: []string{"429"}, wantLane: 0, wantDelay: true},
 		{name: "503 down", status: 503, wantErr: []string{"answered 503"}, wantLane: 0},
 		{name: "500", status: 500, wantErr: []string{"answered 500"}, wantLane: 0},
+		{name: "408 timeout", status: 408, wantErr: []string{"answered 408"}, wantLane: 0},
+		{name: "425 too early", status: 425, wantErr: []string{"answered 425"}, wantLane: 0},
 		{name: "302 redirect", status: 302, wantErr: []string{"answered 302"}, wantLane: 0},
 	}
 	for _, tc := range tests {
@@ -384,6 +388,79 @@ func TestReportNeverDecidesTheCatalogueDelivery(t *testing.T) {
 	}
 	if n := len(rh.requestBodies()); n != 0 {
 		t.Errorf("Retailhero got %d calls", n)
+	}
+}
+
+// A report node whose secret can't be read holds only reports: the
+// connection's catalogue messages still import, and a report is retried
+// (then the DLQ), not acked.
+func TestReportNodeSecretNeverHoldsTheCatalogue(t *testing.T) {
+	bf := newBifrostStub(t)
+	rh := newRetailheroStub(t)
+	const reportSecret = "00000000-0000-0000-0000-0000000000bb"
+	reportNode := strings.Replace(reportNodeJSON(rh.URL(), "S-1"), harness.TestSecretID, reportSecret, 1)
+	nodes := `[{"id":"n1","type":"producer","config":` + nodeJSON(bf.URL(), `"mode":"delta"`) + `},` +
+		`{"id":"n2","type":"producer","config":` + reportNode + `}]`
+	edges := `[{"source":"src","target":"n1"},{"source":"conv","target":"n2"}]`
+
+	run := func(t *testing.T, payload, lastBy string) error {
+		t.Helper()
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		ct := secretCiphertext(t)
+		mock.ExpectQuery("SELECT nodes, edges FROM connections").WithArgs("conn-1", "tenant-1").
+			WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(edges)))
+		mock.ExpectQuery(`FROM secrets`).WithArgs(harness.TestSecretID, "tenant-1").
+			WillReturnRows(sqlmock.NewRows([]string{"ciphertext"}).AddRow(ct))
+		mock.ExpectQuery(`FROM secrets`).WithArgs(reportSecret, "tenant-1").
+			WillReturnError(errors.New("secret store unreachable"))
+		p, _, _ := reportProducer()
+		p.db = db
+		env := envelope.New()
+		env.TenantID, env.IntegrationID, env.ID = "tenant-1", "conn-1", "env-1"
+		env.Payload = []byte(payload)
+		env.Metadata = map[string]any{"_last_processed_by": lastBy}
+		return p.Deliver(context.Background(), env)
+	}
+
+	if err := run(t, items(2), "src"); err != nil {
+		t.Fatalf("catalogue delivery held by the report node's secret: %v", err)
+	}
+	if len(bf.liveSnapshot()) != 2 {
+		t.Errorf("catalogue holds %d items, want 2", len(bf.liveSnapshot()))
+	}
+	err := run(t, tillLoadedLine(1, "v1"), "conv")
+	if err == nil || sdk.IsPermanent(err) || !strings.Contains(err.Error(), "resolve token_secret_id") {
+		t.Errorf("report with an unreadable secret: err = %v, want a retriable error naming the secret read", err)
+	}
+	if n := len(rh.requestBodies()); n != 0 {
+		t.Errorf("Retailhero got %d calls", n)
+	}
+}
+
+// Bifrost's reason is its "error" member, or the whole body: the other
+// members Retailhero uses are not read for Bifrost.
+func TestCleanReason(t *testing.T) {
+	tests := []struct {
+		body string
+		keys []string
+		want string
+	}{
+		{`{"error":"shrink guard"}`, []string{"error"}, "shrink guard"},
+		{`{"code":"x"}`, []string{"error"}, `{"code":"x"}`},
+		{`{"code":"report-conflict","nextAction":"review-input"}`, []string{"error", "code", "message"}, "report-conflict"},
+		{`{"error":"  ","message":"later"}`, []string{"error", "code", "message"}, "later"},
+		{`{"error":7}`, []string{"error"}, `{"error":7}`},
+		{"bad\ntoken " + stubToken, []string{"error"}, "bad token [redacted]"},
+		{"", []string{"error"}, "no reason given"},
+	}
+	for _, tc := range tests {
+		if got := cleanReason([]byte(tc.body), stubToken, tc.keys...); got != tc.want {
+			t.Errorf("cleanReason(%q, %v) = %q, want %q", tc.body, tc.keys, got, tc.want)
+		}
 	}
 }
 
