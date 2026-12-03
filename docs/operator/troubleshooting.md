@@ -117,6 +117,23 @@ kubectl logs -n vrsky-platform deploy/vrsky-management-api --since=1h | grep "Si
 Every management-api line is JSON (`service`, `level`, `msg`, then the
 fields), these included.
 
+## "single sign-on is not enabled on this service"
+
+SSO is off unless the management API runs with `OIDC_SSO_ENABLED=true`
+(exactly that value). The manifests don't set it, so it is off by default,
+and it stays off on the hosted service until the remaining items of a
+private security advisory are fixed. While it is off the login page shows
+no SSO section, the SSO routes and saving a workspace's SSO settings answer
+403 `SSODisabled`, and reading or deleting an existing SSO config still
+works. The startup log says which way it is:
+
+```bash
+kubectl logs -n vrsky-platform deploy/vrsky-management-api | grep "single sign-on"
+```
+
+Details, and what new SSO users need from the identity provider, are in
+`docs/SECURITY.md` under "OIDC / SSO".
+
 ## Password-reset mail is not sent
 
 `kubectl logs -n vrsky-platform -l app=vrsky-management-api --all-containers | grep "reset mail"`

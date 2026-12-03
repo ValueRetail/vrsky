@@ -1,8 +1,10 @@
-# OIDC sign-in links accounts by subject only
+# SSO off by default, and no linking by email
 
 Tracked in a private security advisory (GHSA-2x37-rvgw-3x33), not in a
-public issue. This is a partial fix: it removes linking by email. The
-advisory stays open for the remaining items, which a follow-up PR handles.
+public issue. This is a partial fix: it switches SSO off by default and
+removes linking by email. The advisory stays open for the remaining items,
+which a follow-up PR handles; SSO stays off on the hosted service until
+then. No production workspace uses SSO (Ludvik, 2026-12-03).
 
 ## Goal
 
@@ -10,6 +12,7 @@ The OIDC callback must not attach an existing VRSky account to a
 workspace-configured identity provider because the IdP asserts the same
 email. An account is found by `(oidc_provider, oidc_subject)` and nothing
 else. New accounts are only created for an email the IdP says it verified.
+And SSO as a whole is off unless the operator switches it on.
 
 ## Acceptance criteria
 
@@ -32,6 +35,14 @@ else. New accounts are only created for an email the IdP says it verified.
    config's own.
 5. docs/SECURITY.md says how OIDC accounts are linked, and tells operators
    that new SSO users need the IdP to send `email_verified: true`.
+6. `OIDC_SSO_ENABLED` (management API), off unless exactly `"true"`. While
+   off: the availability, login and callback routes answer 403
+   `SSODisabled` ("single sign-on is not enabled on this service"); `PUT
+   /api/v1/tenants/{tenant_id}/oidc` answers the same; `GET` and `DELETE`
+   on that path still work; no user, session or audit row is written. One
+   startup log line says whether SSO is on. The login page hides its SSO
+   section unless the API says SSO is on. With it on, everything above
+   behaves as before.
 
 ## Touched
 
@@ -42,7 +53,16 @@ else. New accounts are only created for an email the IdP says it verified.
   Postgres (`testdb`) and the fake IdP from #896's
   `auth_route_limit_db_test.go`, which gains `setClaims` so a test can pick
   `sub`, `email` and `email_verified`.
-- `docs/SECURITY.md`, `plans/backlog.md`.
+- `src/pkg/managementapi/auth_oidc.go` also: `OIDC_SSO_ENABLED`,
+  `OIDCEnabledFromEnv`, `SetOIDCEnabled`, the `refuseOIDCDisabled` gate and
+  a new public `GET /api/v1/auth/oidc/status`; `oidc_admin_handler.go` gates
+  the upsert; `handler.go` (field and route), `openapi_registry.go`,
+  `cmd/management-api/main.go` (reads the setting, logs the line).
+- `src/pkg/managementapi/auth_oidc_disabled_db_test.go` (new), a unit test
+  in `auth_oidc_test.go`; the existing OIDC DB tests switch SSO on.
+- `ui/src/pages/LoginPage.tsx` and its test.
+- `docs/SECURITY.md`, `docs/operator/troubleshooting.md`,
+  `plans/backlog.md`.
 
 ## Decisions made without asking
 
@@ -79,6 +99,23 @@ else. New accounts are only created for an email the IdP says it verified.
   blocks them either.
 - Status codes: 403 for both refusals, same as the existing
   `DomainNotAllowed` denial.
+- SSO switch: a field on the handler, off in `NewHandler`; only main turns
+  it on, from `OIDC_SSO_ENABLED == "true"` (not trimmed, not
+  case-folded). No Kubernetes manifest sets it, so production is off with
+  no deploy change.
+- The gate runs first in each handler, before #896's limiter: a refusal
+  does no work, writes no audit row and spends no attempt. There is nothing
+  for the limit to protect, and writing a row per refusal would bring back
+  the log flood #770 limits.
+- 403 `SSODisabled` for the config upsert too (the brief allowed 409 or
+  403); one code and message everywhere is simpler for the UI and for
+  operators.
+- The UI learns the switch from a new public `GET
+  /api/v1/auth/oidc/status` (`{"enabled": bool}`, no database work). The
+  per-slug availability route can't say it before a slug is typed. The
+  login page hides the whole SSO section unless the answer is `true`,
+  including when the request fails. There is no SSO settings form in the
+  UI today (config is API-only), so there was none to hide.
 
 ## Risks
 
@@ -102,4 +139,8 @@ From `src/`: `go build ./...`, `go vet ./...`, `golangci-lint run`,
 `go test -race -count=1 ./pkg/managementapi/...` with
 `VRSKY_TEST_POSTGRES_URL` pointing at a throwaway `postgres:16-alpine`
 container. Mutation: restore the email fallback and confirm the takeover
-test fails.
+test fails; remove each SSO gate (all, callback only, upsert only), move
+the login gate after the limiter, and fold the env value's case, and
+confirm a test fails each time. UI: `npx tsc -b`, `npm run lint`,
+`npm run build`, `npx vitest run --coverage`, plus a mutation that always
+shows the SSO section.

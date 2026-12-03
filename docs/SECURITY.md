@@ -345,6 +345,28 @@ Each tenant can configure one OIDC provider. The client secret is stored
 encrypted in the `secrets` table (#66); only the UUID reference lives on
 `oidc_config`. The flow is auth-code with PKCE (S256), nonce, and state.
 
+### Switching SSO on: `OIDC_SSO_ENABLED`
+
+SSO is off unless the management API's environment has
+`OIDC_SSO_ENABLED=true` (exactly that value; anything else, or unset, means
+off). It is off on the hosted service until the remaining items of a
+private security advisory are fixed. At startup the API logs one line
+saying whether SSO is enabled.
+
+While it is off:
+
+- `GET /api/v1/auth/oidc/{slug}/available`, `GET
+  /api/v1/auth/oidc/{slug}/login` and `GET /api/v1/auth/oidc/callback`
+  answer 403 `SSODisabled`, "single sign-on is not enabled on this
+  service". The refusal comes before any other work: it writes no
+  `auth_audit_log` row and spends no attempt from the per-address limit
+  below, because there is nothing for that limit to protect.
+- `PUT /api/v1/tenants/{tenant_id}/oidc` answers the same, so no config
+  can be created or changed. `GET` and `DELETE` on that path still work,
+  so an admin can read and remove an old config.
+- `GET /api/v1/auth/oidc/status` answers `{"enabled": false}`. The login
+  page asks it and hides the SSO section unless it says `true`.
+
 ### Tenant configuration
 
 Admins of a tenant call `PUT /api/v1/tenants/{tenant_id}/oidc` with:
