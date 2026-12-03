@@ -33,6 +33,7 @@ type Handler struct {
 	js                nats.JetStreamContext                       // JetStream context for DLQ endpoints (#70)
 	quotas            *QuotaTracker                               // In-process token buckets for per-tenant rate limits (#74)
 	authLimits        *authLimits                                 // Failed-login and sign-up limits (plans/login-rate-limit.md)
+	oidcEnabled       bool                                        // OIDC_SSO_ENABLED; off by default (plans/oidc-link-by-subject.md)
 	verifyPassword    func(hashedPassword, password string) error // nil = auth.VerifyPassword; tests record calls
 	// mailer sends one plain-text mail (Graph or SMTP); nil when mail is
 	// not configured. publicURL is the origin links in mail point at ("" =
@@ -1110,6 +1111,7 @@ func (h *Handler) RegisterAuthRoutes(mux *http.ServeMux) {
 
 	// OIDC / SSO endpoints (Phase 1C — #68). All public — the SSO flow
 	// itself authenticates the user.
+	mux.HandleFunc("GET /api/v1/auth/oidc/status", h.HandleOIDCStatus)
 	mux.HandleFunc("GET /api/v1/auth/oidc/{slug}/available", h.HandleOIDCAvailable)
 	mux.HandleFunc("GET /api/v1/auth/oidc/{slug}/login", h.HandleOIDCLogin)
 	mux.HandleFunc("GET /api/v1/auth/oidc/callback", h.HandleOIDCCallback)

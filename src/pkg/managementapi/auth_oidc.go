@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,7 +40,8 @@ import (
 //	   - validate ID token (signature, issuer, audience, nonce)
 //	   - extract email + sub
 //	   - check allowed_domains (if set)
-//	   - find user by oidc_subject; if not found auto-provision
+//	   - find user by (issuer, oidc_subject); never link an existing
+//	     account by email; auto-provision only a verified, unused email
 //	   - mint session
 //	   - set vrsky_session cookie + redirect to /
 //
@@ -82,7 +84,50 @@ func (p *providerCache) get(ctx context.Context, issuer string) (*oidc.Provider,
 	return prov, nil
 }
 
+// ===== Service switch =====
+
+// oidcEnabledEnv switches single sign-on on for the whole service. It is off
+// unless the value is exactly "true", so a deployment that doesn't set it
+// has no SSO (plans/oidc-link-by-subject.md).
+const oidcEnabledEnv = "OIDC_SSO_ENABLED"
+
+const oidcDisabledMessage = "single sign-on is not enabled on this service"
+
+// OIDCEnabledFromEnv reads OIDC_SSO_ENABLED and logs one line saying
+// whether SSO is on.
+func OIDCEnabledFromEnv(logger *slog.Logger) bool {
+	if os.Getenv(oidcEnabledEnv) == "true" {
+		logger.Info("single sign-on (OIDC) is enabled")
+		return true
+	}
+	logger.Info("single sign-on (OIDC) is disabled; set " + oidcEnabledEnv + "=true to enable it")
+	return false
+}
+
+// SetOIDCEnabled switches SSO on or off (main passes OIDCEnabledFromEnv).
+func (h *Handler) SetOIDCEnabled(on bool) { h.oidcEnabled = on }
+
+// refuseOIDCDisabled answers 403 SSODisabled and returns true while SSO is
+// off. It runs before any other work, writes no audit row and spends no
+// attempt from the sign-in limiter: there is nothing for the limit to
+// protect, and a row per refusal would be the flood #770 limits.
+func (h *Handler) refuseOIDCDisabled(w http.ResponseWriter) bool {
+	if h.oidcEnabled {
+		return false
+	}
+	_ = writeError(w, http.StatusForbidden, "SSODisabled", oidcDisabledMessage, nil)
+	return true
+}
+
 // ===== Handlers =====
+
+// HandleOIDCStatus: GET /api/v1/auth/oidc/status
+//
+// Whether SSO is enabled on this service at all. The login page asks once
+// and hides the SSO section when it is off. Answers the same either way.
+func (h *Handler) HandleOIDCStatus(w http.ResponseWriter, _ *http.Request) {
+	_ = writeJSON(w, http.StatusOK, map[string]any{"enabled": h.oidcEnabled})
+}
 
 // HandleOIDCAvailable: GET /api/v1/auth/oidc/{slug}/available
 //
@@ -90,6 +135,9 @@ func (p *providerCache) get(ctx context.Context, issuer string) (*oidc.Provider,
 // button alongside the email/password form. The slug comes from the URL
 // because at this point the user has no tenant header.
 func (h *Handler) HandleOIDCAvailable(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOIDCDisabled(w) {
+		return
+	}
 	slug := r.PathValue("slug")
 	cfg, err := h.repo.GetOIDCConfigByTenantSlug(r.Context(), slug)
 	if err != nil || cfg == nil {
@@ -108,6 +156,9 @@ func (h *Handler) HandleOIDCAvailable(w http.ResponseWriter, r *http.Request) {
 
 // HandleOIDCLogin: GET /api/v1/auth/oidc/{slug}/login
 func (h *Handler) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOIDCDisabled(w) {
+		return
+	}
 	ctx := r.Context()
 	slug := r.PathValue("slug")
 
@@ -176,6 +227,9 @@ func (h *Handler) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 
 // HandleOIDCCallback: GET /api/v1/auth/oidc/callback
 func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOIDCDisabled(w) {
+		return
+	}
 	ctx := r.Context()
 	q := r.URL.Query()
 
@@ -280,7 +334,7 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// 5. Extract claims we care about.
 	var claims struct {
 		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
+		EmailVerified any    `json:"email_verified"` // some IdPs send the string "true"
 		Name          string `json:"name"`
 	}
 	if err := idToken.Claims(&claims); err != nil || claims.Email == "" {
@@ -302,8 +356,22 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	// 7. Find or auto-provision the user.
 	provider := cfg.IssuerURL // good-enough unique scope per IdP
-	user, err := h.findOrProvisionOIDCUser(ctx, provider, subject, email, claims.Name, cfg)
-	if err != nil {
+	user, err := h.findOrProvisionOIDCUser(ctx, provider, subject, email, claims.Name,
+		claims.EmailVerified == true || claims.EmailVerified == "true")
+	switch {
+	case errors.Is(err, errOIDCEmailTaken):
+		h.logAuthEvent(ctx, r, nil, email, "oidc_login", "denied",
+			stringPtr("email belongs to an account not linked to this identity"))
+		_ = writeError(w, http.StatusForbidden, "AccountExists",
+			"an account with this email already exists; sign in with your password", nil)
+		return
+	case errors.Is(err, errOIDCEmailUnverified):
+		h.logAuthEvent(ctx, r, nil, email, "oidc_login", "denied",
+			stringPtr("idp did not verify the email"))
+		_ = writeError(w, http.StatusForbidden, "EmailNotVerified",
+			"your identity provider has not verified this email address", nil)
+		return
+	case err != nil:
 		h.logAuthEvent(ctx, r, nil, email, "oidc_login", "failed",
 			stringPtr("user provision: "+err.Error()))
 		_ = writeError(w, http.StatusInternalServerError, "ProvisionFailed",
@@ -352,25 +420,35 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
+// Refusals from findOrProvisionOIDCUser. The callback maps them to 403s
+// with fixed messages and audit reasons.
+var (
+	errOIDCEmailTaken      = errors.New("an account with this email exists and is not linked to this identity")
+	errOIDCEmailUnverified = errors.New("identity provider did not verify the email")
+)
+
 // findOrProvisionOIDCUser implements the user-side of the auto-provision
-// flow described in #68: look up by oidc_subject; fall back to email
-// match (to link a pre-existing password account to SSO); otherwise
-// create a new user with the tenant's default_role.
-func (h *Handler) findOrProvisionOIDCUser(ctx context.Context, provider, subject, email, fullName string, cfg *OIDCConfig) (*User, error) {
+// flow described in #68. A user is found by (provider, subject) only. An
+// existing account is never linked because the IdP asserts its email: the
+// IdP is chosen by a workspace admin, so its email claim proves nothing
+// about accounts outside that workspace. Otherwise a new user is created,
+// but only for an email the IdP says it verified.
+func (h *Handler) findOrProvisionOIDCUser(ctx context.Context, provider, subject, email, fullName string, emailVerified bool) (*User, error) {
 	if u, err := h.repo.GetUserByOIDCSubject(ctx, provider, subject); err != nil {
 		return nil, err
 	} else if u != nil {
 		return u, nil
 	}
 
-	// Existing user with the same email? Link them.
-	if existing, err := h.repo.GetUserByEmail(ctx, email); err == nil && existing != nil {
-		if err := h.repo.LinkUserOIDC(ctx, existing.ID, provider, subject); err != nil {
-			return nil, err
-		}
-		existing.OIDCProvider = provider
-		existing.OIDCSubject = subject
-		return existing, nil
+	existing, err := h.repo.GetUserByEmail(ctx, email)
+	switch {
+	case err == nil && existing != nil:
+		return nil, errOIDCEmailTaken
+	case err != nil && !errors.Is(err, auth.ErrUserNotFound):
+		return nil, err
+	}
+	if !emailVerified {
+		return nil, errOIDCEmailUnverified
 	}
 
 	// First sign-in: create a fresh user. No password — they will always

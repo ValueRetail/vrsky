@@ -1,6 +1,8 @@
 package managementapi
 
 import (
+	"io"
+	"log/slog"
 	"testing"
 )
 
@@ -106,5 +108,25 @@ func TestValidateOIDCUpsert(t *testing.T) {
 	dev.RedirectURL = "http://localhost:3000/cb"
 	if err := validateOIDCUpsert(&dev); err != nil {
 		t.Errorf("localhost http redirect should be allowed in dev, got %v", err)
+	}
+}
+
+// Only the exact value "true" switches SSO on, and a new handler starts off.
+func TestOIDCEnabledFromEnv(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"", false}, {"true", true}, {"TRUE", false}, {"True", false},
+		{" true", false}, {"1", false}, {"yes", false}, {"false", false},
+	} {
+		t.Setenv(oidcEnabledEnv, tc.value)
+		if got := OIDCEnabledFromEnv(quiet); got != tc.want {
+			t.Errorf("%s=%q: enabled %v, want %v", oidcEnabledEnv, tc.value, got, tc.want)
+		}
+	}
+	if h := NewHandler(nil, nil); h.oidcEnabled {
+		t.Error("a new handler has SSO on; it must stay off until main switches it on")
 	}
 }

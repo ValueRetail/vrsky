@@ -345,6 +345,27 @@ Each tenant can configure one OIDC provider. The client secret is stored
 encrypted in the `secrets` table (#66); only the UUID reference lives on
 `oidc_config`. The flow is auth-code with PKCE (S256), nonce, and state.
 
+### Switching SSO on: `OIDC_SSO_ENABLED`
+
+SSO is off unless the management API's environment has
+`OIDC_SSO_ENABLED=true` (exactly that value; anything else, or unset, means
+off). SSO is off on the hosted service for now. At startup the API logs one line
+saying whether SSO is enabled.
+
+While it is off:
+
+- `GET /api/v1/auth/oidc/{slug}/available`, `GET
+  /api/v1/auth/oidc/{slug}/login` and `GET /api/v1/auth/oidc/callback`
+  answer 403 `SSODisabled`, "single sign-on is not enabled on this
+  service". The refusal comes before any other work: it writes no
+  `auth_audit_log` row and spends no attempt from the per-address limit
+  below, because there is nothing for that limit to protect.
+- `PUT /api/v1/tenants/{tenant_id}/oidc` answers the same, so no config
+  can be created or changed. `GET` and `DELETE` on that path still work,
+  so an admin can read and remove an old config.
+- `GET /api/v1/auth/oidc/status` answers `{"enabled": false}`. The login
+  page asks it and hides the SSO section unless it says `true`.
+
 ### Tenant configuration
 
 Admins of a tenant call `PUT /api/v1/tenants/{tenant_id}/oidc` with:
@@ -376,6 +397,34 @@ denied at callback time, before any session is minted.
    user / mints a session / sets `vrsky_session` cookie
 5. Browser is redirected to `/`
 
+### How OIDC accounts are linked
+
+An OIDC identity is the pair (issuer URL, `sub`). The callback finds the
+user linked to that pair and signs them in; the `email` claim plays no part
+in finding an existing account.
+
+- No user is linked to the pair, and a user with the token's email
+  already exists: the sign-in is refused (403 `AccountExists`, "an account
+  with this email already exists; sign in with your password"). The
+  account is not linked or changed and no session is created. There is no
+  flow yet for linking SSO to an existing account.
+- No user has the pair or the email: a new user is created and linked,
+  but only when the ID token has `email_verified: true` (the JSON boolean,
+  or the string `"true"`, which some IdPs send). Otherwise the sign-in is
+  refused (403 `EmailNotVerified`).
+- Creating a user through SSO adds no workspace membership; the user joins
+  a workspace through an invite or member-add as usual.
+
+Both refusals are written to `auth_audit_log` as `oidc_login` / `denied`.
+
+**Operators: new SSO users need `email_verified`.** Configure the IdP to
+send `email_verified: true` in the ID token, or users who have never
+signed in through SSO can't get an account that way. Users already linked
+by subject are unaffected and keep signing in whether or not the claim is
+sent. Microsoft Entra ID may not send `email_verified` by default (not
+verified against a live tenant); it has its own verified-domain signal,
+which VRSky doesn't read yet.
+
 ### Local development with Keycloak
 
 The reference dev setup is Keycloak in compose:
@@ -399,7 +448,8 @@ is allowed as a special case for local dev.
 
 ### Audit
 
-Every OIDC login attempt — success, failure, denial-by-domain — emits a row
+Every OIDC login attempt — success, failure, denial (by domain, by an
+existing account with the email, or by an unverified email) — emits a row
 in `auth_audit_log` with event type `oidc_login`. The general audit log
 (#72) records the callback hit as `oauth.write`.
 
