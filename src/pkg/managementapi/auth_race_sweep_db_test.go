@@ -346,20 +346,39 @@ func TestRaceSweepDB_LoginSessionDoesNotOutliveAPasswordChange(t *testing.T) {
 					t.Fatal(err)
 				}
 				next := fmt.Sprintf("new-%d", round)
-				// Worker 0 changes the password; the others are logins that
-				// checked old before the race started.
+				// Worker 0 changes the password. The others are logins that
+				// checked old before the race started; they keep storing
+				// sessions until the change is done, and once more after, so
+				// some land before, some during and some after it.
+				done := make(chan struct{})
 				errs := raceTokenUse(workers, func(i int) error {
 					if i == 0 {
+						defer close(done)
 						return c.change(repo, ctx, user.ID, old, token, next)
 					}
-					return repo.CreateSessionForPassword(ctx, sweepSession(user.ID), old)
+					for {
+						last := false
+						select {
+						case <-done:
+							last = true
+						default:
+						}
+						err := repo.CreateSessionForPassword(ctx, sweepSession(user.ID), old)
+						if err != nil && !errors.Is(err, auth.ErrInvalidCredentials) {
+							return err
+						}
+						if last {
+							return nil
+						}
+					}
 				})
-				if errs[0] != nil {
-					t.Fatalf("round %d: the %s failed: %v", round, c.name, errs[0])
+				for i, err := range errs {
+					if err != nil {
+						t.Fatalf("round %d: worker %d: %v", round, i, err)
+					}
 				}
-				tally(t, round, errs[1:], auth.ErrInvalidCredentials)
 				if n := activeSessions(t, ctx, db, user.ID); n != 0 {
-					t.Fatalf("round %d: %d sessions from the old password outlived the %s: %v", round, n, c.name, errs)
+					t.Fatalf("round %d: %d sessions from the old password outlived the %s", round, n, c.name)
 				}
 			}
 		})

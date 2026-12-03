@@ -243,6 +243,46 @@ func TestInviteAccept_EmailMismatchRejected(t *testing.T) {
 	}
 }
 
+// The invite changes after the handler's own checks: AcceptInvite's answer
+// decides, and no member is added (#776).
+func TestInviteAccept_ChangedAfterTheChecks(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(r *inviteRepo, inv *TenantInvite)
+		want   int
+	}{
+		{"revoked", func(r *inviteRepo, inv *TenantInvite) {
+			_ = r.RevokeInvite(context.Background(), inv.TenantID, inv.ID)
+		}, http.StatusConflict},
+		{"resent", func(r *inviteRepo, inv *TenantInvite) {
+			_, _ = r.ResendInvite(context.Background(), inv.TenantID, inv.ID)
+		}, http.StatusNotFound},
+		{"expired", func(_ *inviteRepo, inv *TenantInvite) {
+			inv.ExpiresAt = time.Now().Add(-time.Minute)
+		}, http.StatusGone},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo := newInviteRepo()
+			h := NewHandler(repo, NewValidator())
+			inv, _ := repo.CreateInvite(context.Background(), "t", "invitee@example.com", "viewer", "owner-1")
+			repo.beforeAccept = func() { c.change(repo, inv) }
+
+			body, _ := json.Marshal(acceptInviteRequest{Token: inv.Token})
+			ctx := context.WithValue(context.Background(), UserContextKey, &User{ID: "u-7", Email: "invitee@example.com"})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/invites/accept", bytes.NewReader(body)).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			h.HandleAcceptInvite(rec, req)
+			if rec.Code != c.want {
+				t.Fatalf("want %d, got %d: %s", c.want, rec.Code, rec.Body.String())
+			}
+			if len(repo.added) != 0 {
+				t.Fatalf("no member should be added, got %v", repo.added)
+			}
+		})
+	}
+}
+
 func TestInviteCreate_RegisteredUserAddedDirectly(t *testing.T) {
 	repo := newInviteRepo()
 	repo.users["existing@example.com"] = &User{ID: "u-existing", Email: "existing@example.com"}

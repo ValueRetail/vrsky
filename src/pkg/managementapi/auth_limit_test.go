@@ -211,6 +211,25 @@ func TestLogin_BlocksAnAddressAfterTooManyFailures(t *testing.T) {
 	wantStatus(t, e.login(client(2), "another@example.com", "wrong"), http.StatusUnauthorized, "other address")
 }
 
+// A password that changes between the check and the session write: the
+// login is answered as a wrong password and stores no session (#776).
+func TestLogin_PasswordChangedBeforeTheSessionIsRefused(t *testing.T) {
+	e := newLoginEnv(t)
+	u := e.repo.addUser(t, "owner@example.com", "correct horse battery staple")
+	e.repo.beforeSession = func() { u.PasswordHash = "set by a reset meanwhile" }
+
+	wantStatus(t, e.login(client(1), "owner@example.com", "correct horse battery staple"), http.StatusUnauthorized, "login")
+	if len(e.repo.sessions) != 0 {
+		t.Fatalf("%d sessions stored, want none", len(e.repo.sessions))
+	}
+	if n := e.repo.auditCount("login", "failed"); n != 1 {
+		t.Fatalf("%d failed login rows, want 1", n)
+	}
+	if n := e.repo.auditCount("login", "success"); n != 0 {
+		t.Fatalf("%d successful login rows, want none", n)
+	}
+}
+
 func TestLogin_BlocksAnAccountAcrossAddresses(t *testing.T) {
 	e := newLoginEnv(t)
 	e.repo.addUser(t, "victim@example.com", "correct horse battery staple")

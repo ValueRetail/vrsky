@@ -231,7 +231,29 @@ Two ways to authenticate against mutating endpoints:
 
 Every tenant must keep at least one `owner`. The server refuses with 409
 when a role change or member removal would leave zero owners. The UI
-disables the relevant controls when the row is the sole owner.
+disables the relevant controls when the row is the sole owner. The check
+locks the tenant's membership rows first, so two owners who demote or
+remove each other at the same moment cannot both succeed (#776).
+
+### Concurrent requests on one credential
+
+Each one-time or check-then-write step decides in the database, under a row
+lock or a conditional update, not in Go between two statements (#767,
+#776):
+
+- A password-reset or email-verification link is spent once; the other
+  requests get "already used".
+- Change-password writes only if the stored password is still the one it
+  checked. If a reset or another change got there first it answers `409
+  PasswordChanged` and changes nothing.
+- A login stores its session only if the password is still the one it
+  verified. A reset or change that commits meanwhile either refuses the
+  login (`401`, as a wrong password) or ends the new session with the
+  others.
+- An invite is acted on once. When an accept meets a revoke, a resend or
+  another accept, the one that comes second gets the answer it would get
+  afterwards (`409`, `404` or `410`), and a revoked invite never grants a
+  membership.
 
 ### Audit
 
