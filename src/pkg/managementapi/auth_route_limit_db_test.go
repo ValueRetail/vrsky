@@ -32,6 +32,7 @@ func limitedEnv(t *testing.T) (*authEventsEnv, *time.Time) {
 	e := newAuthEventsEnv(t)
 	now := time.Unix(1_760_000_000, 0)
 	e.h.authLimits.now = func() time.Time { return now }
+	e.h.SetOIDCEnabled(true) // the SSO routes are under test here
 	return e, &now
 }
 

@@ -54,6 +54,11 @@ func (h *Handler) HandleOIDCConfigRead(w http.ResponseWriter, r *http.Request) {
 
 // HandleOIDCConfigUpsert: PUT /api/v1/tenants/{id}/oidc
 func (h *Handler) HandleOIDCConfigUpsert(w http.ResponseWriter, r *http.Request) {
+	// While SSO is off no config can be created or changed; read and delete
+	// still work so an admin can clean up.
+	if h.refuseOIDCDisabled(w) {
+		return
+	}
 	ctx := r.Context()
 	tenantID := r.PathValue("tenant_id")
 

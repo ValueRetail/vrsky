@@ -303,6 +303,7 @@ func setupServer(config *Config, db *sql.DB, nc *nats.Conn, logger *log.Logger, 
 	})
 	restHandler.SetDB(db)
 	restHandler.SetAuthLimits(managementapi.AuthLimitsFromEnv(slog.Default()))
+	restHandler.SetOIDCEnabled(managementapi.OIDCEnabledFromEnv(slog.Default()))
 	// Password-reset mail (plans/auth-leftovers.md): the SMTP identity the
 	// alert e-mail targets use, and PUBLIC_URL for the link. Without either
 	// the endpoint answers "not available" rather than promising a mail.

@@ -121,6 +121,7 @@ var apiRoutes = []apiRoute{
 	{"DELETE /api/v1/auth/me", "delete", "/api/v1/auth/me", "Auth", "Delete the current account", nil, nil},
 
 	// --- OIDC / SSO ---
+	{"GET /api/v1/auth/oidc/status", "get", "/api/v1/auth/oidc/status", "Auth", "Whether single sign-on is enabled on this service", nil, nil},
 	{"GET /api/v1/auth/oidc/{slug}/available", "get", "/api/v1/auth/oidc/{slug}/available", "Auth", "Whether SSO is configured for a workspace slug", nil, nil},
 	{"GET /api/v1/auth/oidc/{slug}/login", "get", "/api/v1/auth/oidc/{slug}/login", "Auth", "Begin the OIDC login flow", nil, nil},
 	{"GET /api/v1/auth/oidc/callback", "get", "/api/v1/auth/oidc/callback", "Auth", "OIDC redirect callback", nil, nil},

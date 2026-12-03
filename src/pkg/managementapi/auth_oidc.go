@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -83,7 +84,50 @@ func (p *providerCache) get(ctx context.Context, issuer string) (*oidc.Provider,
 	return prov, nil
 }
 
+// ===== Service switch =====
+
+// oidcEnabledEnv switches single sign-on on for the whole service. It is off
+// unless the value is exactly "true", so a deployment that doesn't set it
+// has no SSO (plans/oidc-link-by-subject.md).
+const oidcEnabledEnv = "OIDC_SSO_ENABLED"
+
+const oidcDisabledMessage = "single sign-on is not enabled on this service"
+
+// OIDCEnabledFromEnv reads OIDC_SSO_ENABLED and logs one line saying
+// whether SSO is on.
+func OIDCEnabledFromEnv(logger *slog.Logger) bool {
+	if os.Getenv(oidcEnabledEnv) == "true" {
+		logger.Info("single sign-on (OIDC) is enabled")
+		return true
+	}
+	logger.Info("single sign-on (OIDC) is disabled; set " + oidcEnabledEnv + "=true to enable it")
+	return false
+}
+
+// SetOIDCEnabled switches SSO on or off (main passes OIDCEnabledFromEnv).
+func (h *Handler) SetOIDCEnabled(on bool) { h.oidcEnabled = on }
+
+// refuseOIDCDisabled answers 403 SSODisabled and returns true while SSO is
+// off. It runs before any other work, writes no audit row and spends no
+// attempt from the sign-in limiter: there is nothing for the limit to
+// protect, and a row per refusal would be the flood #770 limits.
+func (h *Handler) refuseOIDCDisabled(w http.ResponseWriter) bool {
+	if h.oidcEnabled {
+		return false
+	}
+	_ = writeError(w, http.StatusForbidden, "SSODisabled", oidcDisabledMessage, nil)
+	return true
+}
+
 // ===== Handlers =====
+
+// HandleOIDCStatus: GET /api/v1/auth/oidc/status
+//
+// Whether SSO is enabled on this service at all. The login page asks once
+// and hides the SSO section when it is off. Answers the same either way.
+func (h *Handler) HandleOIDCStatus(w http.ResponseWriter, _ *http.Request) {
+	_ = writeJSON(w, http.StatusOK, map[string]any{"enabled": h.oidcEnabled})
+}
 
 // HandleOIDCAvailable: GET /api/v1/auth/oidc/{slug}/available
 //
@@ -91,6 +135,9 @@ func (p *providerCache) get(ctx context.Context, issuer string) (*oidc.Provider,
 // button alongside the email/password form. The slug comes from the URL
 // because at this point the user has no tenant header.
 func (h *Handler) HandleOIDCAvailable(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOIDCDisabled(w) {
+		return
+	}
 	slug := r.PathValue("slug")
 	cfg, err := h.repo.GetOIDCConfigByTenantSlug(r.Context(), slug)
 	if err != nil || cfg == nil {
@@ -109,6 +156,9 @@ func (h *Handler) HandleOIDCAvailable(w http.ResponseWriter, r *http.Request) {
 
 // HandleOIDCLogin: GET /api/v1/auth/oidc/{slug}/login
 func (h *Handler) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOIDCDisabled(w) {
+		return
+	}
 	ctx := r.Context()
 	slug := r.PathValue("slug")
 
@@ -177,6 +227,9 @@ func (h *Handler) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 
 // HandleOIDCCallback: GET /api/v1/auth/oidc/callback
 func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOIDCDisabled(w) {
+		return
+	}
 	ctx := r.Context()
 	q := r.URL.Query()
 

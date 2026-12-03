@@ -29,6 +29,7 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 	ctx := context.Background()
 	repo := NewPostgresRepository(db)
 	h := NewHandler(repo, NewValidator())
+	h.SetOIDCEnabled(true)
 
 	const encKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	t.Setenv(vcrypto.KeyEnvVar, encKey)
