@@ -1999,6 +1999,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#reports-back-to-retailhero" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reports back to Retailhero
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reports back to Retailhero">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#order-and-duplicates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Order and duplicates
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2678,6 +2706,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#reports-back-to-retailhero" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reports back to Retailhero
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reports back to Retailhero">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#order-and-duplicates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Order and duplicates
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2914,6 +2970,144 @@ client of that Bifrost shares.</p>
   at most 20 minutes. The payload size is bounded by the platform's claim-check
   limit (128 MiB by default).</li>
 </ul>
+<h2 id="reports-back-to-retailhero">Reports back to Retailhero<a class="headerlink" href="#reports-back-to-retailhero" title="Permanent link">&para;</a></h2>
+<p>Bifrost writes a catalogue report for every committed import and for every
+till that loaded a catalogue version, one JSON line each in its
+<code>reports.jsonl</code> (ValueRetail/Bifrost#1238). The destination
+<code>retailhero_catalogue_report</code>, served by the same worker, carries those lines
+to Retailhero, which shows them on the publication page
+(ValueRetail/Retailhero#3946). VRSky reads none of the report's fields except
+<code>seq</code> and makes up nothing: the line goes as Bifrost wrote it.</p>
+<p><strong>Not usable end to end yet.</strong> How VRSky reads <code>reports.jsonl</code> from Bifrost
+(a poll of catalogue-api, or a push like Basket's) is open in Bifrost#1238.
+Until a source exists the destination can be configured and tested, but
+nothing feeds it. What VRSky asked Bifrost for is on #898.</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"retailhero_catalogue_report"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"retailhero_catalogue_report"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://retailhero.example.com/api/v1/pos-publication/catalogue-reports"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"token_secret_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;secret-uuid&gt;"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"store_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"D1-store-5"</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<ul>
+<li><code>url</code> (required): Retailhero's report intake. <code>https</code>, no user name, query
+  string or fragment, not a private address (the same rule as <code>base_url</code>).</li>
+<li><code>token_secret_id</code> (required): the tenant workload bearer Retailhero issued
+  for its POS intake, the same credential the
+  <a href="../bifrost-sales-to-retailhero/">Bifrost sales template</a> stores as
+  <code>http.token_secret_id</code>. Sent as <code>Authorization: Bearer</code>. A token inline on
+  the node is refused.</li>
+<li><code>store_id</code> (required): the Retailhero store this Bifrost catalogue serves.
+  One pipeline serves one catalogue-api, so one store.</li>
+</ul>
+<p>Each message is one report line, a JSON object with a whole-number <code>seq</code> from
+1. The destination posts <code>{"storeId": "&lt;store_id&gt;", "report": &lt;the line&gt;}</code>,
+with the line byte for byte (only the newline around it trimmed).</p>
+<table>
+<thead>
+<tr>
+<th>Retailhero answers</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>201 (recorded), 200 (the same store and seq again)</td>
+<td>Done.</td>
+</tr>
+<tr>
+<td>409 (the same seq with other content)</td>
+<td>Retried, then the DLQ. Logged as an error with Retailhero's code; the next report goes ahead.</td>
+</tr>
+<tr>
+<td>Another 4xx</td>
+<td>Retried, then the DLQ, with Retailhero's code; the next report goes ahead.</td>
+</tr>
+<tr>
+<td>401, 403</td>
+<td>Retried, then the DLQ: check the credential. The next report waits (see below).</td>
+</tr>
+<tr>
+<td>429</td>
+<td>Retried after <code>Retry-After</code>.</td>
+</tr>
+<tr>
+<td>408, 425, 5xx, network error, redirect</td>
+<td>Retried (1 s, 5 s, 30 s, 2 min), then the DLQ.</td>
+</tr>
+</tbody>
+</table>
+<p>A message that is not a report (not a JSON object, no usable <code>seq</code>), or a node
+with a setting missing, is retried and kept in the DLQ too: a report is never
+dropped. No error text carries the URL or the credential.</p>
+<h3 id="order-and-duplicates">Order and duplicates<a class="headerlink" href="#order-and-duplicates" title="Permanent link">&para;</a></h3>
+<p>Retailhero takes one report per call, in <code>seq</code> order per store, and keys them
+on (store, seq). The destination keeps a lane per node in
+<code>connection_node_checkpoints</code> (removed with the connection): the highest <code>seq</code>
+it is done with. The lane is locked while a report is sent, so even two pods
+in a rolling update send one report of a store at a time.</p>
+<ul>
+<li>The first report a lane sees is its start.</li>
+<li>The next <code>seq</code> is sent. Delivered, or refused for good (409, another 4xx),
+  moves the lane on.</li>
+<li>A later <code>seq</code> while the one before it is not done waits: it is retried
+  without being sent. If the gap has not closed after 2 minutes it is sent
+  anyway and logged as a warning (<code>Sent a catalogue report past a gap</code>). The
+  2 minutes count from the first failure of the report it waits for, on the
+  wall clock of the pod that saw it, so clock skew between pods moves it.</li>
+<li>Waiting means being retried, and a retry waits out its delay only while
+  the worker has a delayed slot for it: 4 per connection and 8 per pod. The
+  report being retried takes one, so up to three reports can wait behind it.
+  If that report goes through, they go out on their next retry. If it keeps
+  failing, they go out on their last attempt (about 2 min 36 s after their
+  first), after the 2 minutes, rather than into the DLQ; a report still on
+  its last retry can then be overtaken by the one after it. Every report beyond the
+  slots is retried at once, uses its 5 attempts in milliseconds and lands in
+  the DLQ (logged as <code>Handler error, retrying at once</code>). So if Retailhero is
+  down while many reports queue up, most of them are in the DLQ within
+  seconds. Nothing is lost: replay the DLQ oldest first once Retailhero is
+  back. The reader of Bifrost's reports, when it comes, sends one report per
+  store at a time, so a queue like that forms only after a restart or a lost
+  message.</li>
+<li>A <code>seq</code> the lane already passed (a redelivery, a lost answer, a replay from
+  the DLQ) is sent again with the same body. Retailhero answers it as a
+  repeat, so nothing is recorded twice.</li>
+</ul>
+<p>So reports reach Retailhero in order whenever each one goes through within its
+retries. A report that is still being retried after its successor gave up
+waiting, or one replayed from the DLQ later, arrives after the reports behind
+it; Retailhero records it under its own seq all the same. To keep the order
+strict when Retailhero has been down, replay the DLQ oldest first.</p>
+<p>The body is built when the report is sent, from the node's <code>store_id</code> at that
+moment. Change <code>store_id</code> only when nothing is being retried or waiting in the
+DLQ, or those reports are recorded under the new store.</p>
+<p>If Bifrost starts its <code>seq</code> over (its report log recreated), every report
+fails with 409: the lane takes the low numbers for repeats and sends them,
+and Retailhero already holds other reports under those numbers. Bifrost
+must not reuse a <code>seq</code>. If it happened anyway, Retailhero's records for the
+store have to be cleared on Retailhero's side, and the lane reset here.
+There is no reset button: in the builder, delete the report node, add a new
+one with the same settings, and save. The new node has a new id, so it gets
+a fresh lane that starts at the next report it sees. Then replay the DLQ
+oldest first.</p>
+<p>Things to know when running it:</p>
+<ul>
+<li>Waiting reports use the delayed slots above for up to the 2 minutes.
+  While they do, other messages on the same connection (a catalogue
+  delivery that fails, say) and other tenants' messages on the same pod can
+  find no slot. They are then retried at once instead of on the backoff,
+  and one that keeps failing reaches the DLQ within seconds.</li>
+<li>The worker delivers one message at a time per pod. A Retailhero that
+  accepts the call and never answers holds the pod for up to 30 s per
+  report, the same as a hung Bifrost does on the catalogue path.</li>
+</ul>
+<p>A message that reaches both a <code>bifrost_catalogue</code> node and a report node is a
+catalogue delivery: the report node is skipped and an error logged. A report
+never decides whether a catalogue import succeeded, and a report node whose
+credential can't be read holds only the reports. Give the report node its own
+source: on a shared one the report lines go to the catalogue node instead.</p>
 
 
 

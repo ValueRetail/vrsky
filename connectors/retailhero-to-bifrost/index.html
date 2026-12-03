@@ -2056,6 +2056,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#what-comes-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What comes back
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#setting-it-up" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2779,6 +2790,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#what-comes-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What comes back
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#setting-it-up" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3119,6 +3141,21 @@ Retailhero's server, which Retailhero's contract says an operator must watch.</p
 built (<code>plans/backlog.md</code>). Until it is, watch for the error above, and when
 it shows, send the articles again with a newer batch or load the store with a
 full import (#856).</p>
+<h2 id="what-comes-back">What comes back<a class="headerlink" href="#what-comes-back" title="Permanent link">&para;</a></h2>
+<p>Bifrost reports each committed import and each till that loaded a catalogue
+version (ValueRetail/Bifrost#1238), and Retailhero shows those reports on the
+publication page (ValueRetail/Retailhero#3946). Retailhero ties a committed
+import to its batch through the import's <code>sequence</code>, which is the
+<code>fact.sequence</code> this template sends on <code>begin</code>, and a till's load through the
+catalogue <code>version</code>.</p>
+<p>VRSky carries the reports with the <code>retailhero_catalogue_report</code> destination
+(<a href="../bifrost-catalogue/#reports-back-to-retailhero">Reports back to Retailhero</a>),
+in a pipeline of its own: one report per message, verbatim, in seq order, to
+Retailhero's <code>POST /api/v1/pos-publication/catalogue-reports</code> with the store
+id and the tenant's workload credential. It is not part of this template yet:
+the source that reads Bifrost's reports waits on Bifrost#1238 choosing how
+they are fetched (#898). Until then the publication page says the tills'
+state is not observed.</p>
 <h2 id="setting-it-up">Setting it up<a class="headerlink" href="#setting-it-up" title="Permanent link">&para;</a></h2>
 <p>The wizard asks for the Retailhero NATS server, the partner user's NKey seed,
 the inbox prefix, the durable, the subject filter, and the Bifrost address and
