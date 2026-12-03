@@ -1834,7 +1834,36 @@ Last updated 2026-10-28.
     `agent:needs-human`. The audit rows themselves are capped since #770.
     Found in the #770 review.
 
-243. **Read Bifrost's catalogue reports and add the template branch.** #898
+243. **Let a signed-in user link SSO to their account.** Since
+    `plans/oidc-link-by-subject.md` the OIDC callback links accounts by
+    (issuer, subject) only and refuses an email that already has an
+    account, so a password user cannot start using their workspace's SSO.
+    Add an explicit link step started from a signed-in session (the user
+    proves both identities), then point the `AccountExists` message at it.
+    Authentication, so `agent:needs-human`.
+
+244. **Tighten OIDC auto-provisioning.** Follow-up to the same change.
+    Options: verify a workspace's `allowed_domains` before they count for
+    provisioning, or provision only an email that has a pending invite to
+    the IdP's workspace. Authentication, so `agent:needs-human`.
+
+245. **OIDC auto-provisioning ignores `default_role`.** A user created
+    through a workspace's SSO gets no membership in that workspace;
+    `oidc_config.default_role` is stored and never read. Decide whether
+    first SSO sign-in should join the IdP's own workspace with that role
+    (only that workspace), or drop the field. Depends on 244.
+    Authentication, so `agent:needs-human`.
+
+246. **Accept Entra's verified-email signal for SSO provisioning.** New
+    SSO users need `email_verified: true` in the ID token (since
+    `plans/oidc-link-by-subject.md`). Microsoft Entra ID may not send that
+    claim by default; it has an optional claim for a verified email domain
+    (`xms_edov`). Check what a real Entra tenant sends, then decide whether
+    `xms_edov` (or similar) counts as verified for provisioning, and
+    document the IdP setting in docs/SECURITY.md. Authentication, so
+    `agent:needs-human`. Now issue #907.
+
+247. **Read Bifrost's catalogue reports and add the template branch.** #898
     built the `retailhero_catalogue_report` destination (lane, answers,
     DLQ) but nothing feeds it: Bifrost#1238 has not chosen whether VRSky
     polls catalogue-api (`since=<seq>`) or Bifrost pushes each line into
@@ -1853,12 +1882,12 @@ Last updated 2026-10-28.
     subscriber's delayed-NAK slots and are dead-lettered at once (#904
     review). Now issue #905.
 
-244. **Refuse a shared source for catalogue and report nodes.** A
+248. **Refuse a shared source for catalogue and report nodes.** A
     `bifrost_catalogue` node and a `retailhero_catalogue_report` node fed
     by the same predecessor get the same messages; the worker treats them
     as catalogue deliveries, so report lines go to Bifrost as items (and
     are refused there) instead of to Retailhero. Refuse that topology when
-    the connection starts. Found in the #898 review.
+    the connection starts. Found in the #898 review. Now issue #906.
 
 ## Human
 

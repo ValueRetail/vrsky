@@ -45,8 +45,12 @@ On the **Login** screen, enter your **email** and **password**, then sign in.
 
 ### Signing in with SSO
 
-If your workspace has single sign-on configured, you can sign in through your
-company's identity provider instead:
+The login screen shows an SSO section only when single sign-on is switched on
+for the service. SSO is off on the hosted service for now, so there you sign
+in with email and password.
+
+Where it is switched on, and your workspace has SSO configured, you can sign
+in through your company's identity provider instead:
 
 1. Type your **workspace slug**.
 2. Choose **Sign in with SSO**.

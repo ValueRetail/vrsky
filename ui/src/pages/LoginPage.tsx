@@ -24,6 +24,24 @@ export default function LoginPage() {
   const [ssoWorkspace, setSsoWorkspace] = useState('')
   const [ssoAvailable, setSsoAvailable] = useState<{ available: boolean; label?: string } | null>(null)
   const [ssoChecking, setSsoChecking] = useState(false)
+  // SSO can be switched off for the whole service (OIDC_SSO_ENABLED). The
+  // section stays hidden until the API says it is on, and on any error.
+  const [ssoEnabled, setSsoEnabled] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    axios
+      .get<{ enabled: boolean }>(`${config.apiUrl}/api/v1/auth/oidc/status`)
+      .then((resp) => {
+        if (!cancelled) setSsoEnabled(resp.data?.enabled === true)
+      })
+      .catch(() => {
+        if (!cancelled) setSsoEnabled(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const checkSSO = async () => {
     if (!ssoWorkspace.trim()) return
@@ -184,38 +202,40 @@ export default function LoginPage() {
           </button>
         </form>
 
-        {/* Single sign-on — Phase 1C (#68) */}
-        <div className="mt-8 pt-6 border-t border-neutral-200 dark:border-neutral-700">
-          <div className="text-center text-xs uppercase tracking-wide text-neutral-500 dark:text-neutral-500 mb-3">
-            Or sign in via SSO
+        {/* Single sign-on — Phase 1C (#68), only when the service has it on */}
+        {ssoEnabled && (
+          <div className="mt-8 pt-6 border-t border-neutral-200 dark:border-neutral-700">
+            <div className="text-center text-xs uppercase tracking-wide text-neutral-500 dark:text-neutral-500 mb-3">
+              Or sign in via SSO
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                placeholder="Workspace slug"
+                value={ssoWorkspace}
+                onChange={(e) => setSsoWorkspace(e.target.value)}
+                className="flex-1 px-3 py-2 border border-neutral-300 dark:border-neutral-600 rounded-md text-sm bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100"
+              />
+              <button
+                type="button"
+                onClick={checkSSO}
+                disabled={ssoChecking || !ssoWorkspace.trim()}
+                className="px-4 py-2 text-sm border border-neutral-300 dark:border-neutral-600 rounded-md bg-white dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-700 disabled:opacity-50"
+              >
+                {ssoChecking ? 'Checking…' : 'Check'}
+              </button>
+            </div>
+            {ssoAvailable?.available && (
+              <button
+                type="button"
+                onClick={startSSO}
+                className="mt-3 w-full py-2 px-4 rounded-md text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700"
+              >
+                Sign in with {ssoAvailable.label || 'SSO'}
+              </button>
+            )}
           </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              placeholder="Workspace slug"
-              value={ssoWorkspace}
-              onChange={(e) => setSsoWorkspace(e.target.value)}
-              className="flex-1 px-3 py-2 border border-neutral-300 dark:border-neutral-600 rounded-md text-sm bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100"
-            />
-            <button
-              type="button"
-              onClick={checkSSO}
-              disabled={ssoChecking || !ssoWorkspace.trim()}
-              className="px-4 py-2 text-sm border border-neutral-300 dark:border-neutral-600 rounded-md bg-white dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-700 disabled:opacity-50"
-            >
-              {ssoChecking ? 'Checking…' : 'Check'}
-            </button>
-          </div>
-          {ssoAvailable?.available && (
-            <button
-              type="button"
-              onClick={startSSO}
-              className="mt-3 w-full py-2 px-4 rounded-md text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700"
-            >
-              Sign in with {ssoAvailable.label || 'SSO'}
-            </button>
-          )}
-        </div>
+        )}
       </div>
     </div>
   )

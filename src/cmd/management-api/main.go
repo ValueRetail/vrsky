@@ -214,6 +214,12 @@ func initNATS(natsURL string, logger *log.Logger) (*nats.Conn, error) {
 	return nc, nil
 }
 
+// configureSSO switches single sign-on on only when OIDC_SSO_ENABLED is
+// exactly "true" and logs which way it is. sso_wiring_test.go pins this.
+func configureSSO(h *managementapi.Handler) {
+	h.SetOIDCEnabled(managementapi.OIDCEnabledFromEnv(slog.Default()))
+}
+
 // setupServer creates and configures the HTTP server. It also returns the
 // tenant provisioner so main() can drive its lifecycle (Stop on shutdown);
 // its background worker must outlive this function, so it must not be stopped
@@ -303,6 +309,7 @@ func setupServer(config *Config, db *sql.DB, nc *nats.Conn, logger *log.Logger, 
 	})
 	restHandler.SetDB(db)
 	restHandler.SetAuthLimits(managementapi.AuthLimitsFromEnv(slog.Default()))
+	configureSSO(restHandler)
 	// Password-reset mail (plans/auth-leftovers.md): the SMTP identity the
 	// alert e-mail targets use, and PUBLIC_URL for the link. Without either
 	// the endpoint answers "not available" rather than promising a mail.
