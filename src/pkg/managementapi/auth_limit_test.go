@@ -30,6 +30,8 @@ type loginRepo struct {
 	audits   []*AuthAuditLog
 	known    map[string]bool // email + "|" + network → a past successful login
 	knownQ   []string        // the networks knownAddress asked about
+	// beforeSession, if set, runs as a login is about to store its session.
+	beforeSession func()
 }
 
 func newLoginRepo() *loginRepo {
@@ -60,6 +62,21 @@ func (r *loginRepo) GetUserByEmail(_ context.Context, email string) (*User, erro
 func (r *loginRepo) CreateSession(_ context.Context, s *Session) error {
 	r.sessions = append(r.sessions, s)
 	return nil
+}
+
+// CreateSessionForPassword refuses, as the real repository does, when the
+// user's hash is no longer the one the login checked. beforeSession runs
+// first, so a test can change the password in between.
+func (r *loginRepo) CreateSessionForPassword(ctx context.Context, s *Session, passwordHash string) error {
+	if r.beforeSession != nil {
+		r.beforeSession()
+	}
+	for _, u := range r.users {
+		if u.ID == s.UserID && u.PasswordHash != passwordHash {
+			return auth.ErrInvalidCredentials
+		}
+	}
+	return r.CreateSession(ctx, s)
 }
 func (r *loginRepo) CreateAuthAuditLog(_ context.Context, l *AuthAuditLog) error {
 	r.audits = append(r.audits, l)

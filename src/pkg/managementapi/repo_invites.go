@@ -25,6 +25,13 @@ var ErrInviteNotFound = errors.New("invite not found")
 // exists for the same (tenant, email).
 var ErrInvitePending = errors.New("a pending invite already exists for that email")
 
+// ErrInviteNotPending is returned by AcceptInvite for an invite that was
+// already accepted or revoked; the error text names which.
+var ErrInviteNotPending = errors.New("invite is no longer pending")
+
+// ErrInviteExpired is returned by AcceptInvite for an invite past its expiry.
+var ErrInviteExpired = errors.New("invite has expired")
+
 // TenantInvite mirrors one row of tenant_invites. Token is omitted from JSON
 // except on the create/resend responses (where it forms the accept link).
 type TenantInvite struct {
@@ -51,7 +58,7 @@ type InviteStore interface {
 	GetInviteByToken(ctx context.Context, token string) (*TenantInvite, error)
 	ResendInvite(ctx context.Context, tenantID, inviteID string) (*TenantInvite, error)
 	RevokeInvite(ctx context.Context, tenantID, inviteID string) error
-	MarkInviteAccepted(ctx context.Context, inviteID string) error
+	AcceptInvite(ctx context.Context, token, userID string) (*TenantInvite, error)
 }
 
 // isUniqueViolation reports whether err is a Postgres unique-constraint
@@ -216,13 +223,56 @@ func (r *PostgresRepository) RevokeInvite(ctx context.Context, tenantID, inviteI
 	return nil
 }
 
-// MarkInviteAccepted flips an invite to accepted. Not tenant-scoped: the caller
-// (accept handler) has already validated the invite via its token.
-func (r *PostgresRepository) MarkInviteAccepted(ctx context.Context, inviteID string) error {
-	// lint:tenant-ok — invite already authorized by token in the accept handler.
-	_, err := r.db.ExecContext(ctx, `
+// AcceptInvite spends a pending invite for userID: it adds the membership
+// and marks the invite accepted, in one transaction. The invite row is
+// locked by its token first, so of an accept and a revoke, a resend or
+// another accept of the same invite, exactly one acts on it; the others
+// wait and then see what it did (#776). A revoked or already accepted
+// invite gives ErrInviteNotPending, an expired one ErrInviteExpired, and a
+// token that no longer matches (unknown, or rotated by a resend)
+// ErrInviteNotFound. An existing membership is kept as it is. Not
+// tenant-scoped: the token is the capability and the tenant comes from the
+// row.
+func (r *PostgresRepository) AcceptInvite(ctx context.Context, token, userID string) (*TenantInvite, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	inv := &TenantInvite{}
+	// lint:tenant-ok — lookup by unique capability token; tenant recovered from row.
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, tenant_id, email, role, status, expires_at
+		FROM tenant_invites
+		WHERE token = $1
+		FOR UPDATE
+	`, token).Scan(&inv.ID, &inv.TenantID, &inv.Email, &inv.Role, &inv.Status, &inv.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrInviteNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if inv.Status != "pending" {
+		return nil, fmt.Errorf("%w: %s", ErrInviteNotPending, inv.Status)
+	}
+	if time.Now().After(inv.ExpiresAt) {
+		return nil, ErrInviteExpired
+	}
+	if err := addTenantMember(ctx, tx, inv.TenantID, userID, inv.Role); err != nil && !errors.Is(err, ErrAlreadyMember) {
+		return nil, err
+	}
+	// lint:tenant-ok — primary key of the row locked above by its token.
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE tenant_invites SET status = 'accepted', accepted_at = NOW()
 		 WHERE id = $1
-	`, inviteID)
-	return err
+	`, inv.ID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	inv.Status = "accepted"
+	return inv, nil
 }

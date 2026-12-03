@@ -21,6 +21,9 @@ type inviteRepo struct {
 	byToken map[string]*TenantInvite
 	added   []string // userIDs added as members
 	seq     int
+	// beforeAccept, if set, runs as AcceptInvite starts: what another
+	// request did after the handler's own checks.
+	beforeAccept func()
 }
 
 func newInviteRepo() *inviteRepo {
@@ -109,11 +112,24 @@ func (r *inviteRepo) RevokeInvite(_ context.Context, tenantID, id string) error 
 	return nil
 }
 
-func (r *inviteRepo) MarkInviteAccepted(_ context.Context, id string) error {
-	if inv, ok := r.invites[id]; ok {
-		inv.Status = "accepted"
+func (r *inviteRepo) AcceptInvite(ctx context.Context, token, userID string) (*TenantInvite, error) {
+	if r.beforeAccept != nil {
+		r.beforeAccept()
 	}
-	return nil
+	inv, ok := r.byToken[token]
+	switch {
+	case !ok:
+		return nil, ErrInviteNotFound
+	case inv.Status != "pending":
+		return nil, ErrInviteNotPending
+	case time.Now().After(inv.ExpiresAt):
+		return nil, ErrInviteExpired
+	}
+	if err := r.AddTenantMember(ctx, inv.TenantID, userID, inv.Role); err != nil {
+		return nil, err
+	}
+	inv.Status = "accepted"
+	return inv, nil
 }
 
 func itoaInvite(n int) string { return string(rune('0' + n)) }

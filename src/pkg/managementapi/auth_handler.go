@@ -327,7 +327,14 @@ func (h *Handler) LoginUser(w http.ResponseWriter, r *http.Request) {
 		IsActive:     true,
 	}
 
-	if err := h.repo.CreateSession(ctx, session); err != nil {
+	// Only while the password is still the one just verified: a reset or
+	// change that commits meanwhile must not leave this session behind (#776).
+	if err := h.repo.CreateSessionForPassword(ctx, session, user.PasswordHash); err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			h.logAuthEvent(ctx, r, &user.ID, req.Email, "login", "failed", stringPtr("password changed during login"))
+			_ = writeError(w, http.StatusUnauthorized, "Unauthorized", "invalid email or password", nil)
+			return
+		}
 		_ = writeError(w, http.StatusInternalServerError, "DatabaseError", "failed to create session", nil)
 		return
 	}
@@ -606,14 +613,19 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Update password
-	if err := h.repo.UpdateUserPassword(ctx, user.ID, newPasswordHash); err != nil {
+	// Write the new password and end every session (force re-login
+	// everywhere), only while the stored hash is still the one checked above:
+	// a reset or another change that committed in between wins (#776).
+	if err := h.repo.ChangeUserPassword(ctx, user.ID, user.PasswordHash, newPasswordHash); err != nil {
+		if errors.Is(err, ErrPasswordChanged) {
+			h.logAuthEvent(ctx, r, &user.ID, user.Email, "password_change", "failed", stringPtr("password changed by another request"))
+			_ = writeError(w, http.StatusConflict, "PasswordChanged",
+				"your password was changed by another request; sign in again", nil)
+			return
+		}
 		_ = writeError(w, http.StatusInternalServerError, "DatabaseError", "failed to update password", nil)
 		return
 	}
-
-	// Invalidate all sessions (force re-login everywhere)
-	_ = h.repo.InvalidateAllUserSessions(ctx, user.ID)
 
 	// Log success
 	h.logAuthEvent(ctx, r, &user.ID, user.Email, "password_changed", "success", nil)

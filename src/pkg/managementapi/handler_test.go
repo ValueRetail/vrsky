@@ -523,12 +523,20 @@ func (m *MockRepository) UpdateUserPassword(ctx context.Context, userID, passwor
 	return nil
 }
 
+func (m *MockRepository) ChangeUserPassword(ctx context.Context, userID, currentHash, newHash string) error {
+	return nil
+}
+
 func (m *MockRepository) VerifyUserEmail(ctx context.Context, userID string) error {
 	return nil
 }
 
 func (m *MockRepository) CreateSession(ctx context.Context, session *Session) error {
 	return nil
+}
+
+func (m *MockRepository) CreateSessionForPassword(ctx context.Context, session *Session, passwordHash string) error {
+	return m.CreateSession(ctx, session)
 }
 
 func (m *MockRepository) GetSessionByTokenHash(ctx context.Context, tokenHash string) (*Session, error) {

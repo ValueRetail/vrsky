@@ -31,6 +31,8 @@ type resetRepo struct {
 	tokens      map[string]*PasswordResetToken // by hash
 	invalidated []string                       // user ids
 	updated     *User                          // the user UpdateUserPassword last changed
+	// beforeChange, if set, runs as ChangeUserPassword is about to write.
+	beforeChange func()
 }
 
 func (r *resetRepo) CreatePasswordResetToken(_ context.Context, userID, tokenHash string, expiresAt time.Time) error {
@@ -68,6 +70,23 @@ func (r *resetRepo) UpdateUserPassword(_ context.Context, userID, hash string) e
 		}
 	}
 	return errors.New("no such user")
+}
+// ChangeUserPassword writes only while the stored hash is still the one the
+// handler checked, as the real repository does. beforeChange runs first, so
+// a test can change the password in between.
+func (r *resetRepo) ChangeUserPassword(ctx context.Context, userID, currentHash, newHash string) error {
+	if r.beforeChange != nil {
+		r.beforeChange()
+	}
+	for _, u := range r.users {
+		if u.ID == userID && u.PasswordHash != currentHash {
+			return ErrPasswordChanged
+		}
+	}
+	if err := r.UpdateUserPassword(ctx, userID, newHash); err != nil {
+		return err
+	}
+	return r.InvalidateAllUserSessions(ctx, userID)
 }
 func (r *resetRepo) InvalidateAllUserSessions(_ context.Context, userID string) error {
 	r.invalidated = append(r.invalidated, userID)
