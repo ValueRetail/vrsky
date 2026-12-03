@@ -655,4 +655,16 @@ func TestRunner_HeldReportsOverTheDelayedSlotsAreDeadLetteredAtOnce(t *testing.T
 	}
 	harness.Eventually(t, 15*time.Second, "all 12 recorded", func() bool { return len(rh.recorded()) == 12 })
 	h.ExpectNoDLQ(t, 300*time.Millisecond)
+	var order, want []string
+	for _, a := range rh.arrivalLog() {
+		if strings.HasSuffix(a, " 201") {
+			order = append(order, a)
+		}
+	}
+	for seq := 1; seq <= 12; seq++ {
+		want = append(want, fmt.Sprintf("S-1/%d 201", seq))
+	}
+	if strings.Join(order, ",") != strings.Join(want, ",") {
+		t.Errorf("records arrived as %v, want %v", order, want)
+	}
 }

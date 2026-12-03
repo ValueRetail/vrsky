@@ -279,9 +279,10 @@ in a rolling update send one report of a store at a time.
 - Waiting means being retried, and a retry waits out its delay only while
   the worker has a delayed slot for it: 4 per connection and 8 per pod. The
   report being retried takes one, so up to three reports can wait behind it.
-  Those go out on their last attempt (about 2 min 36 s after their first),
-  after the 2 minutes, rather than into the DLQ; a report still on its last
-  retry can then be overtaken by the one after it. Every report beyond the
+  If that report goes through, they go out on their next retry. If it keeps
+  failing, they go out on their last attempt (about 2 min 36 s after their
+  first), after the 2 minutes, rather than into the DLQ; a report still on
+  its last retry can then be overtaken by the one after it. Every report beyond the
   slots is retried at once, uses its 5 attempts in milliseconds and lands in
   the DLQ (logged as `Handler error, retrying at once`). So if Retailhero is
   down while many reports queue up, most of them are in the DLQ within
