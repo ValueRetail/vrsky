@@ -3,6 +3,7 @@ package managementapi
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -82,11 +83,27 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 	if err := repo.LinkUserOIDC(ctx, elsewhere.ID, "https://idp.other.example", "sub-other"); err != nil {
 		t.Fatal(err)
 	}
+	// An SSO-only account (no password), created through some other IdP.
+	ssoOnly := NewUser("sso-only@example.com", "", "SSO Only")
+	if err := repo.CreateUser(ctx, ssoOnly); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.VerifyUserEmail(ctx, ssoOnly.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.LinkUserOIDC(ctx, ssoOnly.ID, "https://idp.x.example", "sub-x"); err != nil {
+		t.Fatal(err)
+	}
 
+	// Each sign-in comes from its own address, so the refusals here don't
+	// add up to the callback's per-address failure limit (#770).
+	calls := 0
 	callback := func(claims map[string]any) *httptest.ResponseRecorder {
 		idp.setNonce("the-nonce")
 		idp.setClaims(claims)
+		calls++
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback?code=good-code&state=the-state", nil)
+		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:40000", calls)
 		for name, v := range map[string]string{
 			oidcStateCookie: "the-state", oidcVerifierCookie: "the-verifier",
 			oidcNonceCookie: "the-nonce", oidcSlugCookie: tenB.Slug,
@@ -151,6 +168,18 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 			reason: "email belongs to an account not linked to this identity",
 		},
 		{
+			name:     "SSO-only user linked to another IdP",
+			claims:   map[string]any{"sub": "sub-attacker-5", "email": ssoOnly.Email, "email_verified": true},
+			existing: ssoOnly, wantCode: "AccountExists",
+			reason: "email belongs to an account not linked to this identity",
+		},
+		{
+			name:     "SSO-only user, email_verified as a string",
+			claims:   map[string]any{"sub": "sub-attacker-6", "email": ssoOnly.Email, "email_verified": "true"},
+			existing: ssoOnly, wantCode: "AccountExists",
+			reason: "email belongs to an account not linked to this identity",
+		},
+		{
 			name:     "existing user, email not verified either",
 			claims:   map[string]any{"sub": "sub-attacker-4", "email": ownerA.Email, "email_verified": false},
 			existing: ownerA, wantCode: "AccountExists",
@@ -166,6 +195,24 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 			claims:   map[string]any{"sub": "sub-new-2", "email": "noclaim@example.org"},
 			wantCode: "EmailNotVerified", reason: "idp did not verify the email",
 		},
+		{
+			name:     "new email, email_verified the string false",
+			claims:   map[string]any{"sub": "sub-new-3", "email": "strfalse@example.org", "email_verified": "false"},
+			wantCode: "EmailNotVerified", reason: "idp did not verify the email",
+		},
+		{
+			name:     "new email, email_verified the string TRUE",
+			claims:   map[string]any{"sub": "sub-new-4", "email": "strupper@example.org", "email_verified": "TRUE"},
+			wantCode: "EmailNotVerified", reason: "idp did not verify the email",
+		},
+		{
+			name:     "new email, email_verified a number",
+			claims:   map[string]any{"sub": "sub-new-5", "email": "number@example.org", "email_verified": 1},
+			wantCode: "EmailNotVerified", reason: "idp did not verify the email",
+		},
+	}
+	if n := count(`SELECT count(*) FROM users WHERE id = $1 AND COALESCE(password_hash, '') = ''`, ssoOnly.ID); n != 1 {
+		t.Fatal("the SSO-only fixture has a password")
 	}
 	for _, tc := range refusals {
 		t.Run("refused/"+tc.name, func(t *testing.T) {
@@ -243,6 +290,16 @@ func TestOIDCCallbackDB_LinksBySubjectOnly(t *testing.T) {
 		if n := count(`SELECT count(*) FROM user_tenant_roles WHERE user_id = $1 AND tenant_id = $2`,
 			u.ID, tenA.ID); n != 0 {
 			t.Errorf("new user was added to workspace A")
+		}
+	})
+
+	t.Run("first sign-in with email_verified the string true", func(t *testing.T) {
+		rec := callback(map[string]any{"sub": "sub-fresh-2", "email": "fresh2@example.org", "email_verified": "true"})
+		if rec.Code != http.StatusFound || !hasSessionCookie(rec) {
+			t.Fatalf("want 302 with a session cookie, got %d %s", rec.Code, rec.Body.String())
+		}
+		if u, err := repo.GetUserByOIDCSubject(ctx, idp.URL, "sub-fresh-2"); err != nil || u == nil || u.Email != "fresh2@example.org" {
+			t.Fatalf("user = %+v, %v", u, err)
 		}
 	})
 }

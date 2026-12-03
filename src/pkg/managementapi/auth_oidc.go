@@ -281,7 +281,7 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// 5. Extract claims we care about.
 	var claims struct {
 		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
+		EmailVerified any    `json:"email_verified"` // some IdPs send the string "true"
 		Name          string `json:"name"`
 	}
 	if err := idToken.Claims(&claims); err != nil || claims.Email == "" {
@@ -303,7 +303,8 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	// 7. Find or auto-provision the user.
 	provider := cfg.IssuerURL // good-enough unique scope per IdP
-	user, err := h.findOrProvisionOIDCUser(ctx, provider, subject, email, claims.Name, claims.EmailVerified)
+	user, err := h.findOrProvisionOIDCUser(ctx, provider, subject, email, claims.Name,
+		claims.EmailVerified == true || claims.EmailVerified == "true")
 	switch {
 	case errors.Is(err, errOIDCEmailTaken):
 		h.logAuthEvent(ctx, r, nil, email, "oidc_login", "denied",
