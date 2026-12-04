@@ -284,7 +284,7 @@ request goes on.
 | `password_changed` / `password_change` | change-password | `success` / `failed` |
 | `email_verified` | the verification link | `success`, `failed` |
 | `logout` | logout | `success`, `failed` |
-| `account_deleted` | account deletion | `success` |
+| `account_deleted` | account deletion | `success`, `failed` (the last owner of a workspace) |
 | `login`, `signup`, `forgot_password`, `change_password` | the failed-attempt limits | `blocked` (once, when a block starts) |
 
 A failed `password_reset` or `email_verified` row says why (`invalid token`,

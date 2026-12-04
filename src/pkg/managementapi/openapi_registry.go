@@ -118,7 +118,7 @@ var apiRoutes = []apiRoute{
 	{"GET /api/v1/auth/me", "get", "/api/v1/auth/me", "Auth", "Current user", nil, nil},
 	{"POST /api/v1/auth/logout", "post", "/api/v1/auth/logout", "Auth", "Log out", nil, nil},
 	{"POST /api/v1/auth/change-password", "post", "/api/v1/auth/change-password", "Auth", "Change the current user's password", nil, nil},
-	{"DELETE /api/v1/auth/me", "delete", "/api/v1/auth/me", "Auth", "Delete the current account", nil, nil},
+	{"DELETE /api/v1/auth/me", "delete", "/api/v1/auth/me", "Auth", "Delete the current account and the workspaces it created; 409 LastOwner while it is the only owner of a workspace somebody else created", nil, nil},
 
 	// --- OIDC / SSO ---
 	{"GET /api/v1/auth/oidc/status", "get", "/api/v1/auth/oidc/status", "Auth", "Whether single sign-on is enabled on this service", nil, nil},
