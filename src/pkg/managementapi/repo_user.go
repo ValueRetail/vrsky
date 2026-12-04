@@ -189,42 +189,135 @@ func verifyUserEmail(ctx context.Context, db execer, userID string) error {
 	return nil
 }
 
-// DeleteUser soft-deletes a user and invalidates all their sessions
+// DeleteUser hard-deletes a user, so the email can be used again, together
+// with the workspaces they created (tenants.owner_id). It runs in one
+// transaction: a failure anywhere leaves the account as it was. It refuses
+// with ErrLastOwner, deleting nothing, while the user is the only owner of a
+// live workspace somebody else created, which would otherwise be left with
+// no owner (#912).
 func (r *PostgresRepository) DeleteUser(ctx context.Context, userID string) error {
-	// Hard delete: remove all related data so the email can be reused
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin account deletion: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 
-	// Invalidate all sessions first
-	if err := r.InvalidateAllUserSessions(ctx, userID); err != nil {
-		return fmt.Errorf("failed to invalidate sessions: %w", err)
+	if err := deleteUser(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit account deletion: %w", err)
+	}
+	return nil
+}
+
+// accountTenant is a workspace an account deletion touches: one the user is
+// a member of, created, or both.
+type accountTenant struct {
+	id      string
+	created bool // tenants.owner_id is the user: deleted with the account
+	live    bool // not soft-deleted
+}
+
+func deleteUser(ctx context.Context, tx *sql.Tx, userID string) error {
+	// Lock the user first. A new membership for this user needs FOR KEY
+	// SHARE on this row (the foreign key), so none can appear between the
+	// guard below and the commit.
+	var id string
+	// lint:tenant-ok — primary-key lookup; users are not tenant-scoped.
+	err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return auth.ErrUserNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("failed to lock user: %w", err)
 	}
 
-	// Delete verification tokens
-	// lint:tenant-ok — primary-key lookup; tenant ownership verified by caller.
-	_, _ = r.db.ExecContext(ctx, `DELETE FROM email_verification_tokens WHERE user_id = $1`, userID)
+	tenants, err := accountTenants(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	// The same per-workspace lock as SetTenantMemberRole and
+	// RemoveTenantMember, so a demote or removal on the same workspace
+	// queues behind this deletion or the other way round. Workspaces are
+	// taken in tenant id order, so two account deletions never deadlock.
+	for _, t := range tenants {
+		roles, err := lockTenantRoles(ctx, tx, t.id)
+		if err != nil {
+			return fmt.Errorf("failed to lock workspace members: %w", err)
+		}
+		if !t.created && t.live && roles[userID] == "owner" && otherOwners(roles, userID) == 0 {
+			return ErrLastOwner
+		}
+	}
 
-	// Delete password reset tokens
-	// lint:tenant-ok — primary-key lookup; tenant ownership verified by caller.
-	_, _ = r.db.ExecContext(ctx, `DELETE FROM password_reset_tokens WHERE user_id = $1`, userID)
-
-	// Delete user tenant roles
-	// lint:tenant-ok — primary-key lookup; tenant ownership verified by caller.
-	_, _ = r.db.ExecContext(ctx, `DELETE FROM user_tenant_roles WHERE user_id = $1`, userID)
-
-	// Delete tenants owned by user
-	// lint:tenant-ok — primary-key lookup; tenant ownership verified by caller.
-	_, _ = r.db.ExecContext(ctx, `DELETE FROM tenants WHERE owner_id = $1`, userID)
-
-	// Delete the user
-	result, err := r.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	if err := invalidateAllUserSessions(ctx, tx, userID); err != nil {
+		return err
+	}
+	// lint:tenant-ok — keyed by user; tokens are not tenant-scoped.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM email_verification_tokens WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("failed to delete verification tokens: %w", err)
+	}
+	// lint:tenant-ok — keyed by user; tokens are not tenant-scoped.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM password_reset_tokens WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("failed to delete password reset tokens: %w", err)
+	}
+	// Invites of the created workspaces go first, in their own statement.
+	// AcceptInvite locks the invite and then the workspace row; letting the
+	// workspace delete cascade to its invites would take the two the other
+	// way round and could deadlock with it.
+	// lint:tenant-ok — scoped to the workspaces this user created.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_invites
+		WHERE tenant_id IN (SELECT id FROM tenants WHERE owner_id = $1)`, userID); err != nil {
+		return fmt.Errorf("failed to delete invites of owned workspaces: %w", err)
+	}
+	// lint:tenant-ok — the workspaces this user created.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tenants WHERE owner_id = $1`, userID); err != nil {
+		return fmt.Errorf("failed to delete owned workspaces: %w", err)
+	}
+	// The remaining memberships, already locked above, go with the user
+	// (ON DELETE CASCADE).
+	// lint:tenant-ok — primary-key delete; users are not tenant-scoped.
+	result, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, userID)
 	if err != nil {
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
-	rows, _ := result.RowsAffected()
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to delete user: %w", err)
+	}
 	if rows == 0 {
 		return auth.ErrUserNotFound
 	}
-
 	return nil
+}
+
+// accountTenants lists the workspaces the user is a member of or created,
+// in tenant id order.
+func accountTenants(ctx context.Context, tx *sql.Tx, userID string) ([]accountTenant, error) {
+	// lint:tenant-ok — every workspace of one user, by membership or creation.
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, owner_id = $1, deleted_at IS NULL FROM tenants
+		WHERE owner_id = $1
+		   OR id IN (SELECT tenant_id FROM user_tenant_roles WHERE user_id = $1)
+		ORDER BY id
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the user's workspaces: %w", err)
+	}
+	defer rows.Close()
+	var out []accountTenant
+	for rows.Next() {
+		var t accountTenant
+		if err := rows.Scan(&t.id, &t.created, &t.live); err != nil {
+			return nil, fmt.Errorf("failed to list the user's workspaces: %w", err)
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to list the user's workspaces: %w", err)
+	}
+	return out, nil
 }
 
 // ============================================

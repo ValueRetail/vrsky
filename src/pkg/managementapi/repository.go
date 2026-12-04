@@ -346,7 +346,9 @@ type Repository interface {
 	// User Account Deletion
 	// ============================================
 
-	// DeleteUser soft-deletes a user and invalidates all their sessions
+	// DeleteUser deletes a user and the workspaces they created, in one
+	// transaction. ErrLastOwner while they are the only owner of a workspace
+	// somebody else created.
 	DeleteUser(ctx context.Context, userID string) error
 
 	// ============================================
