@@ -1938,6 +1938,13 @@ Last updated 2026-10-28.
     `LastOwner` (and any 500) leaves the user with no message. Show the
     API's message. Found in #912.
 
+255. **The `account_deleted` success row never reaches the security log.**
+    `DeleteAccount` writes it after the user row is gone, with the deleted
+    user's id, and `auth_audit_log.user_id` references `users`, so the
+    insert fails and only a warning is logged. Write it with no user id
+    (keeping the email), or inside the deletion transaction before the
+    user delete so `ON DELETE SET NULL` keeps it. Found in the #912 review.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

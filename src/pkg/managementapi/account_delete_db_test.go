@@ -358,3 +358,50 @@ func TestRaceSweepDB_OwnersDeleteTheirAccounts(t *testing.T) {
 		}
 	}
 }
+
+// An invite accept into a workspace the user created, held open while the
+// account deletion starts: the accept has the invite locked and still has
+// to add the member (which needs the workspace row). The deletion takes the
+// invites before the workspace, the order the accept uses, so it waits and
+// both finish instead of deadlocking.
+func TestDeleteUserDB_WaitsForAHeldInviteAccept(t *testing.T) {
+	ctx := tokenRaceContext(t)
+	f := newDeleteFixture(t, ctx, 3, "viewer", "owner")
+	inv, err := f.repo.CreateInvite(ctx, f.ownTenant, f.b.Email, "editor", f.a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	accept, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = accept.Rollback() }()
+	// lint:tenant-ok — test: the lock AcceptInvite takes by token.
+	if _, err := accept.ExecContext(ctx, `SELECT id FROM tenant_invites WHERE token = $1 FOR UPDATE`, inv.Token); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- f.repo.DeleteUser(ctx, f.a.ID) }()
+	waitForLockWaiter(t, ctx, f.db, done, "the account deletion")
+
+	// The rest of AcceptInvite: the membership, then the invite.
+	if err := addTenantMember(ctx, accept, f.ownTenant, f.b.ID, inv.Role); err != nil {
+		t.Fatalf("accept's membership insert: %v", err)
+	}
+	// lint:tenant-ok — test: primary key of the row locked above.
+	if _, err := accept.ExecContext(ctx, `UPDATE tenant_invites SET status = 'accepted', accepted_at = NOW()
+		WHERE id = $1`, inv.ID); err != nil {
+		t.Fatalf("accept's invite update: %v", err)
+	}
+	if err := accept.Commit(); err != nil {
+		t.Fatalf("accept commit: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("DeleteUser after a held accept: %v", err)
+	}
+	if got := f.state(t, ctx); got != (accountState{}) {
+		t.Fatalf("after DeleteUser: %+v, want everything gone", got)
+	}
+}

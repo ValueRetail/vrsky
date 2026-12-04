@@ -99,7 +99,10 @@ memberships gone, user row still there).
   nothing changed; a second owner present lets it through; a failure partway
   (a trigger that raises on the user delete) rolls back everything; a held
   demote of the other owner makes the delete wait and then refuse, and a
-  held delete makes the demote wait and then refuse.
+  held delete makes the demote wait and then refuse; an invite accept held
+  open on a created workspace makes the delete wait, and both finish (with
+  the invites-first statement removed this deadlocks); two owners deleting
+  their accounts at once leave one owner.
 - Handler test: `ErrLastOwner` is a 409 `LastOwner`.
 - Mutation: drop the guard, the last-owner and concurrent tests fail.
 - `go build`, `go vet`, `golangci-lint run`, `go test -race`,
