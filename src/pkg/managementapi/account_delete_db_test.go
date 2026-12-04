@@ -405,3 +405,63 @@ func TestDeleteUserDB_WaitsForAHeldInviteAccept(t *testing.T) {
 		t.Fatalf("after DeleteUser: %+v, want everything gone", got)
 	}
 }
+
+// A membership for the deleted user, added and committed while the deletion
+// runs. The inserting transaction holds FOR KEY SHARE on the user row (the
+// foreign key), so the deletion's FOR UPDATE on that row waits for it and
+// then counts the owners it left behind. Without that lock the guard would
+// read the workspace before the commit and delete an account that was the
+// last owner.
+func TestDeleteUserDB_WaitsForAHeldMembershipOnTheUserRow(t *testing.T) {
+	ctx := tokenRaceContext(t)
+	f := newDeleteFixture(t, ctx, 3, "viewer", "owner")
+	c := sweepUser(t, f.repo, "c@example.com")
+	u, err := f.repo.CreateTenant(ctx, c.ID, "C's", "c-own")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// B is a second owner, then C steps down: B is the only owner left.
+	if err := f.repo.AddTenantMember(ctx, u.ID, f.b.ID, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.SetTenantMemberRole(ctx, u.ID, c.ID, "viewer"); err != nil {
+		t.Fatal(err)
+	}
+
+	held, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback() }()
+	// A becomes an owner of U and B steps down, both uncommitted.
+	if err := addTenantMember(ctx, held, u.ID, f.a.ID, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	// lint:tenant-ok — test: demote B inside the held transaction.
+	if _, err := held.ExecContext(ctx, `UPDATE user_tenant_roles SET role = 'viewer'
+		WHERE tenant_id = $1 AND user_id = $2`, u.ID, f.b.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- f.repo.DeleteUser(ctx, f.a.ID) }()
+	waitForLockWaiter(t, ctx, f.db, done, "the account deletion")
+
+	if err := held.Commit(); err != nil {
+		t.Fatalf("held commit: %v", err)
+	}
+	if err := <-done; !errors.Is(err, ErrLastOwner) {
+		t.Fatalf("DeleteUser after a held membership: %v, want ErrLastOwner", err)
+	}
+	if n := ownerCount(t, ctx, f.db, u.ID); n != 1 {
+		t.Fatalf("owners left in the shared workspace: %d, want 1", n)
+	}
+	var users int
+	// lint:tenant-ok — test: users are not tenant-scoped.
+	if err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE id = $1`, f.a.ID).Scan(&users); err != nil {
+		t.Fatal(err)
+	}
+	if users != 1 {
+		t.Fatalf("user A rows after a refused deletion: %d, want 1", users)
+	}
+}
