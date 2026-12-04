@@ -36,7 +36,11 @@ var ErrAlreadyMember = errors.New("user is already a member of this tenant")
 // direct add, not an email invite. Returns ErrAlreadyMember if the (user,
 // tenant) membership already exists.
 func (r *PostgresRepository) AddTenantMember(ctx context.Context, tenantID, userID, role string) error {
-	res, err := r.db.ExecContext(ctx, `
+	return addTenantMember(ctx, r.db, tenantID, userID, role)
+}
+
+func addTenantMember(ctx context.Context, db execer, tenantID, userID, role string) error {
+	res, err := db.ExecContext(ctx, `
 		INSERT INTO user_tenant_roles (user_id, tenant_id, role, invited_at, joined_at)
 		VALUES ($1, $2, $3, NOW(), NOW())
 		ON CONFLICT (user_id, tenant_id) DO NOTHING
@@ -87,6 +91,46 @@ func (r *PostgresRepository) ListTenantMembers(ctx context.Context, tenantID str
 	return out, rows.Err()
 }
 
+// lockTenantRoles locks every membership row of the tenant, in user_id
+// order, and returns each member's role. The owner guard decides from these
+// rows: a plain count under READ COMMITTED let two owners demote or remove
+// each other at once, each still seeing the other, and leave the tenant
+// with none (#776). A second guard on the same tenant waits here until the
+// first commits and then reads its result; the fixed order means two of
+// them never deadlock.
+func lockTenantRoles(ctx context.Context, tx *sql.Tx, tenantID string) (map[string]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT user_id, role FROM user_tenant_roles
+		WHERE tenant_id = $1
+		ORDER BY user_id
+		FOR UPDATE
+	`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	roles := map[string]string{}
+	for rows.Next() {
+		var userID, role string
+		if err := rows.Scan(&userID, &role); err != nil {
+			return nil, err
+		}
+		roles[userID] = role
+	}
+	return roles, rows.Err()
+}
+
+// otherOwners counts the owners in roles other than userID.
+func otherOwners(roles map[string]string, userID string) int {
+	n := 0
+	for id, role := range roles {
+		if id != userID && role == "owner" {
+			n++
+		}
+	}
+	return n
+}
+
 // SetTenantMemberRole changes a user's role in a tenant. Refuses if the
 // change would leave the tenant with zero owners.
 func (r *PostgresRepository) SetTenantMemberRole(ctx context.Context, tenantID, userID, newRole string) error {
@@ -96,34 +140,20 @@ func (r *PostgresRepository) SetTenantMemberRole(ctx context.Context, tenantID, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Read the current row so we can detect owner-demotion.
-	var current string
-	err = tx.QueryRowContext(ctx, `
-		SELECT role FROM user_tenant_roles
-		WHERE tenant_id = $1 AND user_id = $2
-	`, tenantID, userID).Scan(&current)
-	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("user is not a member of this tenant")
-	}
+	roles, err := lockTenantRoles(ctx, tx, tenantID)
 	if err != nil {
 		return err
+	}
+	current, ok := roles[userID]
+	if !ok {
+		return errors.New("user is not a member of this tenant")
 	}
 	if current == newRole {
 		return nil
 	}
 	// If demoting away from owner, ensure another owner exists.
-	if current == "owner" && newRole != "owner" {
-		var owners int
-		err = tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM user_tenant_roles WHERE tenant_id = $1 AND role = 'owner'`,
-			tenantID,
-		).Scan(&owners)
-		if err != nil {
-			return err
-		}
-		if owners <= 1 {
-			return ErrLastOwner
-		}
+	if current == "owner" && newRole != "owner" && otherOwners(roles, userID) == 0 {
+		return ErrLastOwner
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE user_tenant_roles SET role = $3
@@ -143,29 +173,16 @@ func (r *PostgresRepository) RemoveTenantMember(ctx context.Context, tenantID, u
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var current string
-	err = tx.QueryRowContext(ctx, `
-		SELECT role FROM user_tenant_roles
-		WHERE tenant_id = $1 AND user_id = $2
-	`, tenantID, userID).Scan(&current)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil // already gone — idempotent
-	}
+	roles, err := lockTenantRoles(ctx, tx, tenantID)
 	if err != nil {
 		return err
 	}
-	if current == "owner" {
-		var owners int
-		err = tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM user_tenant_roles WHERE tenant_id = $1 AND role = 'owner'`,
-			tenantID,
-		).Scan(&owners)
-		if err != nil {
-			return err
-		}
-		if owners <= 1 {
-			return ErrLastOwner
-		}
+	current, ok := roles[userID]
+	if !ok {
+		return nil // already gone — idempotent
+	}
+	if current == "owner" && otherOwners(roles, userID) == 0 {
+		return ErrLastOwner
 	}
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM user_tenant_roles WHERE tenant_id = $1 AND user_id = $2

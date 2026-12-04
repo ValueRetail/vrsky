@@ -53,8 +53,13 @@ type Repository interface {
 	// UpdateUserLastLogin updates the last login timestamp
 	UpdateUserLastLogin(ctx context.Context, userID string) error
 
-	// UpdateUserPassword updates a user's password hash
+	// UpdateUserPassword writes a password hash with no check. Only tests
+	// call it; production code uses ChangeUserPassword or a reset token.
 	UpdateUserPassword(ctx context.Context, userID, passwordHash string) error
+
+	// ChangeUserPassword sets a new hash and ends every session, only while
+	// the stored hash is still currentHash; otherwise ErrPasswordChanged.
+	ChangeUserPassword(ctx context.Context, userID, currentHash, newHash string) error
 
 	// VerifyUserEmail marks a user's email as verified
 	VerifyUserEmail(ctx context.Context, userID string) error
@@ -65,6 +70,10 @@ type Repository interface {
 
 	// CreateSession creates a new session in the database
 	CreateSession(ctx context.Context, session *Session) error
+
+	// CreateSessionForPassword creates a session only while the user's hash
+	// is still passwordHash; otherwise auth.ErrInvalidCredentials.
+	CreateSessionForPassword(ctx context.Context, session *Session, passwordHash string) error
 
 	// GetSessionByTokenHash retrieves a session by token hash
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (*Session, error)

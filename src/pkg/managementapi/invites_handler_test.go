@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -21,6 +22,9 @@ type inviteRepo struct {
 	byToken map[string]*TenantInvite
 	added   []string // userIDs added as members
 	seq     int
+	// beforeAccept, if set, runs as AcceptInvite starts: what another
+	// request did after the handler's own checks.
+	beforeAccept func()
 }
 
 func newInviteRepo() *inviteRepo {
@@ -109,11 +113,25 @@ func (r *inviteRepo) RevokeInvite(_ context.Context, tenantID, id string) error 
 	return nil
 }
 
-func (r *inviteRepo) MarkInviteAccepted(_ context.Context, id string) error {
-	if inv, ok := r.invites[id]; ok {
-		inv.Status = "accepted"
+func (r *inviteRepo) AcceptInvite(ctx context.Context, token, userID string) (*TenantInvite, error) {
+	if r.beforeAccept != nil {
+		r.beforeAccept()
 	}
-	return nil
+	inv, ok := r.byToken[token]
+	switch {
+	case !ok:
+		return nil, ErrInviteNotFound
+	case inv.Status != "pending":
+		return nil, ErrInviteNotPending
+	case time.Now().After(inv.ExpiresAt):
+		return nil, ErrInviteExpired
+	}
+	// As the real repository: an existing membership is kept, not an error.
+	if err := r.AddTenantMember(ctx, inv.TenantID, userID, inv.Role); err != nil && !errors.Is(err, ErrAlreadyMember) {
+		return nil, err
+	}
+	inv.Status = "accepted"
+	return inv, nil
 }
 
 func itoaInvite(n int) string { return string(rune('0' + n)) }
@@ -224,6 +242,46 @@ func TestInviteAccept_EmailMismatchRejected(t *testing.T) {
 	}
 	if len(repo.added) != 0 {
 		t.Fatalf("accept mismatch: no member should be added, got %v", repo.added)
+	}
+}
+
+// The invite changes after the handler's own checks: AcceptInvite's answer
+// decides, and no member is added (#776).
+func TestInviteAccept_ChangedAfterTheChecks(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(r *inviteRepo, inv *TenantInvite)
+		want   int
+	}{
+		{"revoked", func(r *inviteRepo, inv *TenantInvite) {
+			_ = r.RevokeInvite(context.Background(), inv.TenantID, inv.ID)
+		}, http.StatusConflict},
+		{"resent", func(r *inviteRepo, inv *TenantInvite) {
+			_, _ = r.ResendInvite(context.Background(), inv.TenantID, inv.ID)
+		}, http.StatusNotFound},
+		{"expired", func(_ *inviteRepo, inv *TenantInvite) {
+			inv.ExpiresAt = time.Now().Add(-time.Minute)
+		}, http.StatusGone},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo := newInviteRepo()
+			h := NewHandler(repo, NewValidator())
+			inv, _ := repo.CreateInvite(context.Background(), "t", "invitee@example.com", "viewer", "owner-1")
+			repo.beforeAccept = func() { c.change(repo, inv) }
+
+			body, _ := json.Marshal(acceptInviteRequest{Token: inv.Token})
+			ctx := context.WithValue(context.Background(), UserContextKey, &User{ID: "u-7", Email: "invitee@example.com"})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/invites/accept", bytes.NewReader(body)).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			h.HandleAcceptInvite(rec, req)
+			if rec.Code != c.want {
+				t.Fatalf("want %d, got %d: %s", c.want, rec.Code, rec.Body.String())
+			}
+			if len(repo.added) != 0 {
+				t.Fatalf("no member should be added, got %v", repo.added)
+			}
+		})
 	}
 }
 

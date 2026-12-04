@@ -130,6 +130,45 @@ func updateUserPassword(ctx context.Context, db execer, userID, passwordHash str
 	return nil
 }
 
+// ErrPasswordChanged means the user's password hash is no longer the one the
+// caller checked: another change or a reset got there first (#776).
+var ErrPasswordChanged = errors.New("password was changed by another request")
+
+// ChangeUserPassword replaces the password hash and ends every session of the
+// user, in one transaction, but only while the stored hash is still
+// currentHash, the one the caller verified the current password against. Of
+// two requests that checked the same password, or a change that checked it
+// before a reset committed, only the first writes; the other gets
+// ErrPasswordChanged and changes nothing (#776).
+func (r *PostgresRepository) ChangeUserPassword(ctx context.Context, userID, currentHash, newHash string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin password change: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// lint:tenant-ok — primary-key lookup; users are not tenant-scoped.
+	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3 AND password_hash = $4`,
+		newHash, time.Now().UTC(), userID, currentHash)
+	if err != nil {
+		return fmt.Errorf("failed to update password: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to update password: %w", err)
+	}
+	if n == 0 {
+		return ErrPasswordChanged
+	}
+	if err := invalidateAllUserSessions(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit password change: %w", err)
+	}
+	return nil
+}
+
 // VerifyUserEmail marks a user's email as verified and activates the account
 func (r *PostgresRepository) VerifyUserEmail(ctx context.Context, userID string) error {
 	return verifyUserEmail(ctx, r.db, userID)
@@ -194,6 +233,43 @@ func (r *PostgresRepository) DeleteUser(ctx context.Context, userID string) erro
 
 // CreateSession creates a new session in the database
 func (r *PostgresRepository) CreateSession(ctx context.Context, session *Session) error {
+	return createSession(ctx, r.db, session)
+}
+
+// CreateSessionForPassword creates a session for a login that verified the
+// password against passwordHash, only while that is still the user's hash.
+// The user row is locked FOR SHARE first, in the same transaction as the
+// insert: a reset or change that already holds the row makes the login wait
+// and then refuses it with auth.ErrInvalidCredentials, and one that comes
+// after waits for the insert and then ends the new session with the others.
+// Either way no session from the old password outlives the change (#776).
+func (r *PostgresRepository) CreateSessionForPassword(ctx context.Context, session *Session, passwordHash string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin session: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var id string
+	// lint:tenant-ok — primary-key lookup; users are not tenant-scoped.
+	err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = $1 AND password_hash = $2 FOR SHARE`,
+		session.UserID, passwordHash).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return auth.ErrInvalidCredentials
+	}
+	if err != nil {
+		return fmt.Errorf("failed to check password for session: %w", err)
+	}
+	if err := createSession(ctx, tx, session); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit session: %w", err)
+	}
+	return nil
+}
+
+func createSession(ctx context.Context, db execer, session *Session) error {
 	query := `
 		INSERT INTO sessions (
 			id, user_id, token_hash, ip_address, user_agent,
@@ -202,7 +278,7 @@ func (r *PostgresRepository) CreateSession(ctx context.Context, session *Session
 	`
 
 	// lint:tenant-ok — primary-key lookup; tenant ownership verified by caller.
-	_, err := r.db.ExecContext(
+	_, err := db.ExecContext(
 		ctx, query,
 		session.ID, session.UserID, session.TokenHash, session.IPAddress, session.UserAgent,
 		session.CreatedAt, session.ExpiresAt, session.LastActivity, session.IsActive,

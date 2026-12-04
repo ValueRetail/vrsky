@@ -221,13 +221,23 @@ func (h *Handler) HandleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if aerr := h.repo.AddTenantMember(ctx, inv.TenantID, user.ID, inv.Role); aerr != nil && !errors.Is(aerr, ErrAlreadyMember) {
-		_ = writeError(w, http.StatusInternalServerError, "DatabaseError", aerr.Error(), nil)
+	// The checks above answer the common cases; AcceptInvite repeats them
+	// with the invite locked, so a revoke, resend or second accept that got
+	// in since cannot be overtaken (#776).
+	inv, err = store.AcceptInvite(ctx, req.Token, user.ID)
+	switch {
+	case errors.Is(err, ErrInviteNotFound):
+		_ = writeError(w, http.StatusNotFound, "InvalidInvite", "invite not found or already used", nil)
 		return
-	}
-	if merr := store.MarkInviteAccepted(ctx, inv.ID); merr != nil {
-		// Membership already granted; log-and-continue rather than fail the user.
-		SetAuditDetail(ctx, "invite_accept_mark_error", merr.Error())
+	case errors.Is(err, ErrInviteNotPending):
+		_ = writeError(w, http.StatusConflict, "InviteUsed", "this invite has already been accepted or revoked", nil)
+		return
+	case errors.Is(err, ErrInviteExpired):
+		_ = writeError(w, http.StatusGone, "InviteExpired", "this invite has expired; ask an admin to resend it", nil)
+		return
+	case err != nil:
+		_ = writeError(w, http.StatusInternalServerError, "DatabaseError", err.Error(), nil)
+		return
 	}
 
 	// The user is a member now: the entry belongs in the joined workspace's
