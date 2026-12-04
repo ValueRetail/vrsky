@@ -1931,19 +1931,19 @@ Last updated 2026-10-28.
     `ON DELETE CASCADE`, so deleting a created workspace that has such rows
     fails. Before #912 that left a half-deleted account; now the whole
     deletion rolls back with a 500. Add the cascades in a migration
-    (`agent:needs-human`: changes what a delete removes). Found in #912.
+    (`agent:needs-human`: changes what a delete removes). Found in #912. Now issue #917.
 
 254. **The UI swallows a failed account deletion.** `Header.tsx` catches
     any error from `deleteAccount()` and does nothing, so the new 409
     `LastOwner` (and any 500) leaves the user with no message. Show the
-    API's message. Found in #912.
+    API's message. Found in #912. Now issue #918.
 
 255. **The `account_deleted` success row never reaches the security log.**
     `DeleteAccount` writes it after the user row is gone, with the deleted
     user's id, and `auth_audit_log.user_id` references `users`, so the
     insert fails and only a warning is logged. Write it with no user id
     (keeping the email), or inside the deletion transaction before the
-    user delete so `ON DELETE SET NULL` keeps it. Found in the #912 review.
+    user delete so `ON DELETE SET NULL` keeps it. Found in the #912 review. Now issue #919.
 
 ## Human
 
@@ -1989,4 +1989,4 @@ Last updated 2026-10-28.
     access, even when someone else is also an owner (kept as it was in
     #912). Options: hand the workspace to another owner, refuse like the
     last-owner guard does, or keep deleting with a clearer warning. Once
-    decided, an agent can build it.
+    decided, an agent can build it. Now issue #920.
