@@ -219,15 +219,15 @@ func (c *sapConsumer) tryStart(ctx context.Context, connectionID, tenantID strin
 		return sdk.TransientIfDBDown(err)
 	}
 	if err := cfg.validate(); err != nil {
-		logger.Error("SAP S/4HANA config incomplete", "error", err)
+		claim.Refuse(c.db, logger, "SAP S/4HANA config incomplete", err)
 		return err
 	}
 	if cfg.PollIntervalSeconds <= 0 {
-		logger.Error("SAP S/4HANA consumer needs poll_interval_seconds > 0")
+		claim.Refuse(c.db, logger, "sap s4hana consumer needs poll_interval_seconds > 0", nil)
 		return errors.New("sap s4hana consumer needs poll_interval_seconds > 0")
 	}
 	if err := cfg.checkURLs(c.allowPrivate); err != nil {
-		logger.Error("SAP S/4HANA address refused", "error", err)
+		claim.Refuse(c.db, logger, "SAP S/4HANA address refused", err)
 		return err
 	}
 

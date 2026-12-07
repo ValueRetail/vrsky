@@ -194,15 +194,15 @@ func (c *vismaConsumer) tryStart(ctx context.Context, connectionID, tenantID str
 		return sdk.TransientIfDBDown(err)
 	}
 	if cfg.BaseURL == "" || cfg.Scope == "" || cfg.ClientID == "" || cfg.ClientSecret == "" || cfg.Resource == "" {
-		logger.Error("Visma config incomplete (need base_url, scope, resource, client_id, client_secret_secret_id)")
+		claim.Refuse(c.db, logger, "visma config incomplete (need base_url, scope, resource, client_id, client_secret_secret_id)", nil)
 		return errors.New("visma config incomplete")
 	}
 	if err := vismaurl.Check(cfg.BaseURL, cfg.TokenURL, c.allowPrivate); err != nil {
-		logger.Error("Visma connection not started: " + err.Error())
+		claim.Refuse(c.db, logger, "Visma connection not started", err)
 		return err
 	}
 	if cfg.PollIntervalSeconds <= 0 {
-		logger.Error("Visma consumer needs poll_interval_seconds > 0")
+		claim.Refuse(c.db, logger, "visma consumer needs poll_interval_seconds > 0", nil)
 		return errors.New("visma consumer needs poll_interval_seconds > 0")
 	}
 

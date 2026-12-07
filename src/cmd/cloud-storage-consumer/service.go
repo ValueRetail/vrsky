@@ -320,31 +320,14 @@ type activeConn struct {
 }
 
 // refuseStart logs a start this consumer refuses for its config and marks the
-// connection "error", so the user sees it instead of a "running" connection
-// that ingests nothing (#724). The management API refuses the same configs
-// when the connection is started; this covers one saved before that check, or
-// one RestoreRunning brings back on boot.
-//
-// The write takes the claim's place in the connection's status order through
-// Activate (with nothing to insert: the connection is not active), so it
-// cannot land over a newer start's "running". A stop that took the claim
-// while this start was in flight wins: Activate fails and nothing is written,
-// so the user's stop is not overwritten by "error".
+// connection "error" with the reason, so the user sees it instead of a
+// "running" connection that ingests nothing (#724, #822). The management API
+// refuses the same configs when the connection is started; this covers one
+// saved before that check, or one RestoreRunning brings back on boot. The
+// write, its place in the status order and its stop handling are
+// sdk.StartClaim.Refuse's.
 func (s *cloudConsumer) refuseStart(claim *sdk.StartClaim, connectionID, tenantID string, logger *slog.Logger, msg string, cause error) {
-	if cause != nil {
-		logger.Error(msg, "error", cause)
-	} else {
-		logger.Error(msg)
-	}
-	if !claim.Activate(func() {}) {
-		logger.Info("Start refused after a stop arrived; leaving the status alone")
-		return
-	}
-	claim.RunningStatus().Write(func() {
-		if err := s.updateConnectionStatus(connectionID, tenantID, "error"); err != nil {
-			logger.Error("could not mark the refused start as error", "error", err)
-		}
-	})
+	claim.Refuse(s.db, logger, msg, cause)
 }
 
 // dropActive removes connID from the active map if the entry is still own.

@@ -195,11 +195,11 @@ func (c *brightpearlConsumer) tryStart(ctx context.Context, connectionID, tenant
 		return sdk.TransientIfDBDown(err)
 	}
 	if cfg.AppRef == "" || cfg.StaffToken == "" || cfg.baseURL() == "" {
-		logger.Error("Brightpearl config incomplete (need account_code+datacenter or base_url, app_ref, staff_token_secret_id)")
+		claim.Refuse(c.db, logger, "brightpearl config incomplete (need account_code+datacenter or base_url, app_ref, staff_token_secret_id)", nil)
 		return errors.New("brightpearl config incomplete")
 	}
 	if err := cfg.checkBaseURL(c.allowPrivate); err != nil {
-		logger.Error("Brightpearl base URL refused", "error", err)
+		claim.Refuse(c.db, logger, "Brightpearl base URL refused", err)
 		return err
 	}
 	// poll_interval <= 0 → webhook-only (valid).

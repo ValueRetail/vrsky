@@ -239,7 +239,7 @@ func (s *dbConsumer) tryStart(ctx context.Context, connectionID, tenantID string
 
 	sourceDB, err := s.openSource(connStr)
 	if err != nil {
-		s.logger.Error("Failed to open source database", "error", safeurl.Detail(err))
+		claim.Refuse(s.db, s.logger.With("connection_id", connectionID), "Failed to open source database", err)
 		// The event stream is the tenant's: a dial error names the address
 		// the host resolved to and the resolver (#819).
 		s.emitEvent(connectionID, DBEvent{
@@ -258,7 +258,11 @@ func (s *dbConsumer) tryStart(ctx context.Context, connectionID, tenantID string
 		})
 		// A source that does not answer may come back; one that refuses the
 		// login or the database name will not.
-		return sdk.TransientIfDBDown(err)
+		perr := sdk.TransientIfDBDown(err)
+		if !sdk.IsTransientStart(perr) {
+			claim.Refuse(s.db, s.logger.With("connection_id", connectionID), "Cannot reach database", err)
+		}
+		return perr
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

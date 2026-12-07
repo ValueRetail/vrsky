@@ -395,23 +395,23 @@ func (c *bcConsumer) tryStart(ctx context.Context, connectionID, tenantID string
 		return sdk.TransientIfDBDown(err)
 	}
 	if cfg.AADTenantID == "" || cfg.ClientID == "" || cfg.ClientSecret == "" || cfg.CompanyID == "" {
-		logger.Error("Business Central config incomplete (need aad_tenant_id, company_id, client_id, client_secret_secret_id)")
+		claim.Refuse(c.db, logger, "business central config incomplete (need aad_tenant_id, company_id, client_id, client_secret_secret_id)", nil)
 		return errors.New("business central config incomplete")
 	}
 	if cfg.PollIntervalSeconds <= 0 {
-		logger.Error("Business Central consumer needs poll_interval_seconds > 0")
+		claim.Refuse(c.db, logger, "business central consumer needs poll_interval_seconds > 0", nil)
 		return errors.New("business central consumer needs poll_interval_seconds > 0")
 	}
 	if err := cfg.validatePictures(); err != nil {
-		logger.Error("Business Central consumer not started", "error", err)
+		claim.Refuse(c.db, logger, "Business Central consumer not started", err)
 		return err
 	}
 	if err := cfg.validateLookback(); err != nil {
-		logger.Error("Business Central consumer not started", "error", err)
+		claim.Refuse(c.db, logger, "Business Central consumer not started", err)
 		return err
 	}
 	if err := cfg.checkURLs(c.allowPrivate); err != nil {
-		logger.Error("Business Central consumer not started: address refused", "error", err)
+		claim.Refuse(c.db, logger, "Business Central consumer not started: address refused", err)
 		return err
 	}
 

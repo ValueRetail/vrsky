@@ -586,6 +586,19 @@ func (h *Handler) StartConnection(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The database clock now, before anything below could make a worker act
+	// on this start: the "running" write further down keeps an "error" a
+	// worker writes from here on (#822).
+	began, err := h.repo.BeginConnectionStart(ctx, tenantID, connID)
+	if err != nil {
+		if _, ok := err.(*NotFoundError); ok {
+			_ = writeError(w, http.StatusNotFound, "NotFound", "connection not found", nil)
+		} else {
+			_ = writeError(w, http.StatusInternalServerError, "DatabaseError", "failed to retrieve connection", nil)
+		}
+		return
+	}
+
 	// Pin the connection to a tenant NATS instance for discovery/placement (#19)
 	// BEFORE deploying, so the orchestrator points the workers' NATS_URLS at the
 	// placed instance (the pkg/runtime workers can't self-discover). No-op unless
@@ -608,12 +621,26 @@ func (h *Handler) StartConnection(w http.ResponseWriter, r *http.Request) {
 	// the general UpdateConnection does NOT persist status/started_at, so relying
 	// on it left connections permanently "stopped" in the DB — which made the
 	// stop path's idempotency guard skip orchestrator teardown (leaking workers).
+	//
+	// The write is conditional (#822): a worker that refused this start has
+	// put status "error" and its reason on the row since began, and "running"
+	// must not overwrite that. The row is read again then, so the answer
+	// shows what the connection is now.
 	conn.Status = "running"
 	conn.StartedAt = pointerTo(time.Now().UTC())
 
-	if err := h.repo.UpdateConnectionStatus(ctx, connID, "running", nil); err != nil {
+	written, err := h.repo.MarkConnectionRunning(ctx, tenantID, connID, began)
+	if err != nil {
 		_ = writeError(w, http.StatusInternalServerError, "DatabaseError", "failed to update connection status", nil)
 		return
+	}
+	if !written {
+		slog.Default().Warn("connection start: a worker refused the start before the running write; keeping its error", "connection", connID)
+		if cur, gerr := h.repo.GetConnection(ctx, connID); gerr == nil && cur.TenantID == tenantID {
+			conn = cur
+		} else {
+			conn.Status = "error"
+		}
 	}
 
 	// Count the deploy for per-tenant usage metering (#92). The usage rollup

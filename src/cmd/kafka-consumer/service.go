@@ -208,7 +208,7 @@ func (k *kafkaConsumer) tryStart(ctx context.Context, connectionID, tenantID str
 		return nil
 	}
 	if len(cfg.Brokers) == 0 || cfg.Topic == "" || cfg.ConsumerGroup == "" {
-		logger.Error("Kafka config incomplete (need brokers, topic, consumer_group)")
+		claim.Refuse(k.db, logger, "kafka config incomplete (need brokers, topic, consumer_group)", nil)
 		return errors.New("kafka config incomplete (need brokers, topic, consumer_group)")
 	}
 
