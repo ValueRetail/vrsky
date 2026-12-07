@@ -345,9 +345,10 @@ func TestStart_RefusedAfterStopWritesNothing(t *testing.T) {
 	f := newSRFixture(t)
 	f.nodes = mpNodes("in/", "", "move", "")
 	f.expectLookup(nil)
-	// Sentinel: if the refusal wrote "error", it consumed this expectation and
-	// the manual write below fails.
-	f.mock.ExpectExec("UPDATE connections SET status").WithArgs("error", srConn, srTenant).
+	// Sentinel: if the refusal wrote a status, it consumed this expectation
+	// and the manual write below fails. No args, so it matches the refusal's
+	// write (reason first, #822) as well as the manual one.
+	f.mock.ExpectExec("UPDATE connections SET status").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	f.c.starts.AfterReserve = func(string) { f.c.handleStopCommand(srStopMsg()) }
 
@@ -372,7 +373,13 @@ func TestStart_RefusedWhileActiveWritesNothing(t *testing.T) {
 		t.Fatalf("active = %d, want 1", n)
 	}
 	f.nodes = mpNodes("in/", "", "move", "")
-	f.mock.ExpectExec("UPDATE connections SET status").WithArgs("error", srConn, srTenant).
+	// The second start's lookup, there for the case the guard let it through:
+	// it then reads the refused config and gets as far as the refusal's
+	// write. Unordered, because a start the guard turns away never reads it.
+	f.mock.MatchExpectationsInOrder(false)
+	f.expectLookup(nil)
+	// Sentinel as above: any status write by the second start consumes it.
+	f.mock.ExpectExec("UPDATE connections SET status").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	f.c.startConnection(context.Background(), srConn, srTenant)

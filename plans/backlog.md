@@ -2002,6 +2002,17 @@ Last updated 2026-10-28.
     Give them a reason through `sdk.MarkStartRefused`-style write, ordered
     by the same status lane. Found in #822. Now issue #936.
 
+263. **A refused start can overwrite a stop made a moment earlier.** The
+    API writes `stopped` itself when the user stops a connection. A
+    consumer refusing the start whose `error` write reaches the database
+    just after that, before the consumer has seen the stop command,
+    replaces the user's `stopped` with `error` (`sdk.StartClaim.Refuse`
+    only yields to a stop the consumer already took). cloud-storage behaved
+    this way before #822, which gave the other consumers the same write.
+    One option: make the write skip a row stopped since the start began,
+    the way the API's `MarkConnectionRunning` skips a newer error. Found
+    in the review of #822.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

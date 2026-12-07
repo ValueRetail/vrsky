@@ -88,7 +88,15 @@ func (m *MockRepository) UpdateConnectionStatus(ctx context.Context, id string, 
 	return &NotFoundError{ResourceType: "Connection", ResourceID: id}
 }
 
-func (m *MockRepository) MarkConnectionRunning(ctx context.Context, tenantID, id string, readAt time.Time) (bool, error) {
+func (m *MockRepository) BeginConnectionStart(ctx context.Context, tenantID, id string) (time.Time, error) {
+	conn, exists := m.connections[id]
+	if !exists || conn.TenantID != tenantID {
+		return time.Time{}, &NotFoundError{ResourceType: "Connection", ResourceID: id}
+	}
+	return time.Now(), nil
+}
+
+func (m *MockRepository) MarkConnectionRunning(ctx context.Context, tenantID, id string, began time.Time) (bool, error) {
 	conn, exists := m.connections[id]
 	if !exists || conn.TenantID != tenantID {
 		return false, &NotFoundError{ResourceType: "Connection", ResourceID: id}

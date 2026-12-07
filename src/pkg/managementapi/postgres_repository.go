@@ -299,20 +299,42 @@ func (r *PostgresRepository) DeleteConnection(ctx context.Context, id string) er
 	return nil
 }
 
+// BeginConnectionStart returns the database's NOW() as a start begins (#822).
+// MarkConnectionRunning compares it with stopped_at, which only workers write
+// and only with the database's NOW(), so the comparison is on one clock.
+func (r *PostgresRepository) BeginConnectionStart(ctx context.Context, tenantID, id string) (time.Time, error) {
+	var began time.Time
+	err := r.db.QueryRowContext(ctx, `SELECT NOW() FROM connections WHERE id = $1 AND tenant_id = $2`, id, tenantID).Scan(&began)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, &NotFoundError{ResourceType: "Connection", ResourceID: id}
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to read the database clock: %w", err)
+	}
+	return began, nil
+}
+
 // MarkConnectionRunning writes status "running" and clears last_error unless
-// the row is in status "error" with an updated_at later than readAt, the
-// updated_at the start read the row at. That is a worker's refusal of this
-// start (every status write moves updated_at), and it keeps its reason. An
-// error left by an earlier run has updated_at <= readAt and is replaced, as a
-// restart should. The check and the write are one statement, so a worker's
-// write cannot slip between them.
-func (r *PostgresRepository) MarkConnectionRunning(ctx context.Context, tenantID, id string, readAt time.Time) (bool, error) {
+// the row is in status "error" with a stopped_at at or after began, the
+// database clock when this start began. That is a worker's error written
+// during this start, and it keeps its reason.
+//
+// stopped_at, not updated_at: every worker's "error" write sets stopped_at =
+// NOW() (the consumers' status writes, sdk.MarkStartRefused, the remote-agent
+// gateway), and nothing in the API writes it. updated_at also moves for writes
+// that are not an error: the start's own NATS placement, or a config save
+// while the start runs. An error left by an earlier run has an older
+// stopped_at and is replaced, as a restart should. The check and the write
+// are one statement, so a worker's write cannot slip between them. A worker
+// "error" write that leaves stopped_at alone would be overwritten here, so
+// every new one must set it.
+func (r *PostgresRepository) MarkConnectionRunning(ctx context.Context, tenantID, id string, began time.Time) (bool, error) {
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE connections
-		SET status = 'running', last_error = NULL, updated_at = $4
+		SET status = 'running', last_error = NULL, updated_at = NOW()
 		WHERE id = $1 AND tenant_id = $2
-		  AND NOT (status = 'error' AND updated_at > $3)
-	`, id, tenantID, readAt, time.Now().UTC())
+		  AND NOT (status = 'error' AND stopped_at IS NOT NULL AND stopped_at >= $3)
+	`, id, tenantID, began)
 	if err != nil {
 		return false, fmt.Errorf("failed to update connection status: %w", err)
 	}

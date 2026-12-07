@@ -18,9 +18,11 @@ gaps from the review of #724 (PR #820):
 - `docs/operator/troubleshooting.md` describes the `error` status.
 
 ## Touched
-- `src/pkg/managementapi`: `Repository.MarkConnectionRunning`, its Postgres
-  implementation, `StartConnection`; mock in `handler_test.go`; new DB test
+- `src/pkg/managementapi`: `Repository.BeginConnectionStart` and
+  `Repository.MarkConnectionRunning`, their Postgres implementations,
+  `StartConnection`; mock in `handler_test.go`; new DB test
   `start_status_db_test.go`.
+- `src/cmd/remote-agent/service.go`: `markError` sets `stopped_at`.
 - `src/pkg/sdk/startrefused.go`: `StartClaim.Refuse`, `MarkStartRefused`
   (new file; no dispatch or guard logic changed).
 - `src/cmd/*-consumer/service.go` for sftp, api, db, file, kafka, rabbitmq,
@@ -29,11 +31,22 @@ gaps from the review of #724 (PR #820):
 - `docs/operator/troubleshooting.md`.
 
 ## Decisions
-- No schema change. The conditional update compares `updated_at`: every
-  status write moves it, so `status = 'error' AND updated_at > <updated_at the
-  start read>` is a worker's refusal of this start. An error from an earlier
-  run has `updated_at <=` that value and is replaced, as a restart should. The
-  check and the write are one UPDATE.
+- No schema change. The start reads the database clock (`SELECT NOW()`,
+  `Repository.BeginConnectionStart`) before it places or deploys anything,
+  and the `running` write skips a row with `status = 'error' AND stopped_at
+  >= <that time>`. Every worker's `error` write sets `stopped_at = NOW()`
+  (the consumers' status writes, `sdk.MarkStartRefused`, and the
+  remote-agent gateway's `markError`, which gained it in review round 2),
+  and nothing in the API writes `stopped_at`. An error from an earlier run
+  has an older `stopped_at` and is replaced, as a restart should. The check
+  and the write are one UPDATE.
+- Review round 2: the first version compared `updated_at` with the value
+  the start read. `updated_at` also moves for writes that are not a
+  worker's error: the start's own NATS placement (`AssignConnectionInstance`)
+  and a config save while the start runs. A restart from an old `error`
+  then stayed `error`. `last_error` changing was considered and dropped: a
+  restart of a config that is still wrong gets the same reason again, and
+  that refusal must stick.
 - When the write is skipped the handler re-reads the row and answers with it
   (status `error`, `last_error`), still emits the `started` event and
   counts the deploy (the pipeline was deployed).
@@ -63,11 +76,19 @@ gaps from the review of #724 (PR #820):
 - A consumer's refusal now writes `error` for a connection a user has just
   edited and not restarted (restore on boot). Intended: it was `running` with
   nothing ingesting.
-- `updated_at` is the API's `time.Now()` on its writes and the database's
-  `NOW()` on workers'; the comparison is against the value read from the
-  database, so clock skew between pods does not enter.
+- Clocks: `updated_at` is the API pod's `time.Now()` on some writes and the
+  database's `NOW()` on others, so comparing it mixed two clocks (an API pod
+  running ahead made a worker's refusal look older than the start). Both
+  sides of the comparison are now the database's `NOW()`: the start's
+  begin time and the worker's `stopped_at`.
+- A future worker `error` write that does not set `stopped_at` would be
+  overwritten by a start in flight. The `MarkConnectionRunning` comment says
+  so.
 
 ## Verification
-Postgres tests (repo method, handler with a worker refusing mid-deploy),
-sqlmock tests per consumer and for `Refuse`; mutation runs (unconditional
-write, `Refuse` writes nothing, reason without `TenantText`).
+Postgres tests (repo methods; the handler with NATS placement, a config
+save and a worker refusing mid-deploy, from `stopped` and from an old
+`error`, and with an API pod's clock ahead), sqlmock tests per consumer and
+for `Refuse`; mutation runs (unconditional write, the round-1 `updated_at`
+comparison, `Refuse` writes nothing, `Refuse` ignoring a stop, reason
+without `TenantText`, db-consumer refusing a transient ping failure).

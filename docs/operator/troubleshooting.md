@@ -233,22 +233,22 @@ retry waits runs at once. Retries live in the consumer process that saw the
 failure: each pod has its own, and knows nothing of another pod's.
 
 A start that fails for a reason a retry does not fix (bad config, a refused
-URL or address, credentials refused, a missing secret, a refused
-`{secret:…}` placeholder) is not retried, and the connection ends in status
-`error`. The reason is in `last_error` (the connection's error in the UI
-and `GET /api/v1/connections/{id}`), for example `sftp config incomplete
-(need host, username, remote_dir)` or `Brightpearl base URL refused: …`. Fix
-the cause and Stop/Start it; a start clears the error. Every command-driven
-consumer does this for a config it refuses: SFTP, API, database, file, Kafka,
-RabbitMQ, cloud storage, Salesforce, Brightpearl, Business Central, SAP
-S/4HANA, Sitoo, Visma, NATS and Front Systems. The reason is the text a tenant
-may read: an address, resolver or URL query from a failed connection is
-replaced by a fixed phrase (`connection refused`), and the full error is in
-the consumer's log. Two things still leave status `running` with a log line
-as the only trace: a secret the consumer cannot read (logged at Debug as "Not a
-… consumer", so raise the log level or check the node's secrets), and a
-source that is unreachable only after the start (the poller keeps trying
-with its own backoff).
+URL or address, credentials refused) is not retried, and the connection
+ends in status `error`. The reason is in `last_error` (the connection's
+error in the UI and `GET /api/v1/connections/{id}`), for example `sftp
+config incomplete (need host, username, remote_dir)` or `Brightpearl base
+URL refused: …`. Fix the cause and Stop/Start it; a start clears the
+error. Every command-driven consumer does this for a config it refuses:
+SFTP, API, database, file, Kafka, RabbitMQ, cloud storage, Salesforce,
+Brightpearl, Business Central, SAP S/4HANA, Sitoo, Visma, NATS and Front
+Systems. The reason is the text a tenant may read: an address, resolver or
+URL query from a failed connection is replaced by a fixed phrase
+(`connection refused`), and the full error is in the consumer's log. Two
+things still leave status `running` with a log line as the only trace: a
+secret the consumer cannot read (logged at Debug as "Not a … consumer", so
+raise the log level or check the node's secrets), and a source that is
+unreachable only after the start (the poller keeps trying with its own
+backoff).
 
 An `error` is not overwritten by the management API's own `running` write for
 the same start: if a worker refuses the start while the API is still

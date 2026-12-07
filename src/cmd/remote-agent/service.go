@@ -811,10 +811,13 @@ func (s *gateway) setStopped(ctx context.Context, connID, tenantID string) {
 	}
 }
 
+// markError sets stopped_at like every other worker's "error" write: the
+// management API's start keeps an error whose stopped_at is newer than the
+// start (#822).
 func (s *gateway) markError(ctx context.Context, connID, tenantID, reason string) {
 	s.logger.Error("Remote agent pipeline refused", "connection_id", connID, "tenant_id", tenantID, "reason", reason)
 	if _, err := s.db.ExecContext(ctx, `
-		UPDATE connections SET status = 'error', last_error = $1, updated_at = NOW()
+		UPDATE connections SET status = 'error', last_error = $1, stopped_at = NOW(), updated_at = NOW()
 		WHERE id::text = $2 AND tenant_id = $3`, reason, connID, tenantID); err != nil {
 		s.logger.Warn("Could not record pipeline error", "connection_id", connID, "error", err)
 	}
