@@ -2023,7 +2023,7 @@ Last updated 2026-10-28.
 265. **No alert on `vrsky_messages_dropped_total`.** #825 added the counter
     and documented it; nothing in `infrastructure/prometheus-rules.yml`
     watches it. A rate rule per `connector` (warning, platform targets like
-    `DLQGrowing`) would make silent drops visible. Found in #825.
+    `DLQGrowing`) would make silent drops visible. Found in #825. Now issue #940.
 
 266. **More credential errors that could dead-letter at once.** #825 covered
     the errors #734 listed. These still spend all five attempts though no
@@ -2031,7 +2031,7 @@ Last updated 2026-10-28.
     parse (`src/cmd/sftp-producer/sftp.go`) and an SSH server refusing the
     credential, RabbitMQ `ACCESS_REFUSED`, Kafka SASL authentication
     failure. Each needs care to tell a refused credential from a passing
-    outage. Found in the review of #825.
+    outage. Found in the review of #825. Now issue #941.
 
 ## Human
 
