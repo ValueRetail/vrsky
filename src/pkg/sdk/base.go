@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/ValueRetail/vrsky/pkg/component"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
@@ -48,6 +49,18 @@ type Resources struct {
 	// dispatchBackoff is the redelivery schedule WithDispatchBackoff set, or
 	// nil for the messaging default.
 	dispatchBackoff []time.Duration
+
+	// dispatchConcurrency is how many messages the dispatch durable handles
+	// at once, for different connections (#778): WithDispatchConcurrency,
+	// else WORKER_DISPATCH_CONCURRENCY, else defaultDispatchConcurrency.
+	dispatchConcurrency int
+
+	// buffered is the memory budget for rehydrated (offloaded, buffered)
+	// payloads, in bytes: rehydrateMaxBytes. The cap (128 MiB) is sized for a
+	// worker that holds one such payload at a time; concurrent dispatch must
+	// not multiply it (#778). nil: no budget (tests that build Resources by
+	// hand). See newBufferBudget.
+	buffered *semaphore.Weighted
 }
 
 // InlineMaxBytes reports the payload size above which the SDK offloads to the

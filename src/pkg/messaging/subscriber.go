@@ -39,9 +39,10 @@ type SubscriberOpts struct {
 	MaxAckPending int
 
 	// AckWait is how long JS waits for an Ack before redelivering. It is the
-	// crash-recovery window, NOT the per-message time budget: while a handler
-	// runs, the dispatch loop sends periodic InProgress heartbeats that reset
-	// this timer (#139), so a handler may legitimately run far longer than
+	// crash-recovery window, NOT the per-message time budget: from receipt
+	// until a message is settled, the subscriber sends periodic InProgress
+	// heartbeats that reset this timer (#139, #778), so a handler may
+	// legitimately run (and a message wait its turn) far longer than
 	// AckWait without triggering a duplicate delivery. Leave it small for fast
 	// recovery when a worker actually dies. Raising it is allowed (see the
 	// Backoff[0] alignment note in Subscribe) and reconciles an existing
@@ -67,6 +68,15 @@ type SubscriberOpts struct {
 	// Defaults: MaxAckPending/4 and half of that (8 and 4 with 32), at least 1.
 	MaxDelayed              int
 	MaxDelayedPerConnection int
+
+	// Concurrency is how many handlers may run at once (#778). Messages of
+	// one connection (tenant and connection, from the subject) still run one
+	// at a time, in the order this subscriber received them; only different
+	// connections run side by side, so one slow delivery holds up its own
+	// connection and not every other one. 0 or 1 is the old serial loop, the
+	// default. Capped at MaxAckPending. Handlers must be safe to call from
+	// several goroutines at once, for different connections.
+	Concurrency int
 
 	// DeliverPolicy sets where a NEWLY CREATED consumer starts. The zero
 	// value is JetStream's default, DeliverAll: everything still in the
@@ -102,8 +112,68 @@ type Subscriber struct {
 	stopCh  chan struct{}
 	doneCh  chan struct{}
 	halt    sync.Once
-	// delayed is only touched by the dispatch loop's goroutine.
-	delayed delayedSet
+
+	// delayed is touched by every goroutine that settles a message, so
+	// delayedMu guards it.
+	delayedMu sync.Mutex
+	delayed   delayedSet
+
+	// Concurrent dispatch (Concurrency > 1). laneMu guards lanes and held:
+	// one lane per connection with messages waiting or running, and how many
+	// messages the subscriber holds unsettled. slots bounds the handlers
+	// running at once; settled wakes a loop that held all it may; handlers
+	// counts the lane goroutines, so Stop returns only once they are gone.
+	laneMu   sync.Mutex
+	lanes    map[string]*lane
+	held     int
+	slots    chan struct{}
+	settled  chan struct{}
+	handlers sync.WaitGroup
+
+	// handlerCtx is the context handlers run under. With Concurrency > 1 it
+	// carries the slots, so a handler can wait outside its slot
+	// (WaitOutsideSlot).
+	handlerCtx context.Context
+
+	// progress sends one heartbeat; m.InProgress unless a test replaces it.
+	progress func(*nats.Msg) error
+}
+
+// slotsKey is the context key under which a concurrent subscriber's handler
+// finds its dispatch slots.
+type slotsKey struct{}
+
+// WaitOutsideSlot runs wait, a wait for something other than the work itself
+// (a memory budget, say), without holding the caller's dispatch slot, so
+// other connections' messages can use the slot meanwhile. The slot is taken
+// back before it returns, waiting for one if need be. Call it only from the
+// handler's own goroutine, with the context the handler was given; with a
+// serial subscriber, or any other context, it just runs wait. The message
+// stays in flight (heartbeated) and keeps its place in its connection's lane
+// throughout (#778).
+func WaitOutsideSlot(ctx context.Context, wait func() error) error {
+	slots, _ := ctx.Value(slotsKey{}).(chan struct{})
+	if slots == nil {
+		return wait()
+	}
+	<-slots
+	defer func() { slots <- struct{}{} }()
+	return wait()
+}
+
+// lane is the queue of one connection's messages: received, heartbeated,
+// and waiting their turn behind the one its goroutine is handling.
+type lane struct {
+	queue []heldMsg
+}
+
+// heldMsg is a message the subscriber has received and not settled yet.
+// Its heartbeat runs from receipt (stopHB stops it), so a message waiting
+// behind another is kept in flight just like the one being handled.
+type heldMsg struct {
+	m      *nats.Msg
+	meta   *nats.MsgMetadata
+	stopHB func()
 }
 
 // pollWait is how long the server holds each pull request open (its
@@ -181,6 +251,7 @@ func Subscribe(js nats.JetStreamContext, opts SubscriberOpts, h Handler) (*Subsc
 		opts.MaxDelayedPerConnection = max(1, opts.MaxDelayed/2)
 	}
 	opts.MaxDelayedPerConnection = min(opts.MaxDelayedPerConnection, opts.MaxDelayed)
+	opts.Concurrency = min(max(opts.Concurrency, 1), opts.MaxAckPending)
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
@@ -218,7 +289,15 @@ func Subscribe(js nats.JetStreamContext, opts SubscriberOpts, h Handler) (*Subsc
 		stopCh:  make(chan struct{}),
 		doneCh:  make(chan struct{}),
 	}
-	go s.loop()
+	if opts.Concurrency > 1 {
+		s.lanes = map[string]*lane{}
+		s.slots = make(chan struct{}, opts.Concurrency)
+		s.settled = make(chan struct{}, 1)
+		s.handlerCtx = context.WithValue(context.Background(), slotsKey{}, s.slots)
+		go s.loopConcurrent()
+	} else {
+		go s.loop()
+	}
 	return s, nil
 }
 
@@ -381,7 +460,9 @@ func (s *Subscriber) Stop() {
 // (#494).
 //
 // So handlers still run after Halt returns: the messages of that last poll
-// are dispatched then. Keep whatever the handlers need alive until Stop has
+// are dispatched then, and with Concurrency > 1 also every message received
+// earlier and still waiting in its connection's lane (up to MaxAckPending of
+// them, behind a slow delivery perhaps). Keep whatever the handlers need alive until Stop has
 // returned. A caller that ends the handlers' scope right after Halt has them
 // fail, and each such message is NAK'd with a delivery attempt spent (on its
 // last attempt, dead-lettered). The remote-agent gateway waits for Stop,
@@ -399,52 +480,166 @@ func (s *Subscriber) halted() bool {
 	}
 }
 
+// loop is the serial dispatch loop (Concurrency 1): fetch a batch, handle it
+// one message at a time, fetch again.
 func (s *Subscriber) loop() {
 	defer close(s.doneCh)
 	for !s.halted() {
-		msgs, err := s.fetch()
+		msgs, err := s.fetch(s.opts.MaxAckPending)
+		// Every message of the batch is heartbeated from here, not only the
+		// one being handled: one left waiting past its ack wait would be
+		// redelivered to another replica on the same durable (or a pod of a
+		// rolling update) and handled twice (#778).
+		held := make([]heldMsg, len(msgs))
+		for i, m := range msgs {
+			held[i] = s.receive(m)
+		}
 		// Dispatched even if Halt came during the fetch: the server has
 		// counted these as delivered to us.
-		for _, m := range msgs {
-			s.dispatch(m)
+		for _, h := range held {
+			s.dispatch(h)
 		}
-		if err == nil {
-			continue
+		if err != nil {
+			s.fetchFailed(err)
 		}
-		// A fetch that ended without the server's word (no batch filled, no
-		// 408) may leave its pull request open on the server: the 2 s
-		// backstop here, a lost connection below. Those are the only cases,
-		// and both are logged as such.
-		if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
-			s.opts.Logger.Info("JetStream fetch ended without the server's answer; its pull request may still be open",
-				"durable", s.opts.DurableName, "error", err)
-			continue
-		}
-		attrs := []any{"durable", s.opts.DurableName, "error", err}
-		if errors.Is(err, nats.ErrFetchDisconnected) {
-			attrs = append(attrs, "pull_request_may_be_open", true)
-		}
-		s.opts.Logger.Warn("JetStream fetch failed", attrs...)
-		// The back-off holds no pull request, so a halt may end it.
-		t := time.NewTimer(500 * time.Millisecond)
-		select {
-		case <-s.stopCh:
-		case <-t.C:
-		}
-		t.Stop()
 	}
 }
 
-// fetch sends one pull request, held by the server for one poll, and returns
-// what it brought once the server has ended it: by filling the batch, or by
-// the 408 it sends when the request expires. Ending on the server's word, not
-// on a client timer, is what makes a halt safe: the request is over when the
-// loop sees the halt, so nothing can be delivered into a subscription that no
-// one reads any more.
-func (s *Subscriber) fetch() ([]*nats.Msg, error) {
+// loopConcurrent is the dispatch loop for Concurrency > 1 (#778). It keeps
+// fetching while handlers run, up to MaxAckPending messages held, and hands
+// each message to its connection's lane: a connection's messages run one at
+// a time in the order received, different connections side by side, at most
+// Concurrency at once. Halt stops the fetching as in loop; every message
+// already received is still handled, and the loop ends once all lanes have
+// drained, so Stop returns with no handler or heartbeat left running.
+func (s *Subscriber) loopConcurrent() {
+	defer close(s.doneCh)
+	defer s.handlers.Wait()
+	for !s.halted() {
+		room := s.opts.MaxAckPending - s.heldCount()
+		if room <= 0 {
+			// The server would send nothing more anyway: every slot of
+			// ours is taken. Wait for one to be settled.
+			select {
+			case <-s.stopCh:
+			case <-s.settled:
+			}
+			continue
+		}
+		msgs, err := s.fetch(room)
+		// Received even if Halt came during the fetch: the server has
+		// counted these as delivered to us.
+		for _, m := range msgs {
+			s.enqueue(s.receive(m))
+		}
+		if err != nil {
+			s.fetchFailed(err)
+		}
+	}
+}
+
+// fetchFailed logs a fetch that ended in an error and, for a real failure,
+// backs off for a moment.
+func (s *Subscriber) fetchFailed(err error) {
+	// A fetch that ended without the server's word (no batch filled, no
+	// 408) may leave its pull request open on the server: the 2 s
+	// backstop here, a lost connection below. Those are the only cases,
+	// and both are logged as such.
+	if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		s.opts.Logger.Info("JetStream fetch ended without the server's answer; its pull request may still be open",
+			"durable", s.opts.DurableName, "error", err)
+		return
+	}
+	attrs := []any{"durable", s.opts.DurableName, "error", err}
+	if errors.Is(err, nats.ErrFetchDisconnected) {
+		attrs = append(attrs, "pull_request_may_be_open", true)
+	}
+	s.opts.Logger.Warn("JetStream fetch failed", attrs...)
+	// The back-off holds no pull request, so a halt may end it.
+	t := time.NewTimer(500 * time.Millisecond)
+	select {
+	case <-s.stopCh:
+	case <-t.C:
+	}
+	t.Stop()
+}
+
+// heldCount is how many received messages are not settled yet.
+func (s *Subscriber) heldCount() int {
+	s.laneMu.Lock()
+	defer s.laneMu.Unlock()
+	return s.held
+}
+
+// laneKey is the key messages are serialised on: tenant and connection,
+// from the subject, or the whole subject when it does not parse.
+func laneKey(subject string) string {
+	tenantID, connID := parseSubject(subject)
+	if connID == "" {
+		return subject
+	}
+	return tenantID + "." + connID
+}
+
+// enqueue puts a received message at the back of its connection's lane, and
+// starts the lane's goroutine if the connection had none.
+func (s *Subscriber) enqueue(h heldMsg) {
+	key := laneKey(h.m.Subject)
+	s.laneMu.Lock()
+	defer s.laneMu.Unlock()
+	s.held++
+	if l, ok := s.lanes[key]; ok {
+		l.queue = append(l.queue, h)
+		return
+	}
+	l := &lane{queue: []heldMsg{h}}
+	s.lanes[key] = l
+	s.handlers.Add(1)
+	go s.runLane(key, l)
+}
+
+// runLane handles a lane's messages one at a time, each in a dispatch slot,
+// and ends when the lane is empty. The lane leaves the map under the same
+// lock enqueue appends under, so a message is never added to a lane whose
+// goroutine has ended.
+func (s *Subscriber) runLane(key string, l *lane) {
+	defer s.handlers.Done()
+	for {
+		s.laneMu.Lock()
+		if len(l.queue) == 0 {
+			delete(s.lanes, key)
+			s.laneMu.Unlock()
+			return
+		}
+		h := l.queue[0]
+		l.queue[0] = heldMsg{}
+		l.queue = l.queue[1:]
+		s.laneMu.Unlock()
+
+		s.slots <- struct{}{}
+		s.dispatch(h)
+		<-s.slots
+
+		s.laneMu.Lock()
+		s.held--
+		s.laneMu.Unlock()
+		select {
+		case s.settled <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// fetch sends one pull request for up to batch messages, held by the server
+// for one poll, and returns what it brought once the server has ended it: by
+// filling the batch, or by the 408 it sends when the request expires. Ending
+// on the server's word, not on a client timer, is what makes a halt safe: the
+// request is over when the loop sees the halt, so nothing can be delivered
+// into a subscription that no one reads any more.
+func (s *Subscriber) fetch(batch int) ([]*nats.Msg, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), fetchWait)
 	defer cancel()
-	mb, err := s.sub.FetchBatch(s.opts.MaxAckPending, nats.Context(pollContext{
+	mb, err := s.sub.FetchBatch(batch, nats.Context(pollContext{
 		Context:  ctx,
 		deadline: time.Now().Add(s.poll() * 10 / 9),
 	}))
@@ -523,9 +718,13 @@ func (s *Subscriber) startHeartbeat(m *nats.Msg) func() {
 			case <-stop:
 				return
 			case <-t.C:
-				// Best-effort: if the message is already terminal (acked/nakked)
-				// or the connection is gone, stop heartbeating.
-				if err := m.InProgress(); err != nil {
+				// Best-effort. An error that will not go away (the message
+				// already settled, the connection closed) ends the heartbeat;
+				// any other (a full reconnect buffer, say) costs this tick
+				// only. A message can wait minutes in its lane, and one that
+				// lost its heartbeat would come back into this subscriber's
+				// own fetch and be handled twice (#778).
+				if err := s.sendProgress(m); err != nil && heartbeatOver(err) {
 					return
 				}
 			}
@@ -540,24 +739,54 @@ func (s *Subscriber) startHeartbeat(m *nats.Msg) func() {
 	}
 }
 
-func (s *Subscriber) dispatch(m *nats.Msg) {
-	startNs := time.Now()
+func (s *Subscriber) sendProgress(m *nats.Msg) error {
+	if s.progress != nil {
+		return s.progress(m)
+	}
+	return m.InProgress()
+}
+
+// heartbeatOver reports whether an InProgress error means no later heartbeat
+// can succeed either.
+func heartbeatOver(err error) bool {
+	for _, end := range []error{
+		nats.ErrMsgAlreadyAckd, nats.ErrMsgNotBound, nats.ErrMsgNoReply,
+		nats.ErrCantAckIfConsumerAckNone, nats.ErrConnectionClosed,
+		nats.ErrConnectionDraining, nats.ErrInvalidConnection, nats.ErrBadSubject,
+	} {
+		if errors.Is(err, end) {
+			return true
+		}
+	}
+	return false
+}
+
+// receive takes a message the subscriber was just given: it is back from a
+// delayed NAK (or never was delayed), and from now until it is settled it is
+// kept in flight. Periodic InProgress() calls reset the server-side AckWait
+// timer so JetStream never redelivers a message we hold (#139): not while
+// the handler runs, which may take far longer than AckWait (a slow producer
+// target, a large payload, a bulk API), and not while it waits behind
+// another message (#778). On the last delivery the heartbeat keeps running
+// while the DLQ copy is retried.
+func (s *Subscriber) receive(m *nats.Msg) heldMsg {
 	meta, _ := m.Metadata()
 	if meta != nil {
-		// Back from a delayed NAK (or never delayed): it waits no longer.
+		s.delayedMu.Lock()
 		s.delayed.remove(meta.Sequence.Stream)
+		s.delayedMu.Unlock()
 	}
+	return heldMsg{m: m, meta: meta, stopHB: s.startHeartbeat(m)}
+}
+
+// dispatch runs the handler on a received message and settles it: ack, NAK
+// for a retry, or the DLQ.
+func (s *Subscriber) dispatch(h heldMsg) {
+	startNs := time.Now()
+	m, meta, stopHB := h.m, h.meta, h.stopHB
 	if meta != nil && meta.NumDelivered > 1 {
 		redeliveryCount.WithLabelValues(s.opts.DurableName).Inc()
 	}
-	// Keep this message in-flight for as long as the handler runs: periodic
-	// InProgress() calls reset the server-side AckWait timer so JetStream never
-	// redelivers a message we're still processing (#139). This decouples the
-	// handler's wall-clock budget from AckWait, so a slow producer target /
-	// large payload / bulk API can take far longer than AckWait without causing
-	// a duplicate downstream delivery. On the last delivery it keeps running
-	// while the DLQ copy is retried.
-	stopHB := s.startHeartbeat(m)
 	defer stopHB() // idempotent, no-op after an explicit stop
 	status, err := s.runHandler(m)
 	processingSeconds.WithLabelValues(s.opts.DurableName, status).
@@ -591,7 +820,11 @@ func (s *Subscriber) runHandler(m *nats.Msg) (status string, err error) {
 			status, err = "panic", fmt.Errorf("handler panicked: %v", r)
 		}
 	}()
-	if err := s.handler(context.Background(), m); err != nil {
+	ctx := s.handlerCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.handler(ctx, m); err != nil {
 		return "error", err
 	}
 	return "ok", nil
@@ -599,8 +832,9 @@ func (s *Subscriber) runHandler(m *nats.Msg) (status string, err error) {
 
 // DLQPublishAttempts is how many times the subscriber tries to copy a message
 // to the DLQ on its last delivery, dlqRetryWaits how long it waits between
-// tries, and DLQPublishTimeout how long one try may take (#811). The loop is
-// held meanwhile: about 8.5 s at worst, 2.5 s when the DLQ refuses at once.
+// tries, and DLQPublishTimeout how long one try may take (#811). The loop
+// (with Concurrency > 1, the message's connection) is held meanwhile: about
+// 8.5 s at worst, 2.5 s when the DLQ refuses at once.
 const (
 	DLQPublishAttempts = 3
 	DLQPublishTimeout  = 2 * time.Second

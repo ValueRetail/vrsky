@@ -209,7 +209,8 @@ What keeps them in order:
 - The source holds one batch at a time (`batch_size: 1`). It publishes the
   batch into the pipeline, retrying the same batch if that fails, acks it, and
   only then fetches the next.
-- The producer runs as one replica and handles one message at a time.
+- The producer runs as one replica and handles one message of this
+  pipeline at a time (other pipelines run beside it, #778).
 
 Where VRSky can still let a later batch through first:
 

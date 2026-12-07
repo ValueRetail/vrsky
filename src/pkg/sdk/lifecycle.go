@@ -56,6 +56,7 @@ type runOptions struct {
 	payloadStore  objectstore.ObjectStore
 	disableHealth bool
 	backoff       []time.Duration
+	concurrency   int
 }
 
 // WithNATSConn supplies an already-connected NATS connection instead of
@@ -83,6 +84,14 @@ func WithoutHealthServer() RunOption { return func(o *runOptions) { o.disableHea
 // in seconds. Production callers pass none.
 func WithDispatchBackoff(b ...time.Duration) RunOption {
 	return func(o *runOptions) { o.backoff = append([]time.Duration(nil), b...) }
+}
+
+// WithDispatchConcurrency sets how many messages the worker's dispatch durable
+// handles at once (different connections only; one connection's messages stay
+// one at a time and in order), overriding WORKER_DISPATCH_CONCURRENCY. 1 is
+// serial dispatch, as before #778.
+func WithDispatchConcurrency(n int) RunOption {
+	return func(o *runOptions) { o.concurrency = n }
 }
 
 // RunProducer boots a producer connector: env config → NATS/DB/health →
@@ -349,6 +358,11 @@ func run(ctx context.Context, name string, c interface{}, configure func(context
 		rehydrateMaxBytes: rehydrateMaxFromEnv(logger),
 		dispatchBackoff:   o.backoff,
 	}
+	res.buffered = newBufferBudget(res.rehydrateMaxBytes)
+	res.dispatchConcurrency = o.concurrency
+	if res.dispatchConcurrency <= 0 {
+		res.dispatchConcurrency = dispatchConcurrencyFromEnv(logger)
+	}
 
 	if err := configure(ctx, res); err != nil {
 		return fmt.Errorf("configure: %w", err)
@@ -446,6 +460,29 @@ func ackWaitFromEnv(logger *slog.Logger) time.Duration {
 	return d
 }
 
+// defaultDispatchConcurrency is how many messages a worker handles at once
+// when WORKER_DISPATCH_CONCURRENCY is unset (#778). Four keeps the worst case
+// inside the lean per-worker DB pool (6 open, see openDB) with room for the
+// readiness ping, and lets three connections through while a fourth waits on
+// a slow target.
+const defaultDispatchConcurrency = 4
+
+// dispatchConcurrencyFromEnv reads WORKER_DISPATCH_CONCURRENCY: a whole number
+// from 1 (1 is serial dispatch). Unset or invalid gives the default.
+func dispatchConcurrencyFromEnv(logger *slog.Logger) int {
+	raw := os.Getenv("WORKER_DISPATCH_CONCURRENCY")
+	if raw == "" {
+		return defaultDispatchConcurrency
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		logger.Warn("ignoring invalid WORKER_DISPATCH_CONCURRENCY", "value", raw,
+			"default", defaultDispatchConcurrency)
+		return defaultDispatchConcurrency
+	}
+	return n
+}
+
 // subscribeDispatch wires a durable JetStream subscription whose handler
 // unmarshals the envelope and calls deliver, mapping the SDK error classes
 // onto messaging's NAK/DLQ semantics: nil → ack; Permanent → ack+log (poison);
@@ -474,7 +511,11 @@ func subscribeDispatch(js nats.JetStreamContext, durable string, res *Resources,
 		// API never triggers a duplicate. Operators can still raise the
 		// crash-recovery window per worker via WORKER_ACK_WAIT (e.g. "2m").
 		AckWait: ackWaitFromEnv(logger),
-		Logger:  logger,
+		// Different connections run side by side, one connection's messages
+		// one at a time and in order (#778). Every handler below must be safe
+		// for that: Deliver, DeliverStream and ServesConnection included.
+		Concurrency: res.dispatchConcurrency,
+		Logger:      logger,
 	}, func(ctx context.Context, msg *nats.Msg) error {
 		env, err := envelope.Unmarshal(msg.Data)
 		if err != nil {
@@ -605,8 +646,9 @@ func openDB(dsn string) (*sql.DB, error) {
 	}
 	// Pool sizing is lean by DEFAULT because of the pod-per-connection model:
 	// each connection runs its own worker pod, and every worker holds its own
-	// pool against the single shared Postgres. A worker's DB work is light and
-	// sequential (load config on start, throttled last_payload writes), so a
+	// pool against the single shared Postgres. A worker's DB work is light
+	// (load config on start, throttled last_payload writes) and runs for at
+	// most WORKER_DISPATCH_CONCURRENCY messages at once (4, #778), so a
 	// small ceiling is plenty — and 6 open × N workers is what keeps the total
 	// under Postgres `max_connections` as connection count grows. ConnMaxIdleTime
 	// reaps connections that idle pollers would otherwise pin indefinitely.

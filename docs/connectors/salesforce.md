@@ -209,8 +209,10 @@ Salesforce to process it (#760):
   this way on the Bulk path even for an object with no required fields,
   though below the bulk threshold the REST path would send it.
 
-While a job is being waited for, the node handles no other message: the
-SDK delivers one message at a time per worker.
+While a job is being waited for, the node handles no other message of the
+same connection: the SDK delivers one message per connection at a time.
+Other connections go on beside it, up to four at once per worker
+(`WORKER_DISPATCH_CONCURRENCY`, #778).
 
 ### Retrying a Bulk message from the DLQ
 

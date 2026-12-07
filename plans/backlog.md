@@ -1953,6 +1953,32 @@ Last updated 2026-10-28.
     verification, as the password reset does since #786. Found in the #786
     review. Now issue #923.
 
+257. **A consumer per connection (or tenant) for the shared producer
+    durables.** #778 lets a worker run different connections side by side,
+    but the server still hands out one durable's messages in stream order
+    under one `MaxAckPending` (32). A connection with a backlog behind a
+    slow delivery can still hold every slot, and the others wait. Separate
+    consumers per connection, with their own filter subject, would give
+    each its own ack-pending count and redelivery queue, and would make the
+    #794 caps and #813 unnecessary. This needs new consumers and subjects,
+    a feed of which connections exist, and cleanup of deleted ones
+    (`agent:needs-human`, consumer configuration). See option B in
+    `plans/issue-778-concurrent-dispatch.md`. Found in #778. Now issue #926.
+
+258. **`pkg/oauthtoken` can put an older token back over a fresher one.**
+    The cache is keyed by grant only. Since #778, two connections on one
+    grant can fetch at the same time, and a normal fetch that ends after a
+    concurrent `ForceToken` overwrites the newer token. That costs one more
+    401 and a forced refresh, and loses no data. Keep the newer of the two
+    (compare expiry) when storing. Found in #778. Now issue #927.
+
+259. **db-producer `create_insert` races itself on a new table.**
+    `ensureTable` checks and then creates, so two connections writing to the
+    same new table at once (possible since #778) both issue `CREATE TABLE`,
+    and one fails with a retriable "already exists". Use
+    `CREATE TABLE IF NOT EXISTS`, or treat that error as success. Found
+    in #778. Now issue #928.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

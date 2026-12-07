@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"database/sql"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
@@ -24,6 +26,16 @@ type Options struct {
 	// filter and converter harnesses (sdk.WithDispatchBackoff), so a retried
 	// message reaches the DLQ in seconds. The consumer harness ignores it.
 	Backoff []time.Duration
+
+	// DispatchConcurrency, when set, replaces how many messages the producer,
+	// filter and converter harnesses handle at once
+	// (sdk.WithDispatchConcurrency; 1 is serial). Unset: the SDK default, or
+	// WORKER_DISPATCH_CONCURRENCY. The consumer harness ignores it.
+	DispatchConcurrency int
+
+	// PayloadStore, when set, is the producer harness's large-payload store
+	// (sdk.WithPayloadStore), for tests that publish offloaded envelopes.
+	PayloadStore objectstore.ObjectStore
 }
 
 func (o *Options) withDefaults() {
@@ -47,6 +59,7 @@ type ProducerHarness struct {
 	cancel  context.CancelFunc
 	done    chan error
 	cleanup func()
+	stop    sync.Once
 }
 
 // NewProducerHarness boots an embedded JetStream and runs p through the real
@@ -88,8 +101,14 @@ func NewProducerHarness(t *testing.T, p sdk.Producer, opts Options) *ProducerHar
 	if opts.DB != nil {
 		runOpts = append(runOpts, sdk.WithDB(opts.DB))
 	}
+	if opts.PayloadStore != nil {
+		runOpts = append(runOpts, sdk.WithPayloadStore(opts.PayloadStore))
+	}
 	if len(opts.Backoff) > 0 {
 		runOpts = append(runOpts, sdk.WithDispatchBackoff(opts.Backoff...))
+	}
+	if opts.DispatchConcurrency > 0 {
+		runOpts = append(runOpts, sdk.WithDispatchConcurrency(opts.DispatchConcurrency))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
@@ -150,18 +169,22 @@ func (h *ProducerHarness) ExpectNoDLQ(t *testing.T, window time.Duration) {
 	}
 }
 
-// Stop cancels the connector and tears down the embedded server.
+// Stop cancels the connector and tears down the embedded server. A test may
+// call it itself (to check what a shutdown leaves); the cleanup's call is
+// then a no-op.
 func (h *ProducerHarness) Stop() {
-	if h.cancel != nil {
-		h.cancel()
-	}
-	select {
-	case <-h.done:
-	case <-time.After(5 * time.Second):
-	}
-	if h.cleanup != nil {
-		h.cleanup()
-	}
+	h.stop.Do(func() {
+		if h.cancel != nil {
+			h.cancel()
+		}
+		select {
+		case <-h.done:
+		case <-time.After(5 * time.Second):
+		}
+		if h.cleanup != nil {
+			h.cleanup()
+		}
+	})
 }
 
 // WorkerHarness drives a filter or converter connector: it publishes input
@@ -209,6 +232,9 @@ func newWorkerHarness(t *testing.T, opts Options, runner func(context.Context, [
 	runOpts := []sdk.RunOption{sdk.WithNATSConn(nc), sdk.WithoutHealthServer()}
 	if len(opts.Backoff) > 0 {
 		runOpts = append(runOpts, sdk.WithDispatchBackoff(opts.Backoff...))
+	}
+	if opts.DispatchConcurrency > 0 {
+		runOpts = append(runOpts, sdk.WithDispatchConcurrency(opts.DispatchConcurrency))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel

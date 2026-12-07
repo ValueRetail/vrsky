@@ -430,10 +430,17 @@ func TestHaltRaceWithPublish(t *testing.T) {
 
 	// MaxAckPending 1 and the default 32: the subscriber's fetch batch
 	// follows it, and the server answers a batch of 1 and a batch of 32
-	// differently (a batch of 32 keeps waiting for more until expiry).
-	for _, batch := range []int{1, 32} {
+	// differently (a batch of 32 keeps waiting for more until expiry). The
+	// concurrent loop (#778) is run with the batch of 32; with a batch of 1
+	// it is the serial loop.
+	for _, bc := range []struct{ batch, concurrency int }{{1, 1}, {32, 1}, {32, 4}} {
+		batch := bc.batch
 		for _, mode := range []string{"before", "after", "concurrent", "gap", "late"} {
-			t.Run(fmt.Sprintf("%s/batch%d", mode, batch), func(t *testing.T) {
+			name := fmt.Sprintf("%s/batch%d", mode, batch)
+			if bc.concurrency > 1 {
+				name += fmt.Sprintf("/concurrency%d", bc.concurrency)
+			}
+			t.Run(name, func(t *testing.T) {
 				iterations := 16
 				switch mode {
 				case "gap":
@@ -443,8 +450,9 @@ func TestHaltRaceWithPublish(t *testing.T) {
 				}
 				var handled int
 				for i := 0; i < iterations; i++ {
-					durable := fmt.Sprintf("stop-race-%s-%d-%d", mode, batch, i)
+					durable := fmt.Sprintf("stop-race-%s-%d-%d-%d", mode, batch, bc.concurrency, i)
 					opts := stopOpts(durable, durable, batch)
+					opts.Concurrency = bc.concurrency
 
 					rec := newRecorder()
 					sub, err := Subscribe(js, opts, rec.handle)
