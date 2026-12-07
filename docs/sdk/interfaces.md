@@ -60,6 +60,26 @@ never touch it. Prefer `publish` over `NATS` for emitting data.
 thing to clone when starting a new connector. It shows `Configure` (read env),
 `Run` (a ticker loop calling `publish`), and `main` (`sdk.RunConsumer`).
 
+## Concurrency
+
+The runner calls `Deliver` (and `DeliverStream`, `ServesConnection`,
+`Evaluate`, `Convert`) for up to `WORKER_DISPATCH_CONCURRENCY` messages at
+once, 4 by default (#778). The calls at the same time are always for
+different connections: one connection's messages come one at a time, in the
+order the worker received them. So:
+
+- Any state shared between connections (a config cache, a token cache, a
+  client built on first use) needs a lock, `sync.Once` or a goroutine-safe
+  type such as `*http.Client` or `*sql.DB`.
+- State of one connection is only touched by one call at a time.
+- Order across connections is not kept. If two pipelines write to the same
+  place and their order matters, that place needs its own guard (as the
+  Bifrost catalogue's `sequence` is).
+- Every SDK producer in `src/cmd` was checked for this in #778.
+
+`harness.Options.DispatchConcurrency` sets it in a test; the harness's
+default is the SDK's.
+
 ## Error classification
 
 `Deliver` / `Evaluate` / `Convert` results map onto the messaging layer:

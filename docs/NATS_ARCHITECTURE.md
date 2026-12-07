@@ -408,9 +408,10 @@ Now `Subscriber.deadLetter` (`pkg/messaging/subscriber.go`):
   does not make a second copy (the DLQ's 2-minute duplicate window). The
   subscriber's Publisher counts the streams as ensured by `Subscribe`, so a
   try is one publish, with no stream probe first; a Publisher whose ensure
-  failed tries it again on the next publish. The worker's loop is held for
-  this: 2.5 s when the DLQ refuses at once, about 8.5 s at worst, inside
-  the SDK runner's 30 s shutdown grace.
+  failed tries it again on the next publish. The message's connection (or,
+  on a serial subscriber, the whole loop) is held for this: 2.5 s when the
+  DLQ refuses at once, about 8.5 s at worst, inside the SDK runner's 30 s
+  shutdown grace.
 - If every try fails, leaves the message unacked (no NAK, no term: neither
   would keep it, and an ack or term would say it was handled). It logs
   `Could not copy the message to the DLQ; it is left unacked and stays only
@@ -427,15 +428,56 @@ leaves only the advisory. Making either case recover on its own needs a
 consumer config change or an advisory listener
 (`plans/issue-811-last-delivery-dlq.md`).
 
+#### Several connections at once (#778)
+
+An SDK worker handles up to `WORKER_DISPATCH_CONCURRENCY` messages at once
+(default 4), for different connections. The messages of one connection
+(tenant and connection, from the subject) still run one at a time, in the
+order the worker received them, so whatever order a connection had before it
+keeps. A slow delivery (a Salesforce Bulk poll, a 30 s HTTP timeout, a
+streamed upload of up to 15 min) now holds its own connection and one of the
+slots, not every tenant on the worker.
+
+- Set `WORKER_DISPATCH_CONCURRENCY=1` on a worker's Deployment to go back to
+  one message at a time. An invalid value logs a warning and uses 4.
+- Each slot can hold a management-DB connection (the worker pool is 6, see
+  `DB_MAX_OPEN_CONNS`), and the bifrost-catalogue report lane holds one for
+  up to 30 s, so raise the two together.
+- One offloaded payload is held in memory at a time per worker, whatever the
+  concurrency: the 128 MiB rehydrate cap is sized for that. Inline payloads
+  and streamed ones (`DeliverStream`) don't wait for it.
+- Ack, retry, the delay caps above and the DLQ are what they were: each
+  message is settled the same way, only on its connection's goroutine.
+- What it does not change: the server hands out a durable's messages in
+  stream order under one `MaxAckPending` (32). A connection with a backlog
+  behind a slow delivery can still take every slot, and the next connection
+  waits for slots to free. A consumer per connection would end that
+  (`plans/issue-778-concurrent-dispatch.md`, option B).
+- A `Halt` or `Stop` handles every message the worker already received
+  before it returns.
+
+The core services that call `messaging.Subscribe` themselves (data-filter,
+data-converter, the tenant-consumer bridge, the remote-agent gateway) leave
+`SubscriberOpts.Concurrency` at 0 and stay serial.
+
 ### AckWait, in-progress heartbeats & redelivery (#139)
 
 The durable consumer's **AckWait** is the crash-recovery window — how long
 JetStream waits for an ack before assuming the worker died and redelivering. It
-is **not** the per-message time budget: while a handler runs, the subscriber
-sends periodic `InProgress()` heartbeats (every `AckWait/2`) that reset the
-server-side timer, so a handler can legitimately run far longer than AckWait
-(slow producer target, large payload, bulk API) **without** triggering a
-duplicate delivery (`pkg/messaging/subscriber.go`).
+is **not** the per-message time budget: from the moment the subscriber
+receives a message until it is acked or NAK'd, it sends periodic
+`InProgress()` heartbeats (every `AckWait/2`) that reset the server-side
+timer, so a handler can legitimately run far longer than AckWait (slow
+producer target, large payload, bulk API) **without** triggering a duplicate
+delivery (`pkg/messaging/subscriber.go`).
+
+The heartbeat covers messages that wait their turn too (#778): the rest of a
+fetched batch on a serial subscriber, and a connection's later messages
+behind its slow one. Before, those waited unheartbeated. With one subscriber
+on the durable that cost only time, but with two (data-filter and
+data-converter run two replicas, and every worker has two pods for a moment
+in a rolling update) a waiting message whose ack wait ran out went to the
+other subscriber and was handled twice.
 
 - JetStream stores `Backoff[0]` as the effective AckWait when a backoff schedule
   is set, so the two are always kept aligned to avoid the re-bind crash-loop in
