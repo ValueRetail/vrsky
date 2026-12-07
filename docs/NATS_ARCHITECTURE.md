@@ -447,8 +447,11 @@ slots, not every tenant on the worker.
   more than the rehydrate cap (`PAYLOAD_REHYDRATE_MAX_BYTES`, 128 MiB), the
   budget a worker had when it held one at a time. Each takes its declared
   size, so small ones run side by side and one near the cap runs alone; one
-  of unknown size takes the whole budget. Inline payloads and streamed ones
-  (`DeliverStream`) don't use it.
+  of unknown size takes the whole budget. The budget is first come, first
+  served, so while a large payload waits for room the smaller ones behind it
+  wait too. They wait without a dispatch slot, so only offloaded payloads
+  are held up, never inline messages of other connections. Inline payloads
+  and streamed ones (`DeliverStream`) don't use it.
 - Ack, retry, the delay caps above and the DLQ are what they were: each
   message is settled the same way, only on its connection's goroutine.
 - What it does not change: the server hands out a durable's messages in
@@ -473,6 +476,10 @@ receives a message until it is acked or NAK'd, it sends periodic
 timer, so a handler can legitimately run far longer than AckWait (slow
 producer target, large payload, bulk API) **without** triggering a duplicate
 delivery (`pkg/messaging/subscriber.go`).
+
+A heartbeat error that may pass (a full reconnect buffer) skips that tick;
+only one that cannot (the message settled, the connection closed or
+draining) ends the heartbeat.
 
 The heartbeat covers messages that wait their turn too (#778): the rest of a
 fetched batch on a serial subscriber, and a connection's later messages

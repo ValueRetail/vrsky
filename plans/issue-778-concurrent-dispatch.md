@@ -207,6 +207,12 @@ messages into duplicates (above). It also needs manifest changes. Rejected.
     from the bytes). One of unknown size takes the whole budget.
   - Small offloaded payloads run side by side, and one near the cap runs
     alone.
+  - The budget is first come, first served (`Weighted` lets no later
+    waiter jump ahead), so smaller payloads queue behind one that waits for
+    room. A message waits for the budget outside its dispatch slot
+    (`messaging.WaitOutsideSlot`), so budget waiters never hold slots that
+    inline messages of other connections need. It keeps its place in its
+    lane and its heartbeat meanwhile.
   - Inline and streamed payloads don't use it.
   - The first version admitted one offloaded payload at a time. The reviewer
     pointed out that three slow ones waiting for it would fill every slot,
@@ -274,6 +280,9 @@ Each mutation was applied, run and restored:
 | heartbeat from handler start, as before | `TestDispatch_AckSemanticsUnchanged` (`slow-1` delivered twice); `TestWaitingMessageIsNotHandledTwice` (`[B:2 A:1]` serial, `[A:1 A:2]` concurrent) |
 | no lock on the delayed set | `TestConcurrentFailuresKeepRetrySemantics` under `-race`: DATA RACE |
 | `Stop` not waiting for the lanes | `TestConcurrentStopFinishesHeldAndLeavesNoGoroutines` (messages never handled) |
+| budget waited for inside the dispatch slot | `TestDispatch_BudgetWaitersDoNotHoldSlots` (inline delivered after 4.8 s, bound 1 s) |
+| heartbeat stops on any error | `TestHeartbeatOutlivesTransientErrors` (1 heartbeat after a transient error) |
+| no `settled` wake from `runLane` | `TestConcurrentLoopWakesWhenFull` (4 of 6 handled) |
 | no byte budget (every payload weighs 1) | `TestDispatchEnvelope_BufferedPayloadsStayWithinTheCap` (4 at once, want 2 and want 1) |
 | a lane goroutine that never ends | `TestDispatch_ShutdownFinishesHeldAndLeaksNothing` (3 worker goroutines left) |
 
@@ -284,10 +293,10 @@ Each mutation was applied, run and restored:
 - The heartbeat moved to receipt in both loops. This is the #777 duplicate
   fix for data-filter and data-converter.
 - Buffered offloaded payloads share a byte budget equal to the rehydrate
-  cap. This keeps the memory bound as it was. A payload near the cap still
-  waits for the others, and while it waits it holds a dispatch slot. That
-  is rare: it needs several payloads near 128 MiB on non-streaming
-  producers at once.
+  cap. This keeps the memory bound as it was. One large payload in a slow
+  delivery (a 100 MiB Bulk job, say) makes every later offloaded payload
+  wait, whatever its size, until it is done. They wait without a dispatch
+  slot, so only offloaded payloads are held up, not inline messages.
 - Duplicate stream sequences in one lane are not deduplicated. With the
   heartbeat from receipt they need a lost heartbeat (a broken connection),
   which is the at-least-once case that existed before.
@@ -311,6 +320,28 @@ raised these, all addressed:
   comment now covers messages waiting in lanes.
 - The buffer test's peak depended on scheduling. It now holds each delivery
   until the expected number run at once.
+
+Round 2 (a second Opus reviewer approved it, with one should-fix and two
+nits, all fixed):
+
+- The budget was waited for inside the dispatch slot. With A holding
+  100 MiB through a 2-minute job, B's 60 MiB waiting, and C's and D's 1 MiB
+  queued behind B (the budget is FIFO), all four slots were taken and every
+  inline message waited the 2 minutes. Now the wait happens outside the
+  slot (`messaging.WaitOutsideSlot`). `TestDispatch_BudgetWaitersDoNotHoldSlots`
+  reproduces exactly that, and fails (4.8 s against the 1 s bound) when the
+  wait is put back inside the slot.
+- The heartbeat goroutine stopped for good on any `InProgress()` error. A
+  transient one (a full reconnect buffer) would leave a message waiting in
+  its lane without a heartbeat, to be redelivered into the subscriber's own
+  fetch and handled twice. It now stops only on errors that cannot pass
+  (settled message, closed or draining connection, unbound message) and
+  skips the tick otherwise. Tested by `TestHeartbeatOutlivesTransientErrors`,
+  which fails when any error stops it.
+- The full-subscriber wake path (`settled`) had only harness coverage.
+  `TestConcurrentLoopWakesWhenFull` (MaxAckPending 4, Concurrency 2, six
+  messages on one connection, in order) covers it, and stops at four
+  messages when the wake is removed.
 
 ## Risks
 

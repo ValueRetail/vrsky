@@ -290,3 +290,126 @@ func TestConcurrentStopFinishesHeldAndLeavesNoGoroutines(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// Review round 2 of #778: a heartbeat error that may pass (a full reconnect
+// buffer) costs that tick only; the heartbeat goes on, since a message can
+// wait in its lane for minutes and one that lost its heartbeat would be
+// redelivered into this subscriber's own fetch and handled twice. An error
+// that will not pass (the message settled, the connection closed) ends it.
+func TestHeartbeatOutlivesTransientErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		wantMore bool // heartbeats after the first error
+	}{
+		{"reconnect buffer full", nats.ErrReconnectBufExceeded, true},
+		{"timeout", nats.ErrTimeout, true},
+		{"wrapped transient", fmt.Errorf("publish: %w", errors.New("write: broken pipe")), true},
+		{"connection closed", nats.ErrConnectionClosed, false},
+		{"connection draining", nats.ErrConnectionDraining, false},
+		{"already acked", nats.ErrMsgAlreadyAckd, false},
+		{"not bound", nats.ErrMsgNotBound, false},
+		{"wrapped terminal", fmt.Errorf("ack: %w", nats.ErrConnectionClosed), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			calls := 0
+			s := &Subscriber{opts: SubscriberOpts{HeartbeatInterval: 5 * time.Millisecond}}
+			s.progress = func(*nats.Msg) error {
+				mu.Lock()
+				defer mu.Unlock()
+				calls++
+				if calls <= 2 {
+					return tt.err // the first two ticks fail
+				}
+				return nil
+			}
+			stop := s.startHeartbeat(&nats.Msg{})
+			time.Sleep(100 * time.Millisecond) // about 20 ticks
+			stop()
+			mu.Lock()
+			defer mu.Unlock()
+			if tt.wantMore && calls < 5 {
+				t.Errorf("heartbeat sent %d times in 100ms after a %v, want it to keep going", calls, tt.err)
+			}
+			if !tt.wantMore && calls != 1 {
+				t.Errorf("heartbeat sent %d times after a %v, want it to stop after the first", calls, tt.err)
+			}
+		})
+	}
+}
+
+// Review round 2 of #778: with MaxAckPending messages held, the concurrent
+// loop fetches nothing until one is settled, and the settle wakes it. Six
+// messages on one connection, at most four held: all six are handled, in
+// order.
+func TestConcurrentLoopWakesWhenFull(t *testing.T) {
+	_, js, cleanup := startServer(t)
+	defer cleanup()
+
+	opts := stopOpts("full-wake", "full-wake", 4)
+	opts.Concurrency = 2
+	var want []string
+	for i := 0; i < 6; i++ {
+		body := fmt.Sprintf("m%d", i)
+		want = append(want, body)
+		if err := publishStop(js, "full-wake", body, body); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+	}
+	var mu sync.Mutex
+	var got []string
+	sub, err := Subscribe(js, opts, func(_ context.Context, m *nats.Msg) error {
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		got = append(got, string(m.Data))
+		mu.Unlock()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n == len(want) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	timedStop(t, sub.Stop)
+	mu.Lock()
+	defer mu.Unlock()
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("handled %v, want %v", got, want)
+	}
+}
+
+// WaitOutsideSlot gives the caller's slot up for the wait and takes it back,
+// and is a plain call outside a concurrent subscriber's handler.
+func TestWaitOutsideSlot(t *testing.T) {
+	slots := make(chan struct{}, 2)
+	slots <- struct{}{} // the caller's slot
+	slots <- struct{}{} // another handler's
+	ctx := context.WithValue(context.Background(), slotsKey{}, slots)
+	var during int
+	wantErr := errors.New("budget wait failed")
+	err := WaitOutsideSlot(ctx, func() error { during = len(slots); return wantErr })
+	if !errors.Is(err, wantErr) {
+		t.Errorf("err = %v, want the wait's error", err)
+	}
+	if during != 1 {
+		t.Errorf("%d slots taken during the wait, want 1 (the caller's given up)", during)
+	}
+	if len(slots) != 2 {
+		t.Errorf("%d slots taken after the wait, want 2 (the caller's back)", len(slots))
+	}
+
+	ran := false
+	if err := WaitOutsideSlot(context.Background(), func() error { ran = true; return nil }); err != nil || !ran {
+		t.Errorf("without slots: ran=%v err=%v, want a plain call", ran, err)
+	}
+}
