@@ -136,7 +136,13 @@ func dispatchEnvelope(
 	}
 	// Buffered path: rehydrate an offloaded payload (no-op when inline) before
 	// the connector sees it. A store error is retriable so the message is
-	// redelivered rather than delivered empty.
+	// redelivered rather than delivered empty. One offloaded payload is held
+	// in memory at a time, however many messages run at once (#778); an
+	// inline one is small (under the inline threshold) and needs no turn.
+	if env.PayloadRef != "" && res.buffered != nil {
+		res.buffered <- struct{}{}
+		defer func() { <-res.buffered }()
+	}
 	if rerr := rehydrate(ctx, res.payloadStore, env, res.rehydrateMaxBytes); rerr != nil {
 		return false, rerr
 	}

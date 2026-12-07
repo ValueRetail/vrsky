@@ -48,6 +48,16 @@ type Resources struct {
 	// dispatchBackoff is the redelivery schedule WithDispatchBackoff set, or
 	// nil for the messaging default.
 	dispatchBackoff []time.Duration
+
+	// dispatchConcurrency is how many messages the dispatch durable handles
+	// at once, for different connections (#778): WithDispatchConcurrency,
+	// else WORKER_DISPATCH_CONCURRENCY, else defaultDispatchConcurrency.
+	dispatchConcurrency int
+
+	// buffered admits one rehydrated (offloaded, buffered) payload at a
+	// time. The rehydrate cap (128 MiB) is sized for a worker that holds one
+	// such payload; concurrent dispatch must not multiply it.
+	buffered chan struct{}
 }
 
 // InlineMaxBytes reports the payload size above which the SDK offloads to the

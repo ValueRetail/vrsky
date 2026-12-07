@@ -185,8 +185,9 @@ const defaultRequestTimeout = 30 * time.Second
 
 // A streamed upload that keeps moving is not held to defaultRequestTimeout, so
 // it needs an overall limit of its own: the delivery context has no deadline
-// and dispatch is serial, so a target that reads a few KB/s would otherwise
-// hold the producer, and every tenant behind it, for as long as it likes. One
+// and a connection's messages are dispatched one at a time (and the worker
+// runs only a few at once, #778), so a target that reads a few KB/s would
+// otherwise hold its connection, and a dispatch slot, for as long as it likes. One
 // attempt may take the request timeout plus the payload size at minStreamRate,
 // and never more than maxStreamTime; when the size is not known it gets
 // maxStreamTime. An attempt that runs over fails like a timeout (retriable,
