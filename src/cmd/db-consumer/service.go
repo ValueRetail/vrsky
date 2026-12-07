@@ -13,6 +13,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/pgdsn"
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
@@ -238,19 +239,21 @@ func (s *dbConsumer) tryStart(ctx context.Context, connectionID, tenantID string
 
 	sourceDB, err := s.openSource(connStr)
 	if err != nil {
-		s.logger.Error("Failed to open source database", "error", err)
+		s.logger.Error("Failed to open source database", "error", safeurl.Detail(err))
+		// The event stream is the tenant's: a dial error names the address
+		// the host resolved to and the resolver (#819).
 		s.emitEvent(connectionID, DBEvent{
-			Type: "error", Message: "Failed to connect: " + err.Error(),
+			Type: "error", Message: "Failed to connect: " + safeurl.TenantText(err),
 			Time: time.Now().UTC().Format(time.RFC3339),
 		})
 		return err
 	}
 
 	if err := sourceDB.Ping(); err != nil {
-		s.logger.Error("Failed to ping source database", "error", err)
+		s.logger.Error("Failed to ping source database", "error", safeurl.Detail(err))
 		sourceDB.Close()
 		s.emitEvent(connectionID, DBEvent{
-			Type: "error", Message: "Cannot reach database: " + err.Error(),
+			Type: "error", Message: "Cannot reach database: " + safeurl.TenantText(err),
 			Time: time.Now().UTC().Format(time.RFC3339),
 		})
 		// A source that does not answer may come back; one that refuses the
@@ -397,7 +400,7 @@ func (s *dbConsumer) executeAndPublish(ctx context.Context, ac *ActiveDBConnecti
 	if err != nil {
 		logger.Error("Query failed", "error", err)
 		s.emitEvent(ac.ConnectionID, DBEvent{
-			Type: "error", Message: "Query failed: " + err.Error(),
+			Type: "error", Message: "Query failed: " + safeurl.TenantText(err),
 			Time: time.Now().UTC().Format(time.RFC3339),
 		})
 		return
@@ -442,7 +445,7 @@ func (s *dbConsumer) executeAndPublish(ctx context.Context, ac *ActiveDBConnecti
 	if err := rows.Err(); err != nil {
 		logger.Error("Row iteration failed; not publishing partial result", "error", err)
 		s.emitEvent(ac.ConnectionID, DBEvent{
-			Type: "error", Message: "Query failed mid-read: " + err.Error(),
+			Type: "error", Message: "Query failed mid-read: " + safeurl.TenantText(err),
 			Time: time.Now().UTC().Format(time.RFC3339),
 		})
 		return

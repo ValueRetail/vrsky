@@ -20,6 +20,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/pgdsn"
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
@@ -384,7 +385,9 @@ func (p *dbProducer) Deliver(ctx context.Context, env *envelope.Envelope) error 
 			p.logger.Error("Not written to target database; message not acked, will retry",
 				"connection_id", connectionID, "node_id", tc.NodeID, "table", tc.Config.Table,
 				"envelope_id", env.ID, "error", err)
-			p.emitEvent(connectionID, DBProdEvent{Type: "error", Message: err.Error(), Time: now(), Table: tc.Config.Table})
+			// The event stream is the tenant's: a dial error names the
+			// resolved address, a DNS error the resolver (#819).
+			p.emitEvent(connectionID, DBProdEvent{Type: "error", Message: safeurl.TenantText(err), Time: now(), Table: tc.Config.Table})
 			failed = append(failed, fmt.Errorf("node %s: %w", tc.NodeID, err))
 			continue
 		}
@@ -851,17 +854,19 @@ func testConnectionHandler() http.HandlerFunc {
 			Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: cfg.Password,
 			Database: cfg.Database, SSLMode: cfg.SSLMode, ConnectTimeout: 5,
 		})
+		// A dial error names the address the host resolved to and the
+		// resolver: the caller gets TenantText, the log the detail (#819).
 		db, err := sql.Open("postgres", connStr)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": err.Error()})
+			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(slog.Default(), "test connection failed", err)})
 			_, _ = w.Write(resp)
 			return
 		}
 		defer db.Close()
 		if err := db.Ping(); err != nil {
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": err.Error()})
+			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(slog.Default(), "test connection failed", err)})
 			_, _ = w.Write(resp)
 			return
 		}

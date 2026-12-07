@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
 // Aux HTTP handler served on the SDK auxiliary HTTP port (WORKER_HTTP_PORT, 9210
@@ -52,9 +53,11 @@ func (s *sftpConsumer) handleTestConnection() http.HandlerFunc {
 			writeTestJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "set a password or a private key"})
 			return
 		}
+		// A dial error names the address the host resolved to and the
+		// resolver: the caller gets TenantText (#819).
 		conn, err := s.dial(&cfg)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(s.logger, "test connection failed", err)})
 			return
 		}
 		defer conn.Close()
@@ -65,7 +68,7 @@ func (s *sftpConsumer) handleTestConnection() http.HandlerFunc {
 		}
 		files, err := conn.List(dir)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "connected, but listing " + dir + " failed: " + err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "connected, but listing " + dir + " failed: " + safeurl.TenantTextLogged(s.logger, "test connection: list failed", err)})
 			return
 		}
 		names := make([]string, 0, len(files))
@@ -104,7 +107,7 @@ func (s *sftpConsumer) handleSampleData() http.HandlerFunc {
 			// is refused, naming the setting (#853).
 			resolved, rerr := crypto.ResolveBlockSecrets(r.Context(), crypto.NewSQLSecretReader(s.db), meta.TenantID, "sftp", cfgJSON)
 			if rerr != nil {
-				writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "could not read the stored credentials: " + rerr.Error()})
+				writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "could not read the stored credentials: " + safeurl.TenantTextLogged(s.logger, "sample data: credentials not read", rerr)})
 				return
 			}
 			cfgJSON = resolved
@@ -120,7 +123,7 @@ func (s *sftpConsumer) handleSampleData() http.HandlerFunc {
 		}
 		conn, err := s.dial(&cfg)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(s.logger, "sample data: dial failed", err)})
 			return
 		}
 		defer conn.Close()
@@ -131,7 +134,7 @@ func (s *sftpConsumer) handleSampleData() http.HandlerFunc {
 		}
 		files, err := conn.List(dir)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "listing " + dir + " failed: " + err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "listing " + dir + " failed: " + safeurl.TenantTextLogged(s.logger, "sample data: list failed", err)})
 			return
 		}
 		var chosen string
@@ -155,7 +158,7 @@ func (s *sftpConsumer) handleSampleData() http.HandlerFunc {
 		}
 		data, err := conn.Read(path.Join(dir, chosen))
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "read " + chosen + ": " + err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "read " + chosen + ": " + safeurl.TenantTextLogged(s.logger, "sample data: read failed", err)})
 			return
 		}
 		if len(data) > 256*1024 {

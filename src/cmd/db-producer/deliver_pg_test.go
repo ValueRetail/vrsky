@@ -654,6 +654,13 @@ func TestDeliver_PasswordNeverInErrors(t *testing.T) {
 					}
 				}
 			}
+			// The activity feed is the tenant's: a dial error there says
+			// what failed, not the address it dialled (#819).
+			for _, leak := range []string{"127.0.0.1", "dial tcp"} {
+				if strings.Contains(string(events), leak) {
+					t.Errorf("events contain %q: %s", leak, events)
+				}
+			}
 		})
 	}
 }

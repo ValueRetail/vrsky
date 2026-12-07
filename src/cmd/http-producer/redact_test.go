@@ -182,3 +182,36 @@ func TestRedactURL(t *testing.T) {
 		}
 	}
 }
+
+// #819: the error event for a failed request is the tenant's to read. It says
+// what failed, without the query key or the address the host resolved to.
+func TestSend_TransportErrorEventHidesQueryAndAddress(t *testing.T) {
+	const secret = "s3cr3t-key"
+	p := &httpProducer{logger: quietLogger(), allowPrivate: true,
+		eventSubs: map[string][]chan HTTPEvent{}, recentEvents: map[string][]HTTPEvent{}}
+	target := closedPort(t)
+	err := p.sendHTTPRequest(context.Background(), "conn-1",
+		&HTTPConfig{URL: "http://" + target + "/hook?api_key=" + secret, Method: "POST"}, testEnv(), nil)
+	if err == nil {
+		t.Fatal("sent to a closed port")
+	}
+	var errEvent string
+	for _, ev := range p.getRecentEvents("conn-1") {
+		if ev.Type == "error" {
+			errEvent = ev.Message
+		}
+	}
+	if !strings.Contains(errEvent, "connection refused") {
+		t.Errorf("error event = %q, want it to say the connection was refused", errEvent)
+	}
+	for _, leak := range []string{secret, "api_key", "127.0.0.1", target, "dial tcp"} {
+		if strings.Contains(errEvent, leak) {
+			t.Errorf("error event = %q leaks %q", errEvent, leak)
+		}
+	}
+	// The returned error is what the DLQ header is made from, through
+	// safeurl.TenantText in pkg/messaging.
+	if got := safeurl.TenantText(err); strings.Contains(got, secret) || strings.Contains(got, "127.0.0.1") {
+		t.Errorf("DLQ text %q leaks the key or the address", got)
+	}
+}

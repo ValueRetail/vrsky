@@ -588,14 +588,14 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 
 	if httpCfg.clientErr != nil {
 		p.logger.Error("HTTP destination's mTLS client cannot be built", "error", httpCfg.clientErr, "connection_id", connectionID, "node_id", httpCfg.NodeID)
-		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: httpCfg.clientErr.Error(), Time: now()})
+		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: safeurl.TenantText(httpCfg.clientErr), Time: now()})
 		return fmt.Errorf("%w; fix the node's certificate, then retry the message from the DLQ", httpCfg.clientErr)
 	}
 
 	// authErr never holds the token: it names the setting, not its value.
 	if httpCfg.authErr != nil {
 		p.logger.Error("HTTP destination's bearer token cannot be used", "error", httpCfg.authErr, "connection_id", connectionID, "node_id", httpCfg.NodeID)
-		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: httpCfg.authErr.Error(), Time: now()})
+		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: safeurl.TenantText(httpCfg.authErr), Time: now()})
 		return fmt.Errorf("%w; fix the node, then retry the message from the DLQ", httpCfg.authErr)
 	}
 
@@ -608,7 +608,7 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 	// request leaves the pod (#660).
 	if err := safeurl.CheckRequestURL(httpCfg.URL, p.allowPrivate); err != nil {
 		p.logger.Error("HTTP destination refused", "error", err, "connection_id", connectionID, "node_id", httpCfg.NodeID)
-		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: "Destination refused: " + err.Error(), Time: now()})
+		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: "Destination refused: " + safeurl.TenantText(err), Time: now()})
 		return fmt.Errorf("destination refused: %w", err)
 	}
 
@@ -685,7 +685,9 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, guard.wrap(redactTransportErr(err, shownURL))
+			// Scheme, host and path only: the query may hold a key, and
+			// this error reaches the log and the DLQ (#819).
+			return nil, guard.wrap(redactTransportErr(err, safeurl.LogURL(httpCfg.URL)))
 		}
 		return resp, nil
 	}
@@ -693,8 +695,10 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 	resp, err := buildAndSend(false)
 	if err != nil {
 		p.logger.Error("HTTP request failed", "error", err, "connection_id", connectionID, "node_id", httpCfg.NodeID)
+		// The event stream is the tenant's: fixed text for the transport
+		// part, no query, no address (#819).
 		p.emitEvent(connectionID, HTTPEvent{
-			Type: "error", Message: err.Error(),
+			Type: "error", Message: safeurl.TenantText(err),
 			Time: now(),
 		})
 		return fmt.Errorf("transport: %w", err) // retriable (transport or token-service hiccup)
@@ -713,7 +717,7 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 		p.emitEvent(connectionID, HTTPEvent{Type: "info", Message: "401 — refreshing OAuth token and retrying", Time: now()})
 		resp, err = buildAndSend(true)
 		if err != nil {
-			p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: err.Error(), Time: now()})
+			p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: safeurl.TenantText(err), Time: now()})
 			return fmt.Errorf("after token refresh: %w", err) // retriable
 		}
 	}

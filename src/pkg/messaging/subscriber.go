@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
 // Handler is the callback shape data-flow workers implement.
@@ -861,7 +863,9 @@ func (s *Subscriber) deadLetter(m *nats.Msg, meta *nats.MsgMetadata, err error, 
 	for k, v := range m.Header {
 		headers[k] = v
 	}
-	headers.Set("X-Vrsky-Last-Error", truncErr(err))
+	// The tenant reads this header: transport errors become fixed texts and
+	// URLs and addresses are scrubbed (#819). The log keeps the detail.
+	headers.Set("X-Vrsky-Last-Error", truncErr(safeurl.TenantText(err)))
 	headers.Set("X-Vrsky-Delivered", fmt.Sprintf("%d", meta.NumDelivered))
 	headers.Set("X-Vrsky-Worker", s.opts.DurableName)
 	msgID := fmt.Sprintf("%s-%d", meta.Stream, meta.Sequence.Stream)
@@ -888,14 +892,14 @@ func (s *Subscriber) deadLetter(m *nats.Msg, meta *nats.MsgMetadata, err error, 
 			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
 			"stream", meta.Stream, "stream_seq", meta.Sequence.Stream,
 			"delivered", meta.NumDelivered, "dlq_attempts", DLQPublishAttempts,
-			"last_error", err.Error(), "error", pubErr)
+			"last_error", safeurl.Detail(err), "error", pubErr)
 		return
 	}
 	dlqCount.WithLabelValues(connID, s.opts.DurableName).Inc()
 	s.opts.Logger.Warn("Message moved to DLQ",
 		"durable", s.opts.DurableName,
 		"delivered", meta.NumDelivered,
-		"last_error", err.Error())
+		"last_error", safeurl.Detail(err))
 	_ = m.Ack()
 }
 
@@ -922,8 +926,7 @@ func splitN(s string, sep byte, n int) []string {
 	return out
 }
 
-func truncErr(err error) string {
-	s := err.Error()
+func truncErr(s string) string {
 	if len(s) > 512 {
 		return s[:512]
 	}

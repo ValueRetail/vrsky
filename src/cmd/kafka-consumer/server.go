@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
 // Aux HTTP handler served on the SDK auxiliary HTTP port (WORKER_HTTP_PORT, 9220
@@ -44,7 +46,9 @@ func (k *kafkaConsumer) handleTestConnection() http.HandlerFunc {
 		}
 		n, err := k.ping(r.Context(), &cfg)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			// kafka-go names the broker's address and the dial error; the
+			// caller gets TenantText (#819).
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(k.logger, "test connection failed", err)})
 			return
 		}
 		writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "partitions": n, "topic": cfg.Topic})
@@ -70,7 +74,7 @@ func (k *kafkaConsumer) handleSampleData() http.HandlerFunc {
 		}
 		raw, err := k.sample(r.Context(), &cfg)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(k.logger, "sample data failed", err)})
 			return
 		}
 		// Prefer parsed JSON so the field picker can infer a schema; fall back to

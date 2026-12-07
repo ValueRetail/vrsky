@@ -354,7 +354,7 @@ func (s *sitooConsumer) handleStopCommand(msg *nats.Msg) {
 func (s *sitooConsumer) runPoller(ctx context.Context, connID, tenantID string, cfg *SitooConfig) {
 	logger := s.logger.With("connection_id", connID)
 	if err := s.fetchAndPublish(ctx, connID, tenantID, cfg, logger); err != nil && ctx.Err() == nil {
-		logger.Error("Sitoo fetch failed", "error", err)
+		logger.Error("Sitoo fetch failed", "error", safeurl.Detail(err))
 	}
 	ticker := time.NewTicker(time.Duration(cfg.PollIntervalSeconds) * time.Second)
 	defer ticker.Stop()
@@ -364,7 +364,7 @@ func (s *sitooConsumer) runPoller(ctx context.Context, connID, tenantID string, 
 			return
 		case <-ticker.C:
 			if err := s.fetchAndPublish(ctx, connID, tenantID, cfg, logger); err != nil && ctx.Err() == nil {
-				logger.Error("Sitoo fetch failed", "error", err)
+				logger.Error("Sitoo fetch failed", "error", safeurl.Detail(err))
 			}
 		}
 	}

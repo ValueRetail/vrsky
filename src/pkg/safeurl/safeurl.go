@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -256,10 +257,18 @@ func (e *blockedError) Is(target error) bool { return target == ErrBlockedAddres
 // redacted, query and fragment dropped), since a key in the query does not
 // belong in the log either. Never show it to a tenant; UserMessage is the text
 // for that.
-func Detail(err error) string {
+func Detail(err error) (out string) {
 	if err == nil {
 		return ""
 	}
+	// A chain holding a typed nil (a nil *url.Error wrapped as an error) can
+	// panic in Error or Unwrap. This runs in the subscriber's dispatch
+	// loop, outside the handler's recover, so it must not panic (#819).
+	defer func() {
+		if recover() != nil {
+			out = fmt.Sprintf("error text could not be read (%T)", err)
+		}
+	}()
 	msg := err.Error()
 	ues := urlErrors(err)
 	// Longest first, so a URL that extends another is replaced whole.
@@ -284,12 +293,30 @@ func Detail(err error) string {
 	return msg
 }
 
-// urlErrors returns every *url.Error in err's tree.
+// LogURL returns raw as a server log may show it: scheme, host and path, with
+// userinfo redacted and the query and fragment dropped, as Detail shows the
+// URL of a *url.Error (#819). A key may sit in the query.
+func LogURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[invalid URL]"
+	}
+	return shownRequestURL(u)
+}
+
+// isNilPointer reports whether e is a typed nil pointer: a nil *url.Error
+// held in a non-nil error. Calling Error or Unwrap on one panics.
+func isNilPointer(e error) bool {
+	v := reflect.ValueOf(e)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// urlErrors returns every *url.Error in err's tree, skipping typed nils.
 func urlErrors(err error) []*url.Error {
 	var out []*url.Error
 	var walk func(error)
 	walk = func(e error) {
-		for e != nil {
+		for e != nil && !isNilPointer(e) {
 			if ue, ok := e.(*url.Error); ok {
 				out = append(out, ue)
 			}

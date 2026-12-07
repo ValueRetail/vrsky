@@ -273,7 +273,7 @@ func (c *sapConsumer) runPoller(ctx context.Context, connID, tenantID string, cf
 
 	poll := func() {
 		if err := c.fetchAndPublish(ctx, connID, tenantID, cfg, auth, logger); err != nil && ctx.Err() == nil && !errors.Is(err, errPageCap) {
-			logger.Error("SAP S/4HANA fetch failed", "error", err)
+			logger.Error("SAP S/4HANA fetch failed", "error", safeurl.Detail(err))
 		}
 	}
 	poll()

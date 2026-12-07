@@ -248,7 +248,7 @@ func (c *vismaConsumer) runPoller(ctx context.Context, connID, tenantID string, 
 
 	poll := func() {
 		if err := c.fetchAndPublish(ctx, connID, tenantID, cfg, tok, logger); err != nil && ctx.Err() == nil {
-			logger.Error("Visma fetch failed", "error", err)
+			logger.Error("Visma fetch failed", "error", safeurl.Detail(err))
 		}
 	}
 	poll()

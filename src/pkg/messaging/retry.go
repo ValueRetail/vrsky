@@ -1,10 +1,13 @@
 package messaging
 
 import (
+	"reflect"
 	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
 // minRetryDelay is the shortest wait a handler error can ask for. Anything
@@ -24,7 +27,10 @@ func retryHint(err error) (time.Duration, bool) {
 	found := false
 	var walk func(error)
 	walk = func(e error) {
-		if e == nil {
+		// A typed nil (a nil *url.Error returned as an error) panics in
+		// Unwrap, and this runs in the dispatch loop, outside the handler's
+		// recover: skip it, as if the chain ended there (#819 review).
+		if e == nil || isNilPointer(e) {
 			return
 		}
 		if rd, ok := e.(retryDelayer); ok {
@@ -44,6 +50,13 @@ func retryHint(err error) (time.Duration, bool) {
 	}
 	walk(err)
 	return best, found
+}
+
+// isNilPointer reports whether e is a typed nil pointer held in a non-nil
+// error.
+func isNilPointer(e error) bool {
+	v := reflect.ValueOf(e)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // retryWait decides when a failed delivery comes back. delivered is the
@@ -156,7 +169,7 @@ func (d *delayedSet) len() int { return len(d.bySeq) }
 func (s *Subscriber) retry(m *nats.Msg, meta *nats.MsgMetadata, err error) {
 	if meta == nil {
 		s.opts.Logger.Warn("Handler error, retrying at once: no delivery metadata",
-			"durable", s.opts.DurableName, "error", err)
+			"durable", s.opts.DurableName, "error", safeurl.Detail(err))
 		_ = m.Nak()
 		return
 	}
@@ -173,13 +186,13 @@ func (s *Subscriber) retry(m *nats.Msg, meta *nats.MsgMetadata, err error) {
 		s.opts.Logger.Warn("Handler error, retrying at once: too many messages waiting out a retry delay",
 			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
 			"attempt", meta.NumDelivered, "waiting", waiting, "waiting_for_connection", held,
-			"error", err)
+			"error", safeurl.Detail(err))
 		_ = m.Nak()
 		return
 	}
 	s.opts.Logger.Warn("Handler error, will retry",
 		"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
-		"attempt", meta.NumDelivered, "retry_in", wait, "error", err)
+		"attempt", meta.NumDelivered, "retry_in", wait, "error", safeurl.Detail(err))
 	if nerr := m.NakWithDelay(nak); nerr != nil {
 		// The server never heard the NAK, so the message comes back when its
 		// ack wait runs out (Backoff[n-1] after the last heartbeat): about the
