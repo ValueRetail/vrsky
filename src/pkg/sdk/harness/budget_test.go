@@ -68,7 +68,7 @@ func (m *memStore) Delete(_ context.Context, key string) error {
 	return nil
 }
 func (m *memStore) Copy(context.Context, string, string) error { return nil }
-func (m *memStore) Close() error                              { return nil }
+func (m *memStore) Close() error                               { return nil }
 
 // offloadedEnv stores size bytes for conn and returns the envelope that
 // refers to them, as the SDK's own offload would publish it.
