@@ -36,8 +36,10 @@ func TestEditorEndpoints_DialErrorsHideAddresses(t *testing.T) {
 			w := httptest.NewRecorder()
 			ep.handler(c)(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
 			out := w.Body.String()
-			if !strings.Contains(out, `"ok":false`) || !strings.Contains(out, "connection refused") {
-				t.Errorf("answer = %s, want ok=false and \"connection refused\"", out)
+			// "localhost" may be dialled on ::1 first; where lo has no IPv6
+			// that fails as "connection failed".
+			if !strings.Contains(out, `"ok":false`) || (!strings.Contains(out, "connection refused") && !strings.Contains(out, "connection failed")) {
+				t.Errorf("answer = %s, want ok=false and the refusal", out)
 			}
 			for _, leak := range []string{"127.0.0.1", "[::1]", "dial tcp"} {
 				if strings.Contains(out, leak) {
@@ -58,9 +60,7 @@ func TestTestConnection_BadURLHidesPassword(t *testing.T) {
 	w := httptest.NewRecorder()
 	c.handleTestConnection()(w, httptest.NewRequest(http.MethodPost, "/",
 		strings.NewReader(`{"url":"amqp://u:s3cr3t@rabbit.example.com:notaport/","queue":"q"}`)))
-	out := w.Body.String()
-	if strings.Contains(out, "s3cr3t") || !strings.Contains(out, `"ok":false`) {
-		t.Errorf("answer = %s, want ok=false without the password", out)
+	if out, want := w.Body.String(), `"error":"amqp dial: URL is not valid"`; !strings.Contains(out, want) || strings.Contains(out, "s3cr3t") {
+		t.Errorf("answer = %s, want %s and no password", out, want)
 	}
-	t.Logf("answer: %s", out)
 }

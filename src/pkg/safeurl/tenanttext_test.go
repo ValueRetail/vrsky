@@ -65,6 +65,13 @@ func TestTenantText(t *testing.T) {
 		{"plain error unchanged", errors.New("sitoo 404 Not Found: no such account"), "sitoo 404 Not Found: no such account"},
 		{"http status with a url keeps the path", errors.New("GET https://api.example.com/v1/items?key=" + leakSecret + " returned 500"),
 			"GET https://api.example.com/v1/items returned 500"},
+		{"address without a port", fmt.Errorf("kafka: %w", &net.AddrError{Err: "missing port in address", Addr: "broker.example.com"}),
+			"kafka: address is not valid: missing port in address"},
+		{"flattened ipv6 with a zone", errors.New("lookup db on [fe80::1%eth0]:53: no such host"),
+			"lookup db on [address]: no such host"},
+		{"a query ending the sentence keeps its colon", errors.New("GET https://api.example.com/v1?key=" + leakSecret + ": 500"),
+			"GET https://api.example.com/v1: 500"},
+		{"brackets that are not an address", errors.New("field [a:b] is not valid"), "field [a:b] is not valid"},
 		{"nil", nil, ""},
 	}
 	for _, tt := range tests {

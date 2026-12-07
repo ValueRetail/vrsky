@@ -685,7 +685,9 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, guard.wrap(redactTransportErr(err, shownURL))
+			// Scheme, host and path only: the query may hold a key, and
+			// this error reaches the log and the DLQ (#819).
+			return nil, guard.wrap(redactTransportErr(err, safeurl.LogURL(httpCfg.URL)))
 		}
 		return resp, nil
 	}

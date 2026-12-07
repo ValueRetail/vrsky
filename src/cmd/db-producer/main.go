@@ -854,17 +854,19 @@ func testConnectionHandler() http.HandlerFunc {
 			Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: cfg.Password,
 			Database: cfg.Database, SSLMode: cfg.SSLMode, ConnectTimeout: 5,
 		})
+		// A dial error names the address the host resolved to and the
+		// resolver: the caller gets TenantText, the log the detail (#819).
 		db, err := sql.Open("postgres", connStr)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": err.Error()})
+			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(slog.Default(), "test connection failed", err)})
 			_, _ = w.Write(resp)
 			return
 		}
 		defer db.Close()
 		if err := db.Ping(); err != nil {
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": err.Error()})
+			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(slog.Default(), "test connection failed", err)})
 			_, _ = w.Write(resp)
 			return
 		}

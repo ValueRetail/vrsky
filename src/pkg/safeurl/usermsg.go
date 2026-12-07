@@ -152,6 +152,11 @@ func transportText(e error) string {
 	if ue, ok := e.(*url.Error); ok && ue.Op == "parse" {
 		return "URL is not valid"
 	}
+	// Its Err is a fixed library text ("missing port in address"); Addr is
+	// what the tenant typed or what a name resolved to, so it is left out.
+	if ae, ok := e.(*net.AddrError); ok {
+		return "address is not valid: " + ae.Err
+	}
 	if text, ok := UserMessage(e); ok {
 		return text
 	}
@@ -175,19 +180,23 @@ var (
 	textURL = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s"'<>` + "`" + `]+`)
 	// An IPv4 address, with a port if one follows.
 	textIPv4 = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b`)
-	// An IPv6 address in brackets (as Go prints one with a port).
-	textIPv6 = regexp.MustCompile(`\[[0-9a-fA-F:.%]*:[0-9a-fA-F:.%]*\](?::\d+)?`)
+	// An IPv6 address in brackets (as Go prints one with a port), a zone
+	// included: at least two colons.
+	textIPv6 = regexp.MustCompile(`\[[0-9A-Za-z.%_-]*:[0-9A-Za-z.%_-]*:[0-9A-Za-z:.%_-]*\](?::\d+)?`)
 )
 
 // scrubText drops what a flattened error text may still carry: a URL's
 // userinfo, query and fragment, and IP addresses.
 func scrubText(s string) string {
 	s = textURL.ReplaceAllStringFunc(s, func(raw string) string {
-		u, err := url.Parse(raw)
+		// "GET https://h/p?k=v: 500": the ":" belongs to the sentence.
+		trimmed := strings.TrimRight(raw, ".,;:)")
+		tail := raw[len(trimmed):]
+		u, err := url.Parse(trimmed)
 		if err != nil {
-			return "[invalid URL]"
+			return "[invalid URL]" + tail
 		}
-		return shownRequestURL(u)
+		return shownRequestURL(u) + tail
 	})
 	s = textIPv6.ReplaceAllString(s, "[address]")
 	return textIPv4.ReplaceAllString(s, "[address]")

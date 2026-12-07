@@ -45,8 +45,10 @@ func TestEditorEndpoints_DialErrorsHideAddresses(t *testing.T) {
 			w := httptest.NewRecorder()
 			ep.handler(c)(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
 			out := w.Body.String()
-			if !strings.Contains(out, `"ok":false`) || !strings.Contains(out, "connection refused") {
-				t.Errorf("answer = %s, want ok=false and \"connection refused\"", out)
+			// "localhost" may be dialled on ::1 first; where lo has no IPv6
+			// that fails as "connection failed".
+			if !strings.Contains(out, `"ok":false`) || (!strings.Contains(out, "connection refused") && !strings.Contains(out, "connection failed")) {
+				t.Errorf("answer = %s, want ok=false and the refusal", out)
 			}
 			for _, leak := range []string{"127.0.0.1", "[::1]", "dial tcp"} {
 				if strings.Contains(out, leak) {

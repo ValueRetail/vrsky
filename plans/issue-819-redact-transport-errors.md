@@ -29,14 +29,17 @@ raw error text to tenants:
   and for injected DNS, address, broker-dial and flattened errors. Undoing the
   central call fails that test (mutation run).
 - The HTTP and DB producers' error events (tenant-visible through
-  `ProxyWorkerEvents`) use `TenantText`.
+  `ProxyWorkerEvents`) and the database consumer's use `TenantText`; the DB
+  producer's test connection too.
 - The six consumers' editor endpoints answer `TenantText` and log the detail,
   each with a test (injected transport errors for cloud storage and
   Salesforce, real refused dials to a closed port behind `localhost` for db,
   kafka, rabbitmq and sftp, and a bad AMQP URL with a password).
 - Poll-path logs of the six #818 consumers use `safeurl.Detail`; the API
   consumer's logged URLs drop the query (`safeurl.LogURL`).
-- `docs/SECURITY.md` describes it.
+- `pkg/messaging`'s retry log lines and the HTTP producer's own error text
+  keep query keys out of the server log (`safeurl.Detail`, `safeurl.LogURL`).
+- `docs/SECURITY.md` describes it, and names what is not covered yet.
 
 ## Packages touched
 
@@ -76,6 +79,19 @@ dispatch logic #925 changed), `cmd/http-producer`, `cmd/db-producer`,
   remote-agent error events (260); the API consumer's `envelope.Source` with
   the query key (261). The missing private-address rule for Postgres, SFTP,
   Kafka and RabbitMQ is backlog 235 already.
+
+## Review round 1 (fresh reviewer, Opus)
+
+Changes requested, all taken: the database consumer's error events and the
+DB producer's test connection still returned raw dial errors; the docs
+claimed "everywhere"; `*net.AddrError` lost its reason; the IPv6 scrub missed
+zones and matched `[a:b]`; a query ending a sentence took its colon with it;
+retry log lines and the HTTP producer's error kept query keys in the server
+log; the dial tests now accept "connection failed" where `localhost` is
+dialled on an `::1` that does not exist; the RabbitMQ bad-URL test asserts
+the text. Already-dead-lettered copies keep their raw header (noted in the
+docs). The database consumer's events are not in `workerEventSources` today,
+so no tenant reads them yet; fixed anyway.
 
 ## Risks
 

@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
 // minRetryDelay is the shortest wait a handler error can ask for. Anything
@@ -156,7 +158,7 @@ func (d *delayedSet) len() int { return len(d.bySeq) }
 func (s *Subscriber) retry(m *nats.Msg, meta *nats.MsgMetadata, err error) {
 	if meta == nil {
 		s.opts.Logger.Warn("Handler error, retrying at once: no delivery metadata",
-			"durable", s.opts.DurableName, "error", err)
+			"durable", s.opts.DurableName, "error", safeurl.Detail(err))
 		_ = m.Nak()
 		return
 	}
@@ -173,13 +175,13 @@ func (s *Subscriber) retry(m *nats.Msg, meta *nats.MsgMetadata, err error) {
 		s.opts.Logger.Warn("Handler error, retrying at once: too many messages waiting out a retry delay",
 			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
 			"attempt", meta.NumDelivered, "waiting", waiting, "waiting_for_connection", held,
-			"error", err)
+			"error", safeurl.Detail(err))
 		_ = m.Nak()
 		return
 	}
 	s.opts.Logger.Warn("Handler error, will retry",
 		"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
-		"attempt", meta.NumDelivered, "retry_in", wait, "error", err)
+		"attempt", meta.NumDelivered, "retry_in", wait, "error", safeurl.Detail(err))
 	if nerr := m.NakWithDelay(nak); nerr != nil {
 		// The server never heard the NAK, so the message comes back when its
 		// ack wait runs out (Backoff[n-1] after the last heartbeat): about the
