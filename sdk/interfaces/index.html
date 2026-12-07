@@ -2504,6 +2504,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#concurrency" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Concurrency
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#error-classification" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2631,6 +2642,24 @@ never touch it. Prefer <code>publish</code> over <code>NATS</code> for emitting 
 <p><code>cmd/example-connector</code> is the canonical, &lt;150-line Consumer — the cleanest
 thing to clone when starting a new connector. It shows <code>Configure</code> (read env),
 <code>Run</code> (a ticker loop calling <code>publish</code>), and <code>main</code> (<code>sdk.RunConsumer</code>).</p>
+<h2 id="concurrency">Concurrency<a class="headerlink" href="#concurrency" title="Permanent link">&para;</a></h2>
+<p>The runner calls <code>Deliver</code> (and <code>DeliverStream</code>, <code>ServesConnection</code>,
+<code>Evaluate</code>, <code>Convert</code>) for up to <code>WORKER_DISPATCH_CONCURRENCY</code> messages at
+once, 4 by default (#778). The calls at the same time are always for
+different connections: one connection's messages come one at a time, in the
+order the worker received them. So:</p>
+<ul>
+<li>Any state shared between connections (a config cache, a token cache, a
+  client built on first use) needs a lock, <code>sync.Once</code> or a goroutine-safe
+  type such as <code>*http.Client</code> or <code>*sql.DB</code>.</li>
+<li>State of one connection is only touched by one call at a time.</li>
+<li>Order across connections is not kept. If two pipelines write to the same
+  place and their order matters, that place needs its own guard (as the
+  Bifrost catalogue's <code>sequence</code> is).</li>
+<li>Every SDK producer in <code>src/cmd</code> was checked for this in #778.</li>
+</ul>
+<p><code>harness.Options.DispatchConcurrency</code> sets it in a test; the harness's
+default is the SDK's.</p>
 <h2 id="error-classification">Error classification<a class="headerlink" href="#error-classification" title="Permanent link">&para;</a></h2>
 <p><code>Deliver</code> / <code>Evaluate</code> / <code>Convert</code> results map onto the messaging layer:</p>
 <table>

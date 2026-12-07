@@ -2924,8 +2924,11 @@ delivered again: a <code>full</code> import of the same list replaces the catalo
 the same list, and a <code>delta</code> upserts the same rows. On its own that ends in the
 same catalogue.</p>
 <p><strong>Ordering needs a sequence.</strong> The connector runs as one pod, and a pod
-delivers one message at a time, so messages that go through on the first
-attempt commit in the order they were published. Two things break that:</p>
+delivers one message of a connection at a time (other connections run
+beside it, #778), so a pipeline's messages that go through on the first
+attempt commit in the order they were published. Two pipelines feeding the
+same catalogue are not ordered against each other. Two things break the
+order even within one pipeline:</p>
 <ul>
 <li>A retry can arrive late (retries wait up to 2 minutes). If an older message
   is retried after a newer one has committed, the older list would commit last
@@ -3099,9 +3102,11 @@ oldest first.</p>
   delivery that fails, say) and other tenants' messages on the same pod can
   find no slot. They are then retried at once instead of on the backoff,
   and one that keeps failing reaches the DLQ within seconds.</li>
-<li>The worker delivers one message at a time per pod. A Retailhero that
-  accepts the call and never answers holds the pod for up to 30 s per
-  report, the same as a hung Bifrost does on the catalogue path.</li>
+<li>The worker delivers one message per connection at a time, and up to four
+  connections at once (<code>WORKER_DISPATCH_CONCURRENCY</code>). A Retailhero that
+  accepts the call and never answers holds its connection, and one of the
+  four, for up to 30 s per report, the same as a hung Bifrost does on the
+  catalogue path.</li>
 </ul>
 <p>A message that reaches both a <code>bifrost_catalogue</code> node and a report node is a
 catalogue delivery: the report node is skipped and an error logged. A report

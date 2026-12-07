@@ -3109,7 +3109,8 @@ still have to arrive in order for none to be lost.</p>
 <li>The source holds one batch at a time (<code>batch_size: 1</code>). It publishes the
   batch into the pipeline, retrying the same batch if that fails, acks it, and
   only then fetches the next.</li>
-<li>The producer runs as one replica and handles one message at a time.</li>
+<li>The producer runs as one replica and handles one message of this
+  pipeline at a time (other pipelines run beside it, #778).</li>
 </ul>
 <p>Where VRSky can still let a later batch through first:</p>
 <ul>
