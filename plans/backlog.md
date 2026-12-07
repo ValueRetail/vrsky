@@ -2018,7 +2018,7 @@ Last updated 2026-10-28.
     skip set marks the node done), not `sdk.Permanent`, so
     `vrsky_messages_dropped_total` from #825 does not see it. The SDK would
     need a way for a connector to report a drop it acks itself, with a
-    bounded reason. Found in #825.
+    bounded reason. Found in #825. Now issue #940.
 
 265. **No alert on `vrsky_messages_dropped_total`.** #825 added the counter
     and documented it; nothing in `infrastructure/prometheus-rules.yml`
