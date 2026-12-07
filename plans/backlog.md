@@ -2000,7 +2000,7 @@ Last updated 2026-10-28.
     status `error` through `updateConnectionStatus`, which sets no
     `last_error` (and the connection page shows an error with no text).
     Give them a reason through `sdk.MarkStartRefused`-style write, ordered
-    by the same status lane. Found in #822.
+    by the same status lane. Found in #822. Now issue #936.
 
 ## Human
 
