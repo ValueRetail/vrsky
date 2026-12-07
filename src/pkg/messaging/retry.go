@@ -1,6 +1,7 @@
 package messaging
 
 import (
+	"reflect"
 	"slices"
 	"time"
 
@@ -26,7 +27,10 @@ func retryHint(err error) (time.Duration, bool) {
 	found := false
 	var walk func(error)
 	walk = func(e error) {
-		if e == nil {
+		// A typed nil (a nil *url.Error returned as an error) panics in
+		// Unwrap, and this runs in the dispatch loop, outside the handler's
+		// recover: skip it, as if the chain ended there (#819 review).
+		if e == nil || isNilPointer(e) {
 			return
 		}
 		if rd, ok := e.(retryDelayer); ok {
@@ -46,6 +50,13 @@ func retryHint(err error) (time.Duration, bool) {
 	}
 	walk(err)
 	return best, found
+}
+
+// isNilPointer reports whether e is a typed nil pointer held in a non-nil
+// error.
+func isNilPointer(e error) bool {
+	v := reflect.ValueOf(e)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // retryWait decides when a failed delivery comes back. delivered is the

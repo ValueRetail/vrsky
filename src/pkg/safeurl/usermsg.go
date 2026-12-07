@@ -21,10 +21,17 @@ import (
 // may carry a key in the query. It returns false for an error that is not a
 // transport error (an HTTP status, a parse failure), which the caller words
 // itself. Log the detail with Detail(err) before showing the text.
-func UserMessage(err error) (string, bool) {
+func UserMessage(err error) (text string, ok bool) {
 	if err == nil {
 		return "", false
 	}
+	// errors.As and errors.Is call Unwrap, which panics on a typed nil in
+	// the chain (a nil *url.Error wrapped as an error).
+	defer func() {
+		if recover() != nil {
+			text, ok = "request failed", true
+		}
+	}()
 	var (
 		dnsErr  *net.DNSError
 		redir   *redirectError
@@ -72,10 +79,18 @@ func UserMessage(err error) (string, bool) {
 // with %v before it got here: a URL keeps scheme, host and path (userinfo
 // redacted, query and fragment dropped), and an IP address becomes
 // "[address]". Log Detail(err) next to it.
-func TenantText(err error) string {
+func TenantText(err error) (out string) {
 	if err == nil {
 		return ""
 	}
+	// A chain holding a typed nil can panic in Error or Unwrap, and the
+	// dead-letter path calls this outside the handler's recover: one bad
+	// error would crash the worker on every redelivery.
+	defer func() {
+		if recover() != nil {
+			out = "request failed"
+		}
+	}()
 	msg := err.Error()
 	var texts []string
 	lost := false
@@ -101,7 +116,12 @@ func TenantText(err error) string {
 // TenantTextLogged logs Detail(err) as a warning under msg (when logger is
 // not nil) and returns TenantText(err): the pair every test-connection,
 // sample-data and discovery answer needs.
-func TenantTextLogged(logger *slog.Logger, msg string, err error) string {
+func TenantTextLogged(logger *slog.Logger, msg string, err error) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = "request failed"
+		}
+	}()
 	if logger != nil && err != nil {
 		logger.Warn(msg, "error", Detail(err))
 	}
@@ -114,7 +134,7 @@ func transportErrors(err error) []error {
 	var out []error
 	var walk func(error)
 	walk = func(e error) {
-		for e != nil {
+		for e != nil && !isNilPointer(e) {
 			if isTransportError(e) {
 				out = append(out, e)
 				return

@@ -588,14 +588,14 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 
 	if httpCfg.clientErr != nil {
 		p.logger.Error("HTTP destination's mTLS client cannot be built", "error", httpCfg.clientErr, "connection_id", connectionID, "node_id", httpCfg.NodeID)
-		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: httpCfg.clientErr.Error(), Time: now()})
+		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: safeurl.TenantText(httpCfg.clientErr), Time: now()})
 		return fmt.Errorf("%w; fix the node's certificate, then retry the message from the DLQ", httpCfg.clientErr)
 	}
 
 	// authErr never holds the token: it names the setting, not its value.
 	if httpCfg.authErr != nil {
 		p.logger.Error("HTTP destination's bearer token cannot be used", "error", httpCfg.authErr, "connection_id", connectionID, "node_id", httpCfg.NodeID)
-		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: httpCfg.authErr.Error(), Time: now()})
+		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: safeurl.TenantText(httpCfg.authErr), Time: now()})
 		return fmt.Errorf("%w; fix the node, then retry the message from the DLQ", httpCfg.authErr)
 	}
 
@@ -608,7 +608,7 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 	// request leaves the pod (#660).
 	if err := safeurl.CheckRequestURL(httpCfg.URL, p.allowPrivate); err != nil {
 		p.logger.Error("HTTP destination refused", "error", err, "connection_id", connectionID, "node_id", httpCfg.NodeID)
-		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: "Destination refused: " + err.Error(), Time: now()})
+		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: "Destination refused: " + safeurl.TenantText(err), Time: now()})
 		return fmt.Errorf("destination refused: %w", err)
 	}
 

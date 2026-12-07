@@ -2,6 +2,7 @@ package safeurl
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -151,5 +152,49 @@ func TestTenantTextLogged(t *testing.T) {
 	}
 	if got := TenantTextLogged(nil, "x", err); got != "kafka: connection refused" {
 		t.Errorf("TenantTextLogged with no logger = %q", got)
+	}
+}
+
+// A typed nil in the chain (a nil *url.Error returned as an error) panics in
+// Error or Unwrap. TenantText, Detail and UserMessage run in the subscriber's
+// dispatch loop, outside the handler's recover, so none may panic: one such
+// error would crash the worker on every redelivery (#819 review).
+func TestTypedNilErrorsDoNotPanic(t *testing.T) {
+	var (
+		nilURL  *url.Error
+		nilOp   *net.OpError
+		nilDNS  *net.DNSError
+		nilCert *tls.CertificateVerificationError
+	)
+	tests := []struct {
+		name string
+		err  error
+		want string // TenantText
+	}{
+		{"wrapped nil *url.Error", fmt.Errorf("x: %w", nilURL), "x: <nil>"},
+		{"wrapped nil *net.OpError", fmt.Errorf("x: %w", nilOp), "x: <nil>"},
+		{"wrapped nil *net.DNSError", fmt.Errorf("x: %w", nilDNS), "x: <nil>"},
+		{"wrapped nil TLS error", fmt.Errorf("x: %w", nilCert), "x: <nil>"},
+		{"url error around a nil *net.OpError", fmt.Errorf("x: %w", &url.Error{Op: "Get", URL: "https://h/p?k=" + leakSecret, Err: nilOp}), "x: request failed"},
+		{"bare nil *url.Error", nilURL, "request failed"},
+		// *net.OpError and *net.DNSError print "<nil>" for a nil receiver.
+		{"bare nil *net.OpError", nilOp, "<nil>"},
+		{"joined with a nil *url.Error", errors.Join(errors.New("first"), nilURL), "request failed"},
+		{"joined with a nil *net.DNSError", errors.Join(fmt.Errorf("a: %w", nilDNS), errors.New("b")), "a: <nil>\nb"},
+		{"nil", nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := TenantText(tt.err); got != tt.want {
+				t.Errorf("TenantText = %q, want %q", got, tt.want)
+			}
+			if got := TenantTextLogged(slog.New(slog.DiscardHandler), "x", tt.err); got != tt.want {
+				t.Errorf("TenantTextLogged = %q, want %q", got, tt.want)
+			}
+			if d := Detail(tt.err); strings.Contains(d, leakSecret) {
+				t.Errorf("Detail = %q leaks the key", d)
+			}
+			_, _ = UserMessage(tt.err)
+		})
 	}
 }

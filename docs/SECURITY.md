@@ -533,7 +533,9 @@ backstop for text flattened with `%v` before it got there, any URL left in
 the message keeps scheme, host and path (userinfo as `xxxxx`, no query or
 fragment) and any IPv4 address, or IPv6 address in brackets, becomes
 `[address]`. A host name the tenant
-configured stays, since it is theirs. The server log gets `safeurl.Detail`
+configured stays, since it is theirs. None of these functions panics on a
+typed nil in the chain (a nil `*url.Error` returned as an error): the
+dead-letter path calls them outside the handler's recover. The server log gets `safeurl.Detail`
 (`TenantTextLogged` does both). Where it applies:
 
 - A dead-lettered message's `X-Vrsky-Last-Error` header, for every producer,
