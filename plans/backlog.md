@@ -2011,7 +2011,7 @@ Last updated 2026-10-28.
     this way before #822, which gave the other consumers the same write.
     One option: make the write skip a row stopped since the start began,
     the way the API's `MarkConnectionRunning` skips a newer error. Found
-    in the review of #822.
+    in the review of #822. Now issue #937.
 
 ## Human
 
