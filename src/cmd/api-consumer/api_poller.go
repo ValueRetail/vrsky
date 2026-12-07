@@ -18,7 +18,7 @@ import (
 func (s *apiConsumer) pollConnection(ctx context.Context, own *activeConn, connectionID, tenantID string, config *APIConsumerConfig) {
 	logger := s.logger.With("connection_id", connectionID, "tenant_id", tenantID)
 	logger.Info("Starting API polling",
-		"base_url", config.BaseURL,
+		"base_url", safeurl.LogURL(config.BaseURL),
 		"endpoints", len(config.Endpoints),
 		"poll_interval", config.PollIntervalSeconds,
 		"one_time_only", config.OneTimeOnly)
@@ -82,17 +82,17 @@ func (s *apiConsumer) pollAllEndpoints(ctx context.Context, client *http.Client,
 		// Build full URL — if path is already a full URL, use it directly
 		url := safeurl.EndpointURL(config.BaseURL, endpoint.Path, endpoint.Params)
 
-		logger.Debug("Polling endpoint", "url", url, "endpoint_index", i)
+		logger.Debug("Polling endpoint", "url", safeurl.LogURL(url), "endpoint_index", i)
 
 		// Make the API call
 		payload, contentType, err := s.callEndpoint(ctx, client, url, tenantID, endpoint, logger)
 		if err != nil {
-			logger.Error("Failed to poll endpoint", "url", url, "error", err)
+			logger.Error("Failed to poll endpoint", "url", safeurl.LogURL(url), "error", safeurl.Detail(err))
 			// Continue to next endpoint, don't fail the whole polling cycle
 			continue
 		}
 
-		logger.Info("Successfully polled endpoint", "url", url, "payload_size", len(payload), "content_type", contentType)
+		logger.Info("Successfully polled endpoint", "url", safeurl.LogURL(url), "payload_size", len(payload), "content_type", contentType)
 
 		// Publish to NATS
 		if err := s.publishToNATS(ctx, connectionID, tenantID, payload, contentType, url); err != nil {
@@ -124,7 +124,7 @@ func (s *apiConsumer) callEndpoint(ctx context.Context, client *http.Client, url
 			// opaque 500 — fall back to sending unauthenticated and warn. A
 			// proper "reconnect required" hint in the UI is tracked in #98.
 			logger.Warn("OAuth endpoint has no grant selected; polling without authentication (reconnect the grant to authenticate)",
-				"url", url)
+				"url", safeurl.LogURL(url))
 		case endpoint.AuthType == "oauth":
 			if s.oauthTokens == nil || !s.oauthTokens.Configured() {
 				return nil, fmt.Errorf("endpoint uses OAuth but token resolution is not configured (set MGMT_API_URL + OAUTH_TOKEN_SERVICE_SECRET)")

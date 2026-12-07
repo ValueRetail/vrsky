@@ -1979,6 +1979,22 @@ Last updated 2026-10-28.
     `CREATE TABLE IF NOT EXISTS`, or treat that error as success. Found
     in #778. Now issue #928.
 
+260. **The data-converter, data-filter and remote-agent error events still
+    show raw error text.** Their live-event streams reach the builder
+    through `ProxyWorkerEvents`, and events such as "Payload offload
+    failed: …", "Failed to re-publish: …" and the remote agent's "failed"
+    events carry `err.Error()`. A payload-store or NATS error can name this
+    platform's own object-store URL and service addresses. Route them
+    through `safeurl.TenantText` (with `safeurl.Detail` in the log), as
+    #819 did for the HTTP and DB producers. Found in #819.
+
+261. **The API consumer puts the full endpoint URL in `envelope.Source`.**
+    `publishToNATS` stores the request URL, query included, and a key in
+    the query (the `params` field) travels with every message: into the
+    DLQ copy, the sample-data preview and any destination that forwards
+    the envelope. Store `safeurl.LogURL(url)` (scheme, host and path)
+    instead, or the endpoint path alone. Found in #819.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

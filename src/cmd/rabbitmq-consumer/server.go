@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
 // Aux HTTP handler served on the SDK auxiliary HTTP port (WORKER_HTTP_PORT, 9230
@@ -41,7 +43,9 @@ func (c *rabbitConsumer) handleTestConnection() http.HandlerFunc {
 		}
 		src, err := c.dial(&cfg)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			// A parse error quotes the AMQP URL, password included, and a
+			// dial error the address: the caller gets TenantText (#819).
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(c.logger, "test connection failed", err)})
 			return
 		}
 		_ = src.Close()
@@ -68,7 +72,7 @@ func (c *rabbitConsumer) handleSampleData() http.HandlerFunc {
 		}
 		raw, err := c.sample(&cfg)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(c.logger, "sample data failed", err)})
 			return
 		}
 		var parsed interface{}

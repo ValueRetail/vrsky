@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
 // Aux HTTP handler served on the SDK auxiliary HTTP port (WORKER_HTTP_PORT, 9240
@@ -47,12 +48,12 @@ func (s *cloudConsumer) handleTestConnection() http.HandlerFunc {
 		}
 		store, err := s.newStore(r.Context(), &cfg.Config)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(s.logger, "test connection: store not opened", err)})
 			return
 		}
 		objs, err := store.List(r.Context(), cfg.Prefix)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(s.logger, "test connection: list failed", err)})
 			return
 		}
 		keys := make([]string, 0, len(objs))
@@ -90,7 +91,7 @@ func (s *cloudConsumer) handleSampleData() http.HandlerFunc {
 			// is refused, naming the setting (#853).
 			resolved, rerr := crypto.ResolveBlockSecrets(r.Context(), crypto.NewSQLSecretReader(s.db), meta.TenantID, "cloud_storage", cfgJSON)
 			if rerr != nil {
-				writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "could not read the stored credentials: " + rerr.Error()})
+				writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "could not read the stored credentials: " + safeurl.TenantTextLogged(s.logger, "sample data: credentials not read", rerr)})
 				return
 			}
 			cfgJSON = resolved
@@ -104,14 +105,16 @@ func (s *cloudConsumer) handleSampleData() http.HandlerFunc {
 			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "bucket is required"})
 			return
 		}
+		// What the stores return can quote the endpoint URL, the address it
+		// resolved to and the resolver: the caller gets TenantText (#819).
 		store, err := s.newStore(r.Context(), &cfg.Config)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(s.logger, "sample data: store not opened", err)})
 			return
 		}
 		objs, err := store.List(r.Context(), cfg.Prefix)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(s.logger, "sample data: list failed", err)})
 			return
 		}
 		var chosen string
@@ -133,7 +136,7 @@ func (s *cloudConsumer) handleSampleData() http.HandlerFunc {
 		}
 		body, ct, err := store.Get(r.Context(), chosen)
 		if err != nil {
-			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "read " + chosen + ": " + err.Error()})
+			writeTestJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "read " + chosen + ": " + safeurl.TenantTextLogged(s.logger, "sample data: read failed", err)})
 			return
 		}
 		if len(body) > 256*1024 {

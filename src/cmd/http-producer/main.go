@@ -693,8 +693,10 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 	resp, err := buildAndSend(false)
 	if err != nil {
 		p.logger.Error("HTTP request failed", "error", err, "connection_id", connectionID, "node_id", httpCfg.NodeID)
+		// The event stream is the tenant's: fixed text for the transport
+		// part, no query, no address (#819).
 		p.emitEvent(connectionID, HTTPEvent{
-			Type: "error", Message: err.Error(),
+			Type: "error", Message: safeurl.TenantText(err),
 			Time: now(),
 		})
 		return fmt.Errorf("transport: %w", err) // retriable (transport or token-service hiccup)
@@ -713,7 +715,7 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 		p.emitEvent(connectionID, HTTPEvent{Type: "info", Message: "401 — refreshing OAuth token and retrying", Time: now()})
 		resp, err = buildAndSend(true)
 		if err != nil {
-			p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: err.Error(), Time: now()})
+			p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: safeurl.TenantText(err), Time: now()})
 			return fmt.Errorf("after token refresh: %w", err) // retriable
 		}
 	}

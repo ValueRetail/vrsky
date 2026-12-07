@@ -248,7 +248,7 @@ func (c *brightpearlConsumer) runPoller(ctx context.Context, connID, tenantID st
 	logger := c.logger.With("connection_id", connID)
 	poll := func() {
 		if err := c.fetchAndPublish(ctx, connID, tenantID, cfg, logger); err != nil && ctx.Err() == nil {
-			logger.Error("Brightpearl fetch failed", "error", err)
+			logger.Error("Brightpearl fetch failed", "error", safeurl.Detail(err))
 		}
 	}
 	poll()

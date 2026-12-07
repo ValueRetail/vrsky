@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
 // Aux HTTP handlers served on the SDK auxiliary HTTP port (WORKER_HTTP_PORT,
@@ -134,9 +136,12 @@ func (s *salesforceConsumer) handleSchema() http.HandlerFunc {
 
 		base := strings.TrimRight(req.InstanceURL, "/")
 		describeURL := fmt.Sprintf("%s/services/data/%s/sobjects/%s/describe", base, req.APIVersion, url.PathEscape(object))
+		// A transport error quotes the request URL and the address; one from
+		// the token service names this platform's own service: the caller
+		// gets TenantText (#819).
 		body, err := s.get(r.Context(), req.TenantID, req.OAuthGrantID, describeURL)
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(s.logger, "schema discovery failed", err)})
 			return
 		}
 
@@ -191,7 +196,7 @@ func (s *salesforceConsumer) handleSampleData() http.HandlerFunc {
 		queryURL := fmt.Sprintf("%s/services/data/%s/query/?q=%s", base, req.APIVersion, url.QueryEscape(soql))
 		body, err := s.get(r.Context(), req.TenantID, req.OAuthGrantID, queryURL)
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": safeurl.TenantTextLogged(s.logger, "sample data failed", err)})
 			return
 		}
 		var qr queryResponse

@@ -544,7 +544,7 @@ func (c *bcConsumer) runPoller(ctx context.Context, connID, tenantID string, cfg
 
 	poll := func() {
 		if err := c.fetchAndPublish(ctx, connID, tenantID, cfg, tok, logger); err != nil && ctx.Err() == nil && !errors.Is(err, errPageCap) {
-			logger.Error("Business Central fetch failed", "error", err)
+			logger.Error("Business Central fetch failed", "error", safeurl.Detail(err))
 		}
 	}
 	poll()

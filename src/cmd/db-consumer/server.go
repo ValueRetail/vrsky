@@ -4,12 +4,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	_ "github.com/lib/pq"
 
 	"github.com/ValueRetail/vrsky/pkg/pgdsn"
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
 // HTTP handlers served on the SDK auxiliary HTTP port (WORKER_HTTP_PORT, 9300 in
@@ -28,6 +30,14 @@ func refuseNoHost(w http.ResponseWriter, host string) bool {
 	w.WriteHeader(http.StatusBadRequest)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": "host required"})
 	return true
+}
+
+// dbErrText is what the caller of an editor endpoint is shown for err: the
+// text of safeurl.TenantText, so a dial error says "connection refused" or
+// "host name could not be resolved" without the address the host resolved to
+// or the resolver (#819). The detail is logged.
+func dbErrText(msg string, err error) string {
+	return safeurl.TenantTextLogged(slog.Default(), msg, err)
 }
 
 // handleEvents is an SSE endpoint streaming this consumer's per-connection
@@ -113,14 +123,14 @@ func handleTestConnection() http.HandlerFunc {
 		db, err := sql.Open("postgres", connStr)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": err.Error()})
+			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": dbErrText("test connection failed", err)})
 			_, _ = w.Write(resp)
 			return
 		}
 		defer db.Close()
 		if err := db.Ping(); err != nil {
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": err.Error()})
+			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": dbErrText("test connection failed", err)})
 			_, _ = w.Write(resp)
 			return
 		}
@@ -194,7 +204,7 @@ func handleSampleData() http.HandlerFunc {
 		db, err := sql.Open("postgres", connStr)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": err.Error()})
+			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": dbErrText("sample data failed", err)})
 			_, _ = w.Write(resp)
 			return
 		}
@@ -214,7 +224,7 @@ func handleSampleData() http.HandlerFunc {
 		rows, err := db.Query(query)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": err.Error()})
+			resp, _ := json.Marshal(map[string]interface{}{"ok": false, "error": dbErrText("sample data failed", err)})
 			_, _ = w.Write(resp)
 			return
 		}
@@ -309,7 +319,7 @@ func handleSchema() http.HandlerFunc {
 
 		db, err := sql.Open("postgres", connStr)
 		if err != nil {
-			writeErr(err.Error())
+			writeErr(dbErrText("schema discovery failed", err))
 			return
 		}
 		defer db.Close()
@@ -320,7 +330,7 @@ func handleSchema() http.HandlerFunc {
 			WHERE table_schema = 'public' AND table_name = $1
 			ORDER BY ordinal_position`, req.Table)
 		if err != nil {
-			writeErr(err.Error())
+			writeErr(dbErrText("schema discovery failed", err))
 			return
 		}
 		defer rows.Close()
@@ -329,13 +339,13 @@ func handleSchema() http.HandlerFunc {
 		for rows.Next() {
 			var name, dataType, isNullable string
 			if err := rows.Scan(&name, &dataType, &isNullable); err != nil {
-				writeErr("scan column: " + err.Error())
+				writeErr("scan column: " + dbErrText("schema discovery failed", err))
 				return
 			}
 			fields = append(fields, schemaField{Name: name, Type: dataType, Nullable: isNullable == "YES"})
 		}
 		if err := rows.Err(); err != nil {
-			writeErr("read columns: " + err.Error())
+			writeErr("read columns: " + dbErrText("schema discovery failed", err))
 			return
 		}
 

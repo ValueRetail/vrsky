@@ -20,6 +20,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/pgdsn"
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
@@ -384,7 +385,9 @@ func (p *dbProducer) Deliver(ctx context.Context, env *envelope.Envelope) error 
 			p.logger.Error("Not written to target database; message not acked, will retry",
 				"connection_id", connectionID, "node_id", tc.NodeID, "table", tc.Config.Table,
 				"envelope_id", env.ID, "error", err)
-			p.emitEvent(connectionID, DBProdEvent{Type: "error", Message: err.Error(), Time: now(), Table: tc.Config.Table})
+			// The event stream is the tenant's: a dial error names the
+			// resolved address, a DNS error the resolver (#819).
+			p.emitEvent(connectionID, DBProdEvent{Type: "error", Message: safeurl.TenantText(err), Time: now(), Table: tc.Config.Table})
 			failed = append(failed, fmt.Errorf("node %s: %w", tc.NodeID, err))
 			continue
 		}

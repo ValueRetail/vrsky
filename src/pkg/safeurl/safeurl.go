@@ -284,6 +284,17 @@ func Detail(err error) string {
 	return msg
 }
 
+// LogURL returns raw as a server log may show it: scheme, host and path, with
+// userinfo redacted and the query and fragment dropped, as Detail shows the
+// URL of a *url.Error (#819). A key may sit in the query.
+func LogURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[invalid URL]"
+	}
+	return shownRequestURL(u)
+}
+
 // urlErrors returns every *url.Error in err's tree.
 func urlErrors(err error) []*url.Error {
 	var out []*url.Error
