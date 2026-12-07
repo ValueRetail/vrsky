@@ -197,10 +197,20 @@ messages into duplicates (above). It also needs manifest changes. Rejected.
 
 - `subscribeDispatch` passes `Concurrency`. It comes from
   `WithDispatchConcurrency`, else `WORKER_DISPATCH_CONCURRENCY`, else 4.
-- `dispatchEnvelope` holds at most one offloaded payload in memory at a time
-  (`Resources.buffered`). The 128 MiB rehydrate cap is sized for a 512 MiB
-  pod holding one such payload, and four at once could OOM it. Inline and
-  streamed payloads do not take the turn.
+- `dispatchEnvelope` keeps the offloaded payloads buffered at once within
+  the rehydrate cap (`Resources.buffered`, a byte budget,
+  `semaphore.Weighted` from `golang.org/x/sync`, already a direct
+  dependency).
+  - The 128 MiB cap is sized for a 512 MiB pod holding one such payload, and
+    four at once could OOM it.
+  - Each payload takes its declared `PayloadSize` (our own offload sets it
+    from the bytes). One of unknown size takes the whole budget.
+  - Small offloaded payloads run side by side, and one near the cap runs
+    alone.
+  - Inline and streamed payloads don't use it.
+  - The first version admitted one offloaded payload at a time. The reviewer
+    pointed out that three slow ones waiting for it would fill every slot,
+    the #778 stall again, so it became a budget.
 - `harness.Options.DispatchConcurrency`. `ProducerHarness.Stop` is now
   idempotent, so a test can stop it itself.
 
@@ -264,7 +274,8 @@ Each mutation was applied, run and restored:
 | heartbeat from handler start, as before | `TestDispatch_AckSemanticsUnchanged` (`slow-1` delivered twice); `TestWaitingMessageIsNotHandledTwice` (`[B:2 A:1]` serial, `[A:1 A:2]` concurrent) |
 | no lock on the delayed set | `TestConcurrentFailuresKeepRetrySemantics` under `-race`: DATA RACE |
 | `Stop` not waiting for the lanes | `TestConcurrentStopFinishesHeldAndLeavesNoGoroutines` (messages never handled) |
-| no turn for offloaded payloads | `TestDispatch_OneBufferedPayloadAtATime` (4 at once, want 1) |
+| no byte budget (every payload weighs 1) | `TestDispatchEnvelope_BufferedPayloadsStayWithinTheCap` (4 at once, want 2 and want 1) |
+| a lane goroutine that never ends | `TestDispatch_ShutdownFinishesHeldAndLeaksNothing` (3 worker goroutines left) |
 
 ## Decisions made without asking
 
@@ -272,14 +283,34 @@ Each mutation was applied, run and restored:
   `messaging.Subscribe` outside the SDK stay serial.
 - The heartbeat moved to receipt in both loops. This is the #777 duplicate
   fix for data-filter and data-converter.
-- One offloaded buffered payload at a time per worker. This keeps the memory
-  budget as it was. A large buffered delivery now waits for another one,
-  which it did anyway before.
+- Buffered offloaded payloads share a byte budget equal to the rehydrate
+  cap. This keeps the memory bound as it was. A payload near the cap still
+  waits for the others, and while it waits it holds a dispatch slot. That
+  is rare: it needs several payloads near 128 MiB on non-streaming
+  producers at once.
 - Duplicate stream sequences in one lane are not deduplicated. With the
   heartbeat from receipt they need a lost heartbeat (a broken connection),
   which is the at-least-once case that existed before.
 - No goleak. It is not a dependency, and the goroutine-count check already
   used in `stop_test.go` does the job.
+
+## Review
+
+A fresh Opus reviewer traced the lanes, the wakeup, the shutdown order, the
+heartbeat lifetime and the delayed-set locking, and found them sound. It
+raised these, all addressed:
+
+- The harness shutdown test was flaky. The goroutine baseline was taken
+  before `os/signal` had started its goroutine, and the embedded server's
+  drain could outlast the deadline. It now counts only goroutines running
+  `pkg/messaging` or `pkg/sdk` code. It also waits until every message is
+  with the worker before stopping, and so does the messaging test.
+- One offloaded payload at a time could fill every slot. Replaced by the
+  byte budget (above).
+- Doc wording: `Halt` returns at once and only `Stop` waits; the `Halt`
+  comment now covers messages waiting in lanes.
+- The buffer test's peak depended on scheduling. It now holds each delivery
+  until the expected number run at once.
 
 ## Risks
 

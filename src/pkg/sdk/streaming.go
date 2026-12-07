@@ -9,6 +9,8 @@ import (
 	"hash"
 	"io"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 )
@@ -136,12 +138,16 @@ func dispatchEnvelope(
 	}
 	// Buffered path: rehydrate an offloaded payload (no-op when inline) before
 	// the connector sees it. A store error is retriable so the message is
-	// redelivered rather than delivered empty. One offloaded payload is held
-	// in memory at a time, however many messages run at once (#778); an
-	// inline one is small (under the inline threshold) and needs no turn.
+	// redelivered rather than delivered empty. Offloaded payloads held in
+	// memory at once stay within the rehydrate cap, however many messages run
+	// at once (#778); an inline one is small (under the inline threshold) and
+	// needs no share.
 	if env.PayloadRef != "" && res.buffered != nil {
-		res.buffered <- struct{}{}
-		defer func() { <-res.buffered }()
+		w := bufferWeight(env.PayloadSize, res.rehydrateMaxBytes)
+		if err := res.buffered.Acquire(ctx, w); err != nil {
+			return false, fmt.Errorf("wait for buffer budget: %w", err)
+		}
+		defer res.buffered.Release(w)
 	}
 	if rerr := rehydrate(ctx, res.payloadStore, env, res.rehydrateMaxBytes); rerr != nil {
 		return false, rerr
@@ -204,4 +210,30 @@ func (v *verifyingReader) Read(p []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+// newBufferBudget is the byte budget for buffered offloaded payloads: the
+// rehydrate cap, so that all of them together never hold more than one
+// payload at the cap could. A cap of 0 or less (no cap) still admits one at
+// a time, as serial dispatch did.
+func newBufferBudget(capBytes int64) *semaphore.Weighted {
+	if capBytes <= 0 {
+		return semaphore.NewWeighted(1)
+	}
+	return semaphore.NewWeighted(capBytes)
+}
+
+// bufferWeight is the share of the budget a payload takes: its declared size,
+// or the whole budget when the size is unknown, over the cap (it is refused
+// anyway, after the wait) or there is no cap. Our own offload sets the size
+// from the bytes; a payload that understates it is still read only up to the
+// cap.
+func bufferWeight(size, capBytes int64) int64 {
+	if capBytes <= 0 {
+		return 1
+	}
+	if size <= 0 || size > capBytes {
+		return capBytes
+	}
+	return size
 }

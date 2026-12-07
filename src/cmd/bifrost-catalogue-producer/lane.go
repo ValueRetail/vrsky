@@ -52,9 +52,8 @@ func (s pgLanes) with(ctx context.Context, k laneKey, fn func(laneState) (laneSt
 	// The handler's context has no deadline, and a pod handles one message
 	// of a connection at a time (#778): a lane held by another pod (a rolling
 	// update) must not stall this connection for longer than a report call,
-	// nor may a holder that
-	// lost its network keep the lock until TCP times out. A timeout is an
-	// ordinary retriable failure.
+	// nor may a holder that lost its network keep the lock until TCP times
+	// out. A timeout is an ordinary retriable failure.
 	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '40s'`); err != nil {
 		return fmt.Errorf("report lane: %w", err)
 	}

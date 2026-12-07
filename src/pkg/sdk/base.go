@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/ValueRetail/vrsky/pkg/component"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
@@ -54,10 +55,12 @@ type Resources struct {
 	// else WORKER_DISPATCH_CONCURRENCY, else defaultDispatchConcurrency.
 	dispatchConcurrency int
 
-	// buffered admits one rehydrated (offloaded, buffered) payload at a
-	// time. The rehydrate cap (128 MiB) is sized for a worker that holds one
-	// such payload; concurrent dispatch must not multiply it.
-	buffered chan struct{}
+	// buffered is the memory budget for rehydrated (offloaded, buffered)
+	// payloads, in bytes: rehydrateMaxBytes. The cap (128 MiB) is sized for a
+	// worker that holds one such payload at a time; concurrent dispatch must
+	// not multiply it (#778). nil: no budget (tests that build Resources by
+	// hand). See newBufferBudget.
+	buffered *semaphore.Weighted
 }
 
 // InlineMaxBytes reports the payload size above which the SDK offloads to the

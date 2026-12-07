@@ -243,6 +243,12 @@ func TestConcurrentStopFinishesHeldAndLeavesNoGoroutines(t *testing.T) {
 				}
 			}
 		}
+		// Every message is with the subscriber before it halts; one still
+		// on the server would rightly be left there.
+		waitFor(t, func() bool {
+			ci, err := js.ConsumerInfo(MainStreamName, durable)
+			return err == nil && ci.NumPending == 0 && ci.NumAckPending == len(bodies)
+		}, 5*time.Second)
 		for i := 0; i < 3; i++ {
 			select {
 			case <-inFlight:

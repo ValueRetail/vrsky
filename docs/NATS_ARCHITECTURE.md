@@ -443,9 +443,12 @@ slots, not every tenant on the worker.
 - Each slot can hold a management-DB connection (the worker pool is 6, see
   `DB_MAX_OPEN_CONNS`), and the bifrost-catalogue report lane holds one for
   up to 30 s, so raise the two together.
-- One offloaded payload is held in memory at a time per worker, whatever the
-  concurrency: the 128 MiB rehydrate cap is sized for that. Inline payloads
-  and streamed ones (`DeliverStream`) don't wait for it.
+- Offloaded payloads that a worker buffers in memory at once add up to no
+  more than the rehydrate cap (`PAYLOAD_REHYDRATE_MAX_BYTES`, 128 MiB), the
+  budget a worker had when it held one at a time. Each takes its declared
+  size, so small ones run side by side and one near the cap runs alone; one
+  of unknown size takes the whole budget. Inline payloads and streamed ones
+  (`DeliverStream`) don't use it.
 - Ack, retry, the delay caps above and the DLQ are what they were: each
   message is settled the same way, only on its connection's goroutine.
 - What it does not change: the server hands out a durable's messages in
@@ -453,8 +456,8 @@ slots, not every tenant on the worker.
   behind a slow delivery can still take every slot, and the next connection
   waits for slots to free. A consumer per connection would end that
   (`plans/issue-778-concurrent-dispatch.md`, option B).
-- A `Halt` or `Stop` handles every message the worker already received
-  before it returns.
+- `Halt` stops fetching and returns at once. `Stop` returns once every
+  message the worker already received is handled and settled.
 
 The core services that call `messaging.Subscribe` themselves (data-filter,
 data-converter, the tenant-consumer bridge, the remote-agent gateway) leave

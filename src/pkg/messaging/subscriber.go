@@ -429,7 +429,9 @@ func (s *Subscriber) Stop() {
 // (#494).
 //
 // So handlers still run after Halt returns: the messages of that last poll
-// are dispatched then. Keep whatever the handlers need alive until Stop has
+// are dispatched then, and with Concurrency > 1 also every message received
+// earlier and still waiting in its connection's lane (up to MaxAckPending of
+// them, behind a slow delivery perhaps). Keep whatever the handlers need alive until Stop has
 // returned. A caller that ends the handlers' scope right after Halt has them
 // fail, and each such message is NAK'd with a delivery attempt spent (on its
 // last attempt, dead-lettered). The remote-agent gateway waits for Stop,

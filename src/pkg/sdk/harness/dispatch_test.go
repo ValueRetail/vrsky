@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -317,10 +318,9 @@ func TestDispatch_ConcurrencyOneIsSerial(t *testing.T) {
 
 // Shutting down with deliveries of several connections in flight and more
 // waiting: every one of them is finished, none twice, and no goroutine of the
-// worker is left once the harness has stopped.
+// worker (the dispatch loop, its lanes, the heartbeats) is left once the
+// harness has stopped.
 func TestDispatch_ShutdownFinishesHeldAndLeaksNothing(t *testing.T) {
-	base := settledGoroutines()
-
 	release := make(chan struct{})
 	p := &recordingProducer{block: func(*envelope.Envelope) { <-release }}
 	h := harness.NewProducerHarness(t, p, harness.Options{Name: "test-dispatch-stop"})
@@ -333,6 +333,16 @@ func TestDispatch_ShutdownFinishesHeldAndLeaksNothing(t *testing.T) {
 		}
 	}
 	waitUntil(t, 5*time.Second, func() bool { return p.peak() == 3 }, "three connections in flight")
+	// Every message is with the worker before it stops; one still on the
+	// server would rightly be left there.
+	js, err := h.NATS().JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		ci, err := js.ConsumerInfo(messaging.MainStreamName, "test-dispatch-stop")
+		return err == nil && ci.NumPending == 0 && ci.NumAckPending == len(ids)
+	}, "all messages delivered to the worker")
 
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); h.Stop() }()
@@ -349,30 +359,38 @@ func TestDispatch_ShutdownFinishesHeldAndLeaksNothing(t *testing.T) {
 		}
 	}
 
+	// Counted by what they run rather than against a baseline: the embedded
+	// server's teardown and os/signal leave goroutines of their own.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		n := runtime.NumGoroutine()
-		if n <= base {
+		left := workerGoroutines()
+		if len(left) == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			buf := make([]byte, 1<<20)
-			t.Fatalf("goroutines after stop: %d, before start: %d\n%s", n, base, buf[:runtime.Stack(buf, true)])
+			t.Fatalf("%d worker goroutines left after stop:\n%s", len(left), strings.Join(left, "\n\n"))
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// settledGoroutines waits until the goroutine count holds still and returns it.
-func settledGoroutines() int {
-	n := runtime.NumGoroutine()
-	for i := 0; i < 20; i++ {
-		time.Sleep(50 * time.Millisecond)
-		m := runtime.NumGoroutine()
-		if m == n {
-			return n
+// workerGoroutines returns the stacks of goroutines running code of the
+// messaging or sdk packages (not the harness or this test).
+func workerGoroutines() []string {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
 		}
-		n = m
+		buf = make([]byte, 2*len(buf))
 	}
-	return n
+	var out []string
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(g, "vrsky/pkg/messaging.") || strings.Contains(g, "vrsky/pkg/sdk.") {
+			out = append(out, g)
+		}
+	}
+	return out
 }

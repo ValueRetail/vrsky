@@ -357,8 +357,8 @@ func run(ctx context.Context, name string, c interface{}, configure func(context
 		inlineMaxBytes:    inlineMaxFromEnv(logger),
 		rehydrateMaxBytes: rehydrateMaxFromEnv(logger),
 		dispatchBackoff:   o.backoff,
-		buffered:          make(chan struct{}, 1),
 	}
+	res.buffered = newBufferBudget(res.rehydrateMaxBytes)
 	res.dispatchConcurrency = o.concurrency
 	if res.dispatchConcurrency <= 0 {
 		res.dispatchConcurrency = dispatchConcurrencyFromEnv(logger)
