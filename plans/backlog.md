@@ -1945,6 +1945,14 @@ Last updated 2026-10-28.
     (keeping the email), or inside the deletion transaction before the
     user delete so `ON DELETE SET NULL` keeps it. Found in the #912 review. Now issue #919.
 
+256. **Email verification and account deletion lock in opposite order.**
+    `UseEmailVerificationToken` locks the token row and then updates the
+    user; `DeleteUser` locks the user and then deletes the user's
+    verification tokens. If both run for one user at once, Postgres aborts
+    one with a deadlock and it answers 500. Lock the user row first in the
+    verification, as the password reset does since #786. Found in the #786
+    review.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource
