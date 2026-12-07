@@ -72,8 +72,10 @@ func Retriable(err error) error {
 }
 
 // Permanent marks an error as unrecoverable — retrying the same message will
-// never succeed (bad config, validation failure, malformed payload). The SDK
-// acks + logs rather than burning the retry budget.
+// never succeed (validation failure, malformed payload). The SDK acks + logs
+// rather than burning the retry budget, and the message is gone. For an error
+// in the node's own config or credential, where the same message goes through
+// once the node is fixed, use DeadLetter instead.
 func Permanent(err error) error {
 	if err == nil {
 		return nil

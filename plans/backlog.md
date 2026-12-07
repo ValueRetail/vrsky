@@ -2025,6 +2025,14 @@ Last updated 2026-10-28.
     watches it. A rate rule per `connector` (warning, platform targets like
     `DLQGrowing`) would make silent drops visible. Found in #825.
 
+266. **More credential errors that could dead-letter at once.** #825 covered
+    the errors #734 listed. These still spend all five attempts though no
+    retry gets past them: an SFTP `private_key` or `host_key` that does not
+    parse (`src/cmd/sftp-producer/sftp.go`) and an SSH server refusing the
+    credential, RabbitMQ `ACCESS_REFUSED`, Kafka SASL authentication
+    failure. Each needs care to tell a refused credential from a passing
+    outage. Found in the review of #825.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

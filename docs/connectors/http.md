@@ -248,8 +248,9 @@ instead (#774):
 Hitting any of them is a timeout like the one above: retried, then
 dead-lettered. None of them is a node setting.
 
-A `401` or `403` is not retried (#825): one request per message, with OAuth
-one token refresh, and the message is in the DLQ. A `403` from a WAF or from
+A `401` or `403` is not retried (#825): one request per message (with OAuth,
+two: one before and one after the token refresh), and the message is in the
+DLQ. A `403` from a WAF or from
 per-record authorization goes there the same way, as does a `401` from an
 identity provider that was briefly wrong; retry those from the DLQ.
 

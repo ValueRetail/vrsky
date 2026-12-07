@@ -74,8 +74,7 @@ func TestIsDeadLetterNow(t *testing.T) {
 // A dead-letter-now error goes to the DLQ on the delivery that returned it:
 // one attempt, the DLQ copy says so, the message is acked (so its heartbeat
 // has stopped and its connection's next message runs), and it never enters
-// the delayed set. A plain error next to it still waits out the backoff, so
-// the serial and the concurrent loop are both checked.
+// the delayed set. Both the serial and the concurrent loop are checked.
 func TestDeadLetterNow(t *testing.T) {
 	ms := time.Millisecond
 	for _, concurrency := range []int{1, 4} {
@@ -89,6 +88,9 @@ func TestDeadLetterNow(t *testing.T) {
 			// Short steps: a retried message would be back within the wait
 			// below, five times over.
 			opts.Backoff = []time.Duration{50 * ms, 50 * ms, 50 * ms, 50 * ms}
+			// Under the 50 ms ack wait, so a message waiting in its lane on a
+			// slow runner is not redelivered.
+			opts.HeartbeatInterval = 10 * ms
 			var mu sync.Mutex
 			calls := map[string]int{}
 			sub, err := Subscribe(js, opts, func(_ context.Context, m *nats.Msg) error {
@@ -178,6 +180,7 @@ func TestDeadLetterNowFallsBackToRetry(t *testing.T) {
 	r := &refusingJS{JetStreamContext: js, refuse: DLQPublishAttempts}
 	opts := stopOpts(durable, conn, 32)
 	opts.Backoff = []time.Duration{50 * ms, 50 * ms, 50 * ms, 50 * ms}
+	opts.HeartbeatInterval = 10 * ms // the DLQ tries outlast the 50 ms ack wait
 	var attempts atomic.Int32
 	sub, err := Subscribe(r, opts, func(context.Context, *nats.Msg) error {
 		attempts.Add(1)

@@ -58,6 +58,8 @@ func TestProducer_DeadLetterGoesToTheDLQAtOnce(t *testing.T) {
 				t.Fatalf("jetstream: %v", err)
 			}
 			droppedBefore := counterValue(t, "vrsky_messages_dropped_total", map[string]string{"connector": name, "reason": "permanent"})
+			dlqLabels := map[string]string{"pipeline_id": "conn-a", "worker": name}
+			dlqBefore := counterValue(t, "vrsky_dlq_messages_total", dlqLabels)
 			env := envelope.New()
 			env.TenantID, env.IntegrationID = "tenant-a", "conn-a"
 			env.Payload = []byte(`{"n":1}`)
@@ -78,8 +80,8 @@ func TestProducer_DeadLetterGoesToTheDLQAtOnce(t *testing.T) {
 				t.Errorf("the DLQ holds %d copies, want %d", n, want)
 			}
 			if tt.dlq {
-				if got := counterValue(t, "vrsky_dlq_messages_total", map[string]string{"pipeline_id": "conn-a", "worker": name}); got != 1 {
-					t.Errorf("vrsky_dlq_messages_total = %v, want 1", got)
+				if got := counterValue(t, "vrsky_dlq_messages_total", dlqLabels) - dlqBefore; got != 1 {
+					t.Errorf("vrsky_dlq_messages_total went up by %v, want 1", got)
 				}
 				if last != nil && tt.lastErr != "" {
 					if got := last.Header.Get("X-Vrsky-Last-Error"); got != tt.lastErr {
