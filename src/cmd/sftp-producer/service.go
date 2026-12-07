@@ -97,11 +97,12 @@ func (p *sftpProducer) Configure(ctx context.Context, res *sdk.Resources) error 
 }
 
 // Deliver uploads the envelope to every matching SFTP target. Transient
-// failures (connect/write), a node with a setting or credential missing and a
-// filename_template that cannot be parsed or rendered → sdk.Retriable:
-// retried, then the DLQ, so the message can be replayed once the node is
-// fixed (#734). A missing producer config for the connection is not an error
-// — this binary just isn't the producer for it.
+// failures (connect/write) → sdk.Retriable: retried, then the DLQ. A node with
+// a setting or credential missing and a filename_template that cannot be
+// parsed or rendered → sdk.DeadLetter: the DLQ at once, so the message can be
+// replayed once the node is fixed (#734, #825); with several nodes, only if
+// every failed node failed that way. A missing producer config for the
+// connection is not an error — this binary just isn't the producer for it.
 func (p *sftpProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	connID := env.IntegrationID
 	if connID == "" {
@@ -123,7 +124,9 @@ func (p *sftpProducer) Deliver(ctx context.Context, env *envelope.Envelope) erro
 		}
 	}
 
-	var transient error
+	// Every node's error, not the first only: the message goes to the DLQ at
+	// once only if each of them is sdk.DeadLetter (#825).
+	var failed []error
 	for _, t := range targets {
 		if t.predIsConsumer && lastProcessedBy != "" {
 			continue
@@ -131,12 +134,12 @@ func (p *sftpProducer) Deliver(ctx context.Context, env *envelope.Envelope) erro
 		if !t.predIsConsumer && t.predecessorID != "" && lastProcessedBy != t.predecessorID {
 			continue
 		}
-		if err := p.upload(ctx, &t.cfg, env); err != nil && transient == nil {
-			transient = err
+		if err := p.upload(ctx, &t.cfg, env); err != nil {
+			failed = append(failed, err)
 		}
 	}
-	if transient != nil {
-		return sdk.Retriable(transient)
+	if len(failed) > 0 {
+		return sdk.Retriable(errors.Join(failed...))
 	}
 	return nil
 }
@@ -144,22 +147,22 @@ func (p *sftpProducer) Deliver(ctx context.Context, env *envelope.Envelope) erro
 // upload renders the filename and writes the payload to the remote dir.
 func (p *sftpProducer) upload(ctx context.Context, cfg *SFTPConfig, env *envelope.Envelope) error {
 	// The node's own settings come first. None of these is nil: an ack would
-	// drop the message. Retried, then the DLQ, for a replay once the node is
-	// fixed (#734).
+	// drop the message. The DLQ at once (no retry gets past them), for a
+	// replay once the node is fixed (#734, #825).
 	if cfg.Host == "" || cfg.Username == "" || cfg.RemoteDir == "" {
-		p.logger.Error("SFTP producer config incomplete (need host, username, remote_dir); message not acked, will retry")
-		return errors.New("sftp node has no host, username or remote_dir; set them on the node, then retry the message from the DLQ")
+		p.logger.Error("SFTP producer config incomplete (need host, username, remote_dir); message goes to the DLQ")
+		return sdk.DeadLetter(errors.New("sftp node has no host, username or remote_dir; set them on the node, then retry the message from the DLQ"))
 	}
 	if cfg.Password == "" && cfg.PrivateKey == "" {
-		p.logger.Error("SFTP producer has no credentials (set a password or a private key); message not acked, will retry")
-		return errors.New("sftp node has no password or private key; set one on the node, then retry the message from the DLQ")
+		p.logger.Error("SFTP producer has no credentials (set a password or a private key); message goes to the DLQ")
+		return sdk.DeadLetter(errors.New("sftp node has no password or private key; set one on the node, then retry the message from the DLQ"))
 	}
 
 	filename, err := p.renderFilename(cfg.FilenameTemplate, env)
 	if err != nil {
 		// The template is node config: fixed, the same message goes through.
-		p.logger.Error("invalid filename template; message not acked, will retry", "template", cfg.FilenameTemplate, "error", err)
-		return fmt.Errorf("filename_template: %w; fix it on the node, then retry the message from the DLQ", err)
+		p.logger.Error("invalid filename template; message goes to the DLQ", "template", cfg.FilenameTemplate, "error", err)
+		return sdk.DeadLetter(fmt.Errorf("filename_template: %w; fix it on the node, then retry the message from the DLQ", err))
 	}
 
 	conn, err := p.dialWithBackoff(ctx, cfg)

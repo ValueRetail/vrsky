@@ -314,10 +314,17 @@ Revert by reverting the merge in a PR; the revert deploys like any change.
   connection by default) a failure is NAK'd without a
   delay, so one connection can't hold every `MaxAckPending` slot of a shared
   durable. In the SDK, `sdk.RateLimited(err, d)` makes each wait at least
-  `d` (clamped to 1 s .. 2 min); wrap an error that retrying can't fix in
-  `sdk.Permanent`: the message is acked and logged instead of retried, and
-  it does not go to the DLQ. Tests shorten the schedule with
-  `harness.Options.Backoff` (`sdk.WithDispatchBackoff`).
+  `d` (clamped to 1 s .. 2 min). An error that no retry gets past but whose
+  message should be kept (a node setting missing, a `401`/`403`) is
+  `sdk.DeadLetter`: the message goes to the DLQ on that attempt, for a
+  replay once the node is fixed (#825). In an `errors.Join` that happens only
+  if every joined error is `DeadLetter`, so a fan-out producer returns all
+  its nodes' errors joined, not the first. A message whose payload can never
+  be delivered is `sdk.Permanent`: acked and logged instead of retried, not
+  in the DLQ, counted in `vrsky_messages_dropped_total{connector,reason}`.
+  `Permanent` wins over `DeadLetter`. Tests shorten the schedule with
+  `harness.Options.Backoff` (`sdk.WithDispatchBackoff`);
+  `ProducerHarness.ExpectDLQOnAttempt` checks which attempt dead-lettered.
 - Tests are table-driven where there is more than one case. NATS behaviour
   is tested against the embedded server in `src/pkg/sdk/harness`, not only
   mocks; database behaviour that Postgres decides goes through

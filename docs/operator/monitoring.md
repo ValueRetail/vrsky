@@ -12,6 +12,9 @@ Scraped from every worker's `/metrics` (port 8080) and the management API
 - `vrsky_messages_published_total{tenant_id}` — throughput per tenant
 - `vrsky_connection_deploys_total{tenant_id}` — deploys per tenant
 - `vrsky_dlq_messages_total` — dead-lettered messages
+- `vrsky_messages_dropped_total{connector,reason}` — messages acked without
+  being delivered and not kept: `reason` is `permanent` (`sdk.Permanent`) or
+  `unparseable_envelope`. No alert yet; a dropped message has no replay
 - `vrsky_message_processing_seconds` — processing latency histogram
 - `vrsky_mgmtapi_http_request_duration_seconds`, `..._requests_total` — API SLIs
 - `vrsky_tls_cert_expiry_timestamp_seconds{path}` — cert-expiry gauge

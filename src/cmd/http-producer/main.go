@@ -399,11 +399,15 @@ func (p *httpProducer) clientFor(httpCfg *HTTPConfig) *http.Client {
 }
 
 // Deliver sends one envelope to every matching HTTP-producer node configured
-// for its connection. A transient failure (network error, 5xx, 429), a 401 or
-// 403 (a wrong or expired credential), and a URL no request can be built from
-// return sdk.Retriable (the SDK NAKs → retries → DLQs), so the message can be
-// replayed once the node is fixed (#734). Any other 4xx is logged and acked:
-// the target refused the message itself. A missing producer config for the
+// for its connection. A transient failure (network error, 5xx, 429) returns
+// sdk.Retriable (the SDK NAKs → retries → DLQs); a 401 or 403 that says the
+// target is throttling (see throttled) returns sdk.RateLimited. Any other 401
+// or 403 (a wrong or expired credential) and a node setting no request can be
+// sent with (no URL, a URL no request can be built from, a bad cert or token)
+// return sdk.DeadLetter: the message goes to the DLQ at once and can be replayed once
+// the node is fixed (#734, #825). With several nodes it goes there at once only
+// if every failed node failed that way. Any other 4xx is logged and acked: the
+// target refused the message itself. A missing producer config for the
 // connection is not an error — this binary just isn't the producer for it.
 //
 // With several nodes, the error names every node that failed, and a node that
@@ -542,10 +546,12 @@ func (p *httpProducer) eligibleConfigs(configs []*HTTPConfig, lastProcessedBy st
 
 // sendHTTPRequest returns nil on a successful 2xx response or a 4xx other than
 // 401/403, and a non-nil error on any *retriable* failure (network error, 5xx,
-// 429, 401/403, a URL no request can be built from). Those 4xx return nil so
+// 429, a 401/403 that says the target is throttling). Those 4xx return nil so
 // the SDK doesn't retry them: the target refused the message itself and will
-// on every redelivery. A 401/403 is about the node's credential and a bad URL
-// about its config; both are kept in the DLQ for a replay after the fix (#734).
+// on every redelivery. Any other 401/403 is about the node's credential, and
+// a missing URL, a URL no request can be built from, an mTLS cert or a bearer
+// token that can't be used about its config: none of them passes on a retry, so they return sdk.DeadLetter and the message goes
+// to the DLQ at once, for a replay after the fix (#734, #825).
 // body, when non-nil, is streamed as the request body instead of env.Payload —
 // the payload is then never materialised in memory, so the activity feed shows
 // its size but not a content preview.
@@ -576,27 +582,32 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 		method = "POST"
 	}
 
-	// A URL no request can be built from is node config: nothing is sent, and
-	// the message is retried and then kept in the DLQ for a replay once the
-	// node is fixed (#734), like a refused address below.
+	// The node's own settings come first. Nothing is sent, and the message goes
+	// to the DLQ at once (sdk.DeadLetter), for a replay once the node is fixed
+	// (#734, #825): every retry would fail the same way.
+	if httpCfg.URL == "" {
+		p.logger.Error("HTTP destination has no url", "connection_id", connectionID, "node_id", httpCfg.NodeID)
+		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: "The node has no URL", Time: now()})
+		return sdk.DeadLetter(errors.New("http node has no url; set it on the node, then retry the message from the DLQ"))
+	}
 	if _, err := http.NewRequestWithContext(ctx, method, httpCfg.URL, nil); err != nil {
 		msg := "Failed to create request: " + requestErrText(err)
 		p.logger.Error("HTTP request cannot be built", "error", requestErrText(err), "connection_id", connectionID, "node_id", httpCfg.NodeID)
 		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: msg, Time: now()})
-		return errors.New("cannot build request: " + requestErrText(err))
+		return sdk.DeadLetter(errors.New("cannot build request: " + requestErrText(err) + "; fix the node's url, then retry the message from the DLQ"))
 	}
 
 	if httpCfg.clientErr != nil {
 		p.logger.Error("HTTP destination's mTLS client cannot be built", "error", httpCfg.clientErr, "connection_id", connectionID, "node_id", httpCfg.NodeID)
 		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: safeurl.TenantText(httpCfg.clientErr), Time: now()})
-		return fmt.Errorf("%w; fix the node's certificate, then retry the message from the DLQ", httpCfg.clientErr)
+		return sdk.DeadLetter(fmt.Errorf("%w; fix the node's certificate, then retry the message from the DLQ", httpCfg.clientErr))
 	}
 
 	// authErr never holds the token: it names the setting, not its value.
 	if httpCfg.authErr != nil {
 		p.logger.Error("HTTP destination's bearer token cannot be used", "error", httpCfg.authErr, "connection_id", connectionID, "node_id", httpCfg.NodeID)
 		p.emitEvent(connectionID, HTTPEvent{Type: "error", Message: safeurl.TenantText(httpCfg.authErr), Time: now()})
-		return fmt.Errorf("%w; fix the node, then retry the message from the DLQ", httpCfg.authErr)
+		return sdk.DeadLetter(fmt.Errorf("%w; fix the node, then retry the message from the DLQ", httpCfg.authErr))
 	}
 
 	// The URL is tenant config and the node's credential goes with the request,
@@ -745,10 +756,15 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 	case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
 		return fmt.Errorf("upstream %d", resp.StatusCode) // retriable
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		// Some targets throttle with a 401/403 (GitHub, Google): that
+		// passes, so it is retried after the wait the target asks for.
+		if wait, ok := throttled(resp.StatusCode, resp.Header, respPreview, time.Now()); ok {
+			return sdk.RateLimited(fmt.Errorf("upstream %d: the target is throttling", resp.StatusCode), wait)
+		}
 		// The node's credential is wrong or expired (with OAuth, still after
-		// the refresh above). Retried, then the DLQ: replay it once the
-		// credential is fixed (#734).
-		return fmt.Errorf("upstream %d: check the node's credential, then retry the message from the DLQ", resp.StatusCode)
+		// the refresh above). The DLQ at once: replay it once the credential
+		// is fixed (#734, #825).
+		return sdk.DeadLetter(fmt.Errorf("upstream %d: check the node's credential, then retry the message from the DLQ", resp.StatusCode))
 	}
 	return nil // any other 4xx: the target refused the message itself, don't retry
 }

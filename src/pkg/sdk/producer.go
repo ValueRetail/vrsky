@@ -13,7 +13,8 @@ import (
 //
 // Deliver's error is classified (see errors.go): nil acks, Retriable NAKs for
 // redelivery on the backoff schedule, RateLimited NAKs with at least its
-// delay, Permanent acks+logs (poison), and a bare error is Retriable.
+// delay, DeadLetter sends it to the DLQ at once, Permanent acks+logs (poison),
+// and a bare error is Retriable.
 type Producer interface {
 	component.Component
 	Configure(ctx context.Context, res *Resources) error

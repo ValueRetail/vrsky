@@ -101,6 +101,9 @@ func TestFanOut_FailingNodeDoesNotResendToHealthySibling(t *testing.T) {
 		// was tried (nil when nothing is sent, as for a refused URL).
 		failing func(t *testing.T) (url string, tried func() int32)
 		want    string // in X-Vrsky-Last-Error
+		// attempts is the delivery the message is dead-lettered on: the
+		// last one, or the first for an sdk.DeadLetter error (#825).
+		attempts int
 	}{
 		{
 			name: "refused address",
@@ -108,7 +111,8 @@ func TestFanOut_FailingNodeDoesNotResendToHealthySibling(t *testing.T) {
 				// Refused before anything is sent, with or without the dev switch.
 				return "ftp://partner.example/in", nil
 			},
-			want: "node bad: destination refused",
+			want:     "node bad: destination refused",
+			attempts: 5,
 		},
 		{
 			name: "5xx",
@@ -116,17 +120,20 @@ func TestFanOut_FailingNodeDoesNotResendToHealthySibling(t *testing.T) {
 				c := newCounter(t, http.StatusServiceUnavailable)
 				return c.srv.URL, c.hits.Load
 			},
-			want: "node bad: upstream 503",
+			want:     "node bad: upstream 503",
+			attempts: 5,
 		},
 		{
-			// A wrong credential is retried too (#734): the node has not
-			// taken the message, so it is not skipped.
+			// A wrong credential goes to the DLQ too (#734), at once
+			// (#825): the node has not taken the message, so a retry from
+			// the DLQ sends it there again.
 			name: "401",
 			failing: func(t *testing.T) (string, func() int32) {
 				c := newCounter(t, http.StatusUnauthorized)
 				return c.srv.URL, c.hits.Load
 			},
-			want: "node bad: upstream 401",
+			want:     "node bad: upstream 401",
+			attempts: 1,
 		},
 		{
 			name: "403",
@@ -134,7 +141,8 @@ func TestFanOut_FailingNodeDoesNotResendToHealthySibling(t *testing.T) {
 				c := newCounter(t, http.StatusForbidden)
 				return c.srv.URL, c.hits.Load
 			},
-			want: "node bad: upstream 403",
+			want:     "node bad: upstream 403",
+			attempts: 1,
 		},
 	}
 	for _, tc := range cases {
@@ -158,7 +166,7 @@ func TestFanOut_FailingNodeDoesNotResendToHealthySibling(t *testing.T) {
 			env := fanOutEnv(connID)
 			h.Publish(t, env)
 
-			got := h.ExpectDLQ(t, 15*time.Second)
+			got := h.ExpectDLQOnAttempt(t, 15*time.Second, tc.attempts)
 			if got.ID != env.ID {
 				t.Fatalf("DLQ holds %s, want %s", got.ID, env.ID)
 			}
@@ -174,17 +182,69 @@ func TestFanOut_FailingNodeDoesNotResendToHealthySibling(t *testing.T) {
 				t.Fatal("no X-Vrsky-Last-Error on the DLQ copy")
 			}
 			if n := good.hits.Load(); n != 1 {
-				t.Errorf("healthy node received %d requests over five attempts, want 1", n)
+				t.Errorf("healthy node received %d requests over %d attempts, want 1", n, tc.attempts)
 			}
 			if badTried != nil {
-				if n := badTried(); n != 5 {
-					t.Errorf("failing node tried %d times, want 5", n)
+				if n := badTried(); n != int32(tc.attempts) {
+					t.Errorf("failing node tried %d times, want %d", n, tc.attempts)
 				}
 			}
 			// The DLQ keeps the healthy node's entry so a retry from the DLQ
 			// skips it too.
 			if n := p.sentSet().size(); n != 1 {
 				t.Errorf("skip set holds %d entries after the DLQ, want 1", n)
+			}
+		})
+	}
+}
+
+// Two nodes fail, one on its credential (sdk.DeadLetter) and one because the
+// target is down. The message is not dead-lettered at once: the down target
+// may come back, so both are retried until the attempts run out (#825). Two
+// credential errors do go to the DLQ at once.
+func TestFanOut_CredentialErrorNextToADownNode(t *testing.T) {
+	cases := []struct {
+		name        string
+		otherStatus int
+		attempts    int
+		want        []string
+	}{
+		{"401 and 503: retried", http.StatusServiceUnavailable, 5, []string{"node auth: upstream 401", "node down: upstream 503"}},
+		{"401 and 403: at once", http.StatusForbidden, 1, []string{"node auth: upstream 401", "node down: upstream 403"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			allowLocalTarget(t)
+			auth := newCounter(t, http.StatusUnauthorized)
+			other := newCounter(t, tc.otherStatus)
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock: %v", err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			const connID = "conn-fanout-mixed"
+			mockFanOutRows(mock, connID, [][2]string{{"auth", auth.srv.URL}, {"down", other.srv.URL}})
+
+			h := harness.NewProducerHarness(t, &httpProducer{}, harness.Options{Name: "http-producer", DB: db, Backoff: fastBackoff})
+			lastErr := dlqErrors(t, h.NATS())
+			env := fanOutEnv(connID)
+			h.Publish(t, env)
+
+			if got := h.ExpectDLQOnAttempt(t, 15*time.Second, tc.attempts); got.ID != env.ID {
+				t.Fatalf("DLQ holds %s, want %s", got.ID, env.ID)
+			}
+			select {
+			case e := <-lastErr:
+				for _, w := range tc.want {
+					if !strings.Contains(e, w) {
+						t.Errorf("X-Vrsky-Last-Error = %q, want it to contain %q", e, w)
+					}
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no X-Vrsky-Last-Error on the DLQ copy")
+			}
+			if a, o := auth.hits.Load(), other.hits.Load(); a != int32(tc.attempts) || o != int32(tc.attempts) {
+				t.Errorf("nodes tried %d and %d times, want %d each", a, o, tc.attempts)
 			}
 		})
 	}

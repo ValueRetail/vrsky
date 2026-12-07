@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,13 +12,15 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/messaging"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
 
-// A node with no bucket used to ack (drop) every message. It is retried and
-// then kept in the DLQ, so the message can be replayed once the node is fixed
-// (#734). A complete node still uploads once, with no DLQ copy.
+// A node with no bucket used to ack (drop) every message. It is kept in the
+// DLQ, so the message can be replayed once the node is fixed (#734), and goes
+// there on the first attempt (#825). A complete node still uploads once, with
+// no DLQ copy.
 func TestCloudProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -69,7 +72,7 @@ func TestCloudProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 				h.ExpectNoDLQ(t, time.Second)
 				return
 			}
-			got := h.ExpectDLQ(t, 15*time.Second)
+			got := h.ExpectDLQOnAttempt(t, 15*time.Second, 1) // sdk.DeadLetter: no retries first (#825)
 			if got.ID != env.ID || string(got.Payload) != `{"id":"42"}` {
 				t.Fatalf("DLQ holds %s %q, want %s with its payload", got.ID, got.Payload, env.ID)
 			}
@@ -78,6 +81,58 @@ func TestCloudProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 				t.Errorf("opened %d stores for an incomplete node, want 0", n)
 			}
 		})
+	}
+}
+
+// With two nodes, one with no bucket and one whose provider is down, the
+// message is retried, not dead-lettered at once: the provider may come back
+// (#825).
+func TestCloudProducer_IncompleteNodeNextToADownOneIsRetried(t *testing.T) {
+	const connID = "cloud-mixed"
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	mock.MatchExpectationsInOrder(false)
+	// The incomplete node first: with only the first node's error kept, the
+	// message would go to the DLQ on attempt 1.
+	nodes := `[{"id":"p1","type":"producer","config":{"type":"cloud_storage","cloud_storage":{"provider":"s3","prefix":"out"}}},` +
+		`{"id":"p2","type":"producer","config":{"type":"cloud_storage","cloud_storage":{"provider":"s3","bucket":"b","prefix":"out"}}}]`
+	for i := 0; i < 5; i++ {
+		mock.ExpectQuery("FROM connections WHERE id").
+			WithArgs(connID).
+			WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(`[]`)))
+	}
+	var opened atomic.Int32
+	p := &cloudProducer{newStore: func(context.Context, *objectstore.Config) (objectstore.ObjectStore, error) {
+		opened.Add(1)
+		return nil, errors.New("open s3: provider down")
+	}}
+	h := harness.NewProducerHarness(t, p, harness.Options{Name: "cloud-storage-producer", DB: db, Backoff: fastBackoff})
+	lastErr := dlqLastError(t, h.NATS())
+
+	env := envelope.New()
+	env.IntegrationID = connID
+	env.TenantID = "tenant-x"
+	env.Payload = []byte(`{"id":"43"}`)
+	h.Publish(t, env)
+
+	if got := h.ExpectDLQOnAttempt(t, 15*time.Second, messaging.MaxDeliveryAttempts); got.ID != env.ID {
+		t.Fatalf("DLQ holds %s, want %s", got.ID, env.ID)
+	}
+	select {
+	case e := <-lastErr:
+		for _, want := range []string{"no bucket", "provider down"} {
+			if !strings.Contains(e, want) {
+				t.Errorf("X-Vrsky-Last-Error = %q, want it to contain %q", e, want)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no X-Vrsky-Last-Error on the DLQ copy")
+	}
+	if n := opened.Load(); n != messaging.MaxDeliveryAttempts {
+		t.Errorf("tried the down node %d times, want %d", n, messaging.MaxDeliveryAttempts)
 	}
 }
 

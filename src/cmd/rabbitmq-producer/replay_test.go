@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -10,13 +11,14 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/messaging"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
 
 // A node with no url, or neither exchange nor queue, used to ack (drop) every
-// message. It is retried and then kept in the DLQ, so the message can be
-// replayed once the node is fixed (#734). A complete node still delivers once,
-// with no DLQ copy.
+// message. It is kept in the DLQ, so the message can be replayed once the node
+// is fixed (#734), and goes there on the first attempt (#825). A complete node
+// still delivers once, with no DLQ copy.
 func TestRabbitProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -68,7 +70,7 @@ func TestRabbitProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 				h.ExpectNoDLQ(t, time.Second)
 				return
 			}
-			got := h.ExpectDLQ(t, 15*time.Second)
+			got := h.ExpectDLQOnAttempt(t, 15*time.Second, 1) // sdk.DeadLetter: no retries first (#825)
 			if got.ID != env.ID || string(got.Payload) != `{"order":7}` {
 				t.Fatalf("DLQ holds %s %q, want %s with its payload", got.ID, got.Payload, env.ID)
 			}
@@ -77,6 +79,57 @@ func TestRabbitProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 				t.Errorf("dialled %d times for an incomplete node, want 0", n)
 			}
 		})
+	}
+}
+
+// With two nodes, one incomplete and one whose broker is down, the message
+// is retried, not dead-lettered at once: the broker may come back (#825).
+func TestRabbitProducer_IncompleteNodeNextToADownOneIsRetried(t *testing.T) {
+	const connID = "rmq-mixed"
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	mock.MatchExpectationsInOrder(false)
+	// The incomplete node first: with only the first node's error kept, the
+	// message would go to the DLQ on attempt 1.
+	nodes := `[{"id":"p1","type":"producer","config":{"type":"rabbitmq","rabbitmq":{"exchange":"events"}}},` +
+		`{"id":"p2","type":"producer","config":{"type":"rabbitmq","rabbitmq":{"url":"amqp://rabbit:5672","exchange":"events"}}}]`
+	for i := 0; i < 5; i++ {
+		mock.ExpectQuery("FROM connections WHERE id").
+			WithArgs(connID).
+			WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(`[]`)))
+	}
+	var dialled atomic.Int32
+	p := &rabbitProducer{dial: func(*RabbitMQConfig) (amqpPublisher, error) {
+		dialled.Add(1)
+		return nil, errors.New("dial amqp: broker down")
+	}}
+	h := harness.NewProducerHarness(t, p, harness.Options{Name: "rabbitmq-producer", DB: db, Backoff: fastBackoff})
+	lastErr := dlqLastError(t, h.NATS())
+
+	env := envelope.New()
+	env.IntegrationID = connID
+	env.TenantID = "tenant-x"
+	env.Payload = []byte(`{"order":8}`)
+	h.Publish(t, env)
+
+	if got := h.ExpectDLQOnAttempt(t, 15*time.Second, messaging.MaxDeliveryAttempts); got.ID != env.ID {
+		t.Fatalf("DLQ holds %s, want %s", got.ID, env.ID)
+	}
+	select {
+	case e := <-lastErr:
+		for _, want := range []string{"no url, or neither exchange nor queue", "broker down"} {
+			if !strings.Contains(e, want) {
+				t.Errorf("X-Vrsky-Last-Error = %q, want it to contain %q", e, want)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no X-Vrsky-Last-Error on the DLQ copy")
+	}
+	if n := dialled.Load(); n != messaging.MaxDeliveryAttempts {
+		t.Errorf("tried the down node %d times, want %d", n, messaging.MaxDeliveryAttempts)
 	}
 }
 
