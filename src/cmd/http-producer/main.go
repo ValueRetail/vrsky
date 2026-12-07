@@ -400,10 +400,11 @@ func (p *httpProducer) clientFor(httpCfg *HTTPConfig) *http.Client {
 
 // Deliver sends one envelope to every matching HTTP-producer node configured
 // for its connection. A transient failure (network error, 5xx, 429) returns
-// sdk.Retriable (the SDK NAKs → retries → DLQs). A 401 or 403 (a wrong or
-// expired credential) and a node setting no request can be sent with (no URL,
-// a URL no request can be built from, a bad cert or token) return
-// sdk.DeadLetter: the message goes to the DLQ at once and can be replayed once
+// sdk.Retriable (the SDK NAKs → retries → DLQs); a 401 or 403 that says the
+// target is throttling (see throttled) returns sdk.RateLimited. Any other 401
+// or 403 (a wrong or expired credential) and a node setting no request can be
+// sent with (no URL, a URL no request can be built from, a bad cert or token)
+// return sdk.DeadLetter: the message goes to the DLQ at once and can be replayed once
 // the node is fixed (#734, #825). With several nodes it goes there at once only
 // if every failed node failed that way. Any other 4xx is logged and acked: the
 // target refused the message itself. A missing producer config for the
@@ -545,11 +546,11 @@ func (p *httpProducer) eligibleConfigs(configs []*HTTPConfig, lastProcessedBy st
 
 // sendHTTPRequest returns nil on a successful 2xx response or a 4xx other than
 // 401/403, and a non-nil error on any *retriable* failure (network error, 5xx,
-// 429). Those 4xx return nil so the SDK doesn't retry them: the target refused
-// the message itself and will on every redelivery. A 401/403 is about the
-// node's credential, and a missing URL, a URL no request can be built from, an
-// mTLS cert or a bearer token that can't be used about its config: none of
-// them passes on a retry, so they return sdk.DeadLetter and the message goes
+// 429, a 401/403 that says the target is throttling). Those 4xx return nil so
+// the SDK doesn't retry them: the target refused the message itself and will
+// on every redelivery. Any other 401/403 is about the node's credential, and
+// a missing URL, a URL no request can be built from, an mTLS cert or a bearer
+// token that can't be used about its config: none of them passes on a retry, so they return sdk.DeadLetter and the message goes
 // to the DLQ at once, for a replay after the fix (#734, #825).
 // body, when non-nil, is streamed as the request body instead of env.Payload —
 // the payload is then never materialised in memory, so the activity feed shows
@@ -755,6 +756,11 @@ func (p *httpProducer) sendHTTPRequest(ctx context.Context, connectionID string,
 	case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
 		return fmt.Errorf("upstream %d", resp.StatusCode) // retriable
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		// Some targets throttle with a 401/403 (GitHub, Google): that
+		// passes, so it is retried after the wait the target asks for.
+		if wait, ok := throttled(resp.StatusCode, resp.Header, respPreview, time.Now()); ok {
+			return sdk.RateLimited(fmt.Errorf("upstream %d: the target is throttling", resp.StatusCode), wait)
+		}
 		// The node's credential is wrong or expired (with OAuth, still after
 		// the refresh above). The DLQ at once: replay it once the credential
 		// is fixed (#734, #825).

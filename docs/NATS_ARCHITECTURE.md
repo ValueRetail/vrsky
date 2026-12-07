@@ -346,8 +346,10 @@ method in the error's chain, and in an `errors.Join` needs every branch to
 ask, so one node's transient failure keeps the message on its retries. The
 order is `sdk.Permanent` (wins if either wraps the other), then
 `sdk.DeadLetter`, then `sdk.RateLimited` and plain errors. A dead-letter-now
-message is settled like a last delivery: its heartbeat stops, its lane moves
-on, and it never takes a place among the waiting messages below.
+message is settled like a last delivery: its heartbeat stops and its lane
+moves on. It takes no place among the waiting messages below, unless its
+DLQ copy fails all three tries: then it is NAK'd with a delay like any
+failed delivery, waits in that set, and the next attempt tries the DLQ again.
 
 #### How the delay is sent (#794)
 

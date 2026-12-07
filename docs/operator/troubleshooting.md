@@ -341,13 +341,20 @@ because the same message goes through once the node is fixed (#734): a
 `401`/`403`, a setting the destination needs that is missing, a template that
 cannot be rendered. Retrying it as it is would fail the same way, so it goes
 to the DLQ on the first attempt (#825) with an error that names what to fix.
+A `401`/`403` that says the target is throttling (a `Retry-After` header,
+`X-RateLimit-Remaining: 0`, or a `403` whose body names `rateLimitExceeded`)
+is a rate limit instead: retried after the wait it asks for, then the DLQ.
 With several nodes of one destination on a connection it goes there at once
 only if every node that failed, failed that way; if another node is down, the
 message is retried as usual for that node's sake. Fix the node, then retry the
 messages from the DLQ. Wait 5 minutes after the fix first: every destination
 keeps a connection's config that long, so an earlier retry can meet the old
 node and land in the DLQ again (cloud storage drops its copy when the
-connection is deployed again). With several nodes of
+connection is deployed again). That goes for new messages too: for up to 5
+minutes after the fix, messages still meet the cached broken config and go
+straight to the DLQ, and a replay inside that window bounces back at once
+with `X-Vrsky-Delivered: 1`. Replay only after the 5 minutes, and include
+the messages that arrived during them. With several nodes of
 the same Kafka, RabbitMQ, SFTP or cloud-storage destination on one
 connection, one misconfigured node fails the whole message for that
 destination, so its healthy sibling gets it again on the retry from the DLQ,
@@ -366,7 +373,7 @@ of that column is retried first.
 
 | Destination | Dropped, not in the DLQ | Retried, then in the DLQ |
 |-------------|-------------------------|--------------------------|
-| HTTP | Every `4xx` except `401`, `403` and `429` (any other answer below `500` too) | `5xx`, `429`, network error (a request still unanswered after 30 s included), OAuth token failure; a refused address (private or loopback address, redirect to another host). At once: `401`/`403` (with OAuth, after the one token refresh), a node with no `url`, a URL a request cannot be built from, a `tls` cert or key that does not parse, or a bearer token that cannot be used (nothing is sent to that node). With several nodes, only the failing ones are tried again and the last error names them (`node <id>: …`); a node that took the message is skipped, unless the worker restarted in between ([HTTP page](../connectors/http.md#failed-deliveries)) |
+| HTTP | Every `4xx` except `401`, `403` and `429` (any other answer below `500` too) | `5xx`, `429`, network error (a request still unanswered after 30 s included), OAuth token failure; a refused address (private or loopback address, redirect to another host); a `401`/`403` that says the target is throttling (`Retry-After`, `X-RateLimit-Remaining: 0`, or `rateLimitExceeded` in a `403`'s body), after the wait it asks for. At once: any other `401`/`403` (with OAuth, after the one token refresh), a node with no `url`, a URL a request cannot be built from, a `tls` cert or key that does not parse, or a bearer token that cannot be used (nothing is sent to that node). With several nodes, only the failing ones are tried again and the last error names them (`node <id>: …`); a node that took the message is skipped, unless the worker restarted in between ([HTTP page](../connectors/http.md#failed-deliveries)) |
 | Database | Payload not JSON | A target database that cannot be opened or reached, a row the database refuses (none of the message's rows stay in that target), a lost connection, failure to check for or create the table; a node with no `host` or a table name that is not `table` or `schema.table`. A target that committed is skipped when the message comes back (see the [database page](../connectors/database.md#several-destination-nodes)) |
 | File | Output path outside the workspace's area or any mounted directory | Failure to write the file; failure to read the connection from the database |
 | Cloud storage | A key that cannot be built even without the `key_template` (the payload's own `uuid` field cleans away to nothing); a `key_template` that cannot be rendered falls back to a generated key instead | At once: no `bucket`. Failure to open the provider or write the object |

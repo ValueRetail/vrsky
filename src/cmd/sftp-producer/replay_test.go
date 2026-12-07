@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/messaging"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
 
@@ -85,6 +87,69 @@ func TestSFTPProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 		})
 	}
 }
+
+// With two nodes, one with no credentials and one whose server refuses the
+// write, the message is retried, not dead-lettered at once: the server may
+// come back (#825).
+func TestSFTPProducer_IncompleteNodeNextToADownOneIsRetried(t *testing.T) {
+	const connID = "sftp-mixed"
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	mock.MatchExpectationsInOrder(false)
+	// The incomplete node first: with only the first node's error kept, the
+	// message would go to the DLQ on attempt 1.
+	nodes := `[{"id":"p1","type":"producer","config":{"type":"sftp","sftp":{"host":"sftp","username":"u","remote_dir":"/up"}}},` +
+		`{"id":"p2","type":"producer","config":{"type":"sftp","sftp":{"host":"sftp","username":"u","password":"p","remote_dir":"/up"}}}]`
+	for i := 0; i < 5; i++ {
+		mock.ExpectQuery("FROM connections WHERE id").
+			WithArgs(connID).
+			WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(`[]`)))
+	}
+	// The dial succeeds and the write fails, so the producer's own dial
+	// retries (1 s, 2 s) stay out of the test.
+	var written atomic.Int32
+	p := &sftpProducer{dial: func(*SFTPConfig) (sftpConn, error) {
+		return &downSFTP{writes: &written}, nil
+	}}
+	h := harness.NewProducerHarness(t, p, harness.Options{Name: "sftp-producer", DB: db, Backoff: fastBackoff})
+	lastErr := dlqLastError(t, h.NATS())
+
+	env := envelope.New()
+	env.IntegrationID = connID
+	env.TenantID = "tenant-x"
+	env.Payload = []byte(`{"id":"44"}`)
+	h.Publish(t, env)
+
+	if got := h.ExpectDLQOnAttempt(t, 15*time.Second, messaging.MaxDeliveryAttempts); got.ID != env.ID {
+		t.Fatalf("DLQ holds %s, want %s", got.ID, env.ID)
+	}
+	select {
+	case e := <-lastErr:
+		for _, want := range []string{"no password or private key", "disk full"} {
+			if !strings.Contains(e, want) {
+				t.Errorf("X-Vrsky-Last-Error = %q, want it to contain %q", e, want)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no X-Vrsky-Last-Error on the DLQ copy")
+	}
+	if n := written.Load(); n != messaging.MaxDeliveryAttempts {
+		t.Errorf("tried the down node %d times, want %d", n, messaging.MaxDeliveryAttempts)
+	}
+}
+
+// downSFTP connects but fails every write.
+type downSFTP struct{ writes *atomic.Int32 }
+
+func (d *downSFTP) MkdirAll(string) error { return nil }
+func (d *downSFTP) Write(string, []byte) error {
+	d.writes.Add(1)
+	return errors.New("write: disk full")
+}
+func (d *downSFTP) Close() error { return nil }
 
 // fastBackoff gives the five attempts before the DLQ in well under a second.
 var fastBackoff = []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond}

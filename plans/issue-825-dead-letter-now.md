@@ -139,3 +139,16 @@ still retried.
 - `go build`, `go vet`, `gofmt -l`, `golangci-lint`, `go test -race` on
   `pkg/messaging`, `pkg/sdk/...` and the six producers, `make lint-tenant`,
   `make lint-connector`.
+
+## Review round 2
+
+- An HTTP `401`/`403` that says the target is throttling is `sdk.RateLimited`,
+  not `DeadLetter` (`src/cmd/http-producer/throttle.go`). The signs are
+  `Retry-After` (seconds or a date), `X-RateLimit-Remaining: 0` (the wait
+  comes from `X-RateLimit-Reset`), or a `403` whose first 4 KiB of body (the
+  activity-feed preview the producer already reads) names `rateLimitExceeded`.
+  Without a stated wait it is 5 s. The body is never logged. The `429` path
+  is unchanged.
+- Mixed-node tests for SFTP, RabbitMQ and cloud storage, like Kafka's.
+- Docs: the 5-minute config cache also catches new messages after a fix; a
+  JWT `nbf` clock-skew `401`; the DLQ-copy fallback does enter the delayed set.

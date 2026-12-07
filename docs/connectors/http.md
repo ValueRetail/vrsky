@@ -252,7 +252,19 @@ A `401` or `403` is not retried (#825): one request per message (with OAuth,
 two: one before and one after the token refresh), and the message is in the
 DLQ. A `403` from a WAF or from
 per-record authorization goes there the same way, as does a `401` from an
-identity provider that was briefly wrong; retry those from the DLQ.
+identity provider that was briefly wrong; retry those from the DLQ. So does a
+`401` for a token the target sees as not valid yet: a JWT whose `nbf` (not
+before) is a few seconds ahead of the target's clock gets one refresh, then
+the message is in the DLQ, and a replay a minute later goes through.
+
+A `401` or `403` that says the target is throttling is a rate limit, not a
+credential error: one with a `Retry-After` header (seconds or a date), one
+with `X-RateLimit-Remaining: 0` (GitHub; the wait is taken from
+`X-RateLimit-Reset`), and a `403` whose body names `rateLimitExceeded` or
+`userRateLimitExceeded` (Google's APIs). The message is retried after the
+wait the target asks for (5 s when it gives none, kept between 1 s and 2 min)
+and dead-lettered after the fifth attempt. Only the first 4 KiB of the body,
+the part the activity feed shows, is looked at.
 
 A `5xx`, a `429`, a network error and a failure to get an OAuth token are
 retried on the usual backoff and then dead-lettered with the payload. A
