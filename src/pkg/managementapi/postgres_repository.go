@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -296,6 +297,42 @@ func (r *PostgresRepository) DeleteConnection(ctx context.Context, id string) er
 	}
 
 	return nil
+}
+
+// MarkConnectionRunning writes status "running" and clears last_error unless
+// the row is in status "error" with an updated_at later than readAt, the
+// updated_at the start read the row at. That is a worker's refusal of this
+// start (every status write moves updated_at), and it keeps its reason. An
+// error left by an earlier run has updated_at <= readAt and is replaced, as a
+// restart should. The check and the write are one statement, so a worker's
+// write cannot slip between them.
+func (r *PostgresRepository) MarkConnectionRunning(ctx context.Context, tenantID, id string, readAt time.Time) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE connections
+		SET status = 'running', last_error = NULL, updated_at = $4
+		WHERE id = $1 AND tenant_id = $2
+		  AND NOT (status = 'error' AND updated_at > $3)
+	`, id, tenantID, readAt, time.Now().UTC())
+	if err != nil {
+		return false, fmt.Errorf("failed to update connection status: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if rows > 0 {
+		return true, nil
+	}
+	// Nothing written: kept as a worker's error, or not this tenant's row.
+	var one int
+	err = r.db.QueryRowContext(ctx, `SELECT 1 FROM connections WHERE id = $1 AND tenant_id = $2`, id, tenantID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, &NotFoundError{ResourceType: "Connection", ResourceID: id}
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read connection: %w", err)
+	}
+	return false, nil
 }
 
 // UpdateConnectionStatus updates the status of a connection

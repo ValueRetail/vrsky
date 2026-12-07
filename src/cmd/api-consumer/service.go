@@ -253,7 +253,7 @@ func (s *apiConsumer) tryStart(ctx context.Context, connectionID, tenantID strin
 	// The readable early error. The dial check is what enforces it for a
 	// hostname. Refused here, nothing polls and no credential is sent (#639).
 	if err := apiConfig.checkURLs(s.allowPrivate); err != nil {
-		s.logger.Error("API consumer URL refused; not starting", "connection_id", connectionID, "error", err)
+		claim.Refuse(s.db, s.logger.With("connection_id", connectionID), "API consumer URL refused; not starting", err)
 		return err
 	}
 

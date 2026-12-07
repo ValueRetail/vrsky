@@ -198,7 +198,7 @@ func (c *rabbitConsumer) tryStart(ctx context.Context, connectionID, tenantID st
 		return nil
 	}
 	if cfg.URL == "" || cfg.Queue == "" {
-		logger.Error("RabbitMQ config incomplete (need url, queue)")
+		claim.Refuse(c.db, logger, "rabbitmq config incomplete (need url, queue)", nil)
 		return errors.New("rabbitmq config incomplete (need url, queue)")
 	}
 

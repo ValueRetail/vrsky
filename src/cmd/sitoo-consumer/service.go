@@ -280,7 +280,7 @@ func (s *sitooConsumer) tryStart(ctx context.Context, connectionID, tenantID str
 		return sdk.TransientIfDBDown(err)
 	}
 	if cfg.AccountID == 0 || cfg.SiteID == 0 || cfg.APIID == "" || cfg.APIPassword == "" {
-		logger.Error("Sitoo config incomplete (need account_id, site_id, api_id, api_password_secret_id)")
+		claim.Refuse(s.db, logger, "sitoo config incomplete (need account_id, site_id, api_id, api_password_secret_id)", nil)
 		return errors.New("sitoo config incomplete")
 	}
 	// Poll interval <= 0 means webhook-only (no polling) — a valid mode.
@@ -289,16 +289,16 @@ func (s *sitooConsumer) tryStart(ctx context.Context, connectionID, tenantID str
 		return nil
 	}
 	if err := cfg.checkResource(); err != nil {
-		logger.Error("Sitoo resource invalid", "error", err)
+		claim.Refuse(s.db, logger, "Sitoo resource invalid", err)
 		return err
 	}
 	if err := cfg.checkBaseURL(s.allowPrivate); err != nil {
-		logger.Error("Sitoo base_url refused", "error", err)
+		claim.Refuse(s.db, logger, "Sitoo base_url refused", err)
 		return err
 	}
 	if cfg.Incremental {
 		if err := cfg.checkIncremental(); err != nil {
-			logger.Error("Sitoo incremental polling refused", "error", err)
+			claim.Refuse(s.db, logger, "Sitoo incremental polling refused", err)
 			return err
 		}
 		if cfg.overlapWiderThanAPoll() {

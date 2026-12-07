@@ -231,11 +231,11 @@ func (s *salesforceConsumer) tryStart(ctx context.Context, connectionID, tenantI
 		return nil
 	}
 	if cfg.InstanceURL == "" || cfg.OAuthGrantID == "" || cfg.SOQL == "" {
-		logger.Error("Salesforce config incomplete (need instance_url, oauth_grant_id, soql)")
+		claim.Refuse(s.db, logger, "salesforce config incomplete (need instance_url, oauth_grant_id, soql)", nil)
 		return errors.New("salesforce config incomplete (need instance_url, oauth_grant_id, soql)")
 	}
 	if err := connectorurl.Salesforce(cfg.InstanceURL, s.allowPrivate); err != nil {
-		logger.Error("Salesforce instance_url refused", "error", err)
+		claim.Refuse(s.db, logger, "Salesforce instance_url refused", err)
 		return fmt.Errorf("salesforce.%w", err)
 	}
 	if cfg.APIVersion == "" {

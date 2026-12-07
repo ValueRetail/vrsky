@@ -31,6 +31,13 @@ type Repository interface {
 	// UpdateConnectionStatus updates the status of a connection
 	UpdateConnectionStatus(ctx context.Context, id string, status string, lastError *string) error
 
+	// MarkConnectionRunning is the start's "running" write (#822). It leaves a
+	// connection alone that a worker has put in status "error" since the row
+	// was read at updatedAt: the worker refused this very start, and its
+	// reason must not be overwritten. It reports whether the status was
+	// written. A connection that is not the tenant's is a NotFoundError.
+	MarkConnectionRunning(ctx context.Context, tenantID, id string, readAt time.Time) (bool, error)
+
 	// CreateConnectionEvent creates a new connection event
 	CreateConnectionEvent(ctx context.Context, event *ConnectionEvent) error
 

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"io"
 	"log/slog"
 	"strconv"
@@ -133,7 +134,7 @@ func TestStart_RefusesMovePrefixTheListingReturns(t *testing.T) {
 			f.expectLookup(nil)
 			if tt.refused {
 				// #724: a refused start marks the connection error.
-				f.mock.ExpectExec("UPDATE connections SET status").WithArgs("error", srConn, srTenant).
+				f.mock.ExpectExec("UPDATE connections SET status = 'error'").WithArgs(reasonContaining("move_prefix"), srConn, srTenant).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 			} else {
 				f.expectRunning()
@@ -310,19 +311,20 @@ func TestEventMode_ObjectAlreadyInMovePrefixIsAckedNotMoved(t *testing.T) {
 // connection is already active leaves its status alone.
 func TestStart_OtherRefusalsWriteError(t *testing.T) {
 	tests := []struct {
-		name  string
-		nodes string
+		name   string
+		nodes  string
+		reason string // what the tenant must be told
 	}{
-		{"move without move_prefix", mpNodes("in/", "", "move", "")},
-		{"no bucket", `[{"id":"c1","type":"consumer","config":{"type":"cloud_storage","cloud_storage":{"provider":"s3","bucket":""}}}]`},
-		{"event mode without queue", `[{"id":"c1","type":"consumer","config":{"type":"cloud_storage","cloud_storage":{"provider":"s3","bucket":"b","mode":"event"}}}]`},
+		{"move without move_prefix", mpNodes("in/", "", "move", ""), "move_prefix"},
+		{"no bucket", `[{"id":"c1","type":"consumer","config":{"type":"cloud_storage","cloud_storage":{"provider":"s3","bucket":""}}}]`, "bucket"},
+		{"event mode without queue", `[{"id":"c1","type":"consumer","config":{"type":"cloud_storage","cloud_storage":{"provider":"s3","bucket":"b","mode":"event"}}}]`, "event"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newSRFixture(t)
 			f.nodes = tt.nodes
 			f.expectLookup(nil)
-			f.mock.ExpectExec("UPDATE connections SET status").WithArgs("error", srConn, srTenant).
+			f.mock.ExpectExec("UPDATE connections SET status = 'error'").WithArgs(reasonContaining(tt.reason), srConn, srTenant).
 				WillReturnResult(sqlmock.NewResult(0, 1))
 
 			f.c.startConnection(context.Background(), srConn, srTenant)
@@ -381,4 +383,13 @@ func TestStart_RefusedWhileActiveWritesNothing(t *testing.T) {
 	if n := f.activeCount(); n != 1 {
 		t.Errorf("active = %d after the refused second start, want 1", n)
 	}
+}
+
+// reasonContaining matches the last_error a refused start writes (#822): a
+// string naming the refusal.
+type reasonContaining string
+
+func (r reasonContaining) Match(v driver.Value) bool {
+	s, ok := v.(string)
+	return ok && strings.Contains(s, string(r))
 }

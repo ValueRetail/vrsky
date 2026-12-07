@@ -1995,6 +1995,13 @@ Last updated 2026-10-28.
     the envelope. Store `safeurl.LogURL(url)` (scheme, host and path)
     instead, or the endpoint path alone. Found in #819. Now issue #932.
 
+262. **A poller's own `error` carries no reason.** The sftp one-shot that
+    could not read its done set, and the cloud-storage `finishConn`, write
+    status `error` through `updateConnectionStatus`, which sets no
+    `last_error` (and the connection page shows an error with no text).
+    Give them a reason through `sdk.MarkStartRefused`-style write, ordered
+    by the same status lane. Found in #822.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

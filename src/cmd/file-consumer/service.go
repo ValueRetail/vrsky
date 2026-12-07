@@ -445,12 +445,15 @@ func (s *fileConsumer) tryStart(ctx context.Context, connectionID, tenantID stri
 	if err != nil {
 		s.logger.Error("Refusing to start: watch directory is outside the workspace's own files",
 			"error", err, "connection_id", connectionID, "tenant_id", tenantID, "configured", watchDir)
+		// No cause in the tenant's text: it can name the server's base path.
+		claim.Refuse(s.db, s.logger.With("connection_id", connectionID), "watch directory is outside the workspace's own files", nil)
 		return err
 	}
 	watchDir = resolved
 
 	if err := os.MkdirAll(watchDir, 0o755); err != nil {
 		s.logger.Error("Failed to create watch directory", "error", err, "dir", watchDir)
+		claim.Refuse(s.db, s.logger.With("connection_id", connectionID), "could not create the watch directory", nil)
 		return err
 	}
 

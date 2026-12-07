@@ -259,15 +259,16 @@ func (s *sftpConsumer) tryStart(ctx context.Context, connectionID, tenantID stri
 		return nil
 	}
 	if cfg.Host == "" || cfg.Username == "" || cfg.RemoteDir == "" {
-		logger.Error("SFTP config incomplete (need host, username, remote_dir)")
+		claim.Refuse(s.db, logger, "sftp config incomplete (need host, username, remote_dir)", nil)
 		return errors.New("sftp config incomplete (need host, username, remote_dir)")
 	}
 	if cfg.Password == "" && cfg.PrivateKey == "" {
-		logger.Error("SFTP config has no credentials (set a password or a private key)")
+		claim.Refuse(s.db, logger, "sftp config has no credentials (set a password or a private key)", nil)
 		return errors.New("sftp config has no credentials (set a password or a private key)")
 	}
 	if cfg.moveIntoWatchedDir() {
 		logger.Error("invalid move_dir: it is the same directory as remote_dir, so moved files would be found and moved again at every poll", "move_dir", cfg.MoveDir, "remote_dir", cfg.RemoteDir)
+		claim.Refuse(s.db, logger, "invalid move_dir: it is the same directory as remote_dir, so moved files would be found and moved again at every poll", nil)
 		return errors.New("sftp move_dir is the same directory as remote_dir")
 	}
 	if cfg.HostKey == "" {
