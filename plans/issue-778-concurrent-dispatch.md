@@ -329,8 +329,10 @@ nits, all fixed):
   queued behind B (the budget is FIFO), all four slots were taken and every
   inline message waited the 2 minutes. Now the wait happens outside the
   slot (`messaging.WaitOutsideSlot`). `TestDispatch_BudgetWaitersDoNotHoldSlots`
-  reproduces exactly that, and fails (4.8 s against the 1 s bound) when the
-  wait is put back inside the slot.
+  reproduces that (with C and D too large to fit beside A, so all three wait
+  whichever lane reaches the budget first; with 1 kB they sometimes slipped
+  in ahead of B), and fails (4.8 s against the 1 s bound) when the wait is
+  put back inside the slot.
 - The heartbeat goroutine stopped for good on any `InProgress()` error. A
   transient one (a full reconnect buffer) would leave a message waiting in
   its lane without a heartbeat, to be redelivered into the subscriber's own

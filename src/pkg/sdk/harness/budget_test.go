@@ -92,9 +92,15 @@ func offloadedEnv(t *testing.T, store *memStore, conn, id string, size int) *env
 // slots, a few such messages would take all four and every other
 // connection's inline messages would wait for the slow delivery that holds
 // the budget: the #778 stall again. Waiting on the budget holds no slot.
+//
+// The review's example has 1 MiB payloads queued behind B. Whether a small
+// one queues behind B or slips in ahead of it depends on which lane reaches
+// the budget first, so here C and D are 30 kB and do not fit beside A at all:
+// B, C and D all wait for the budget whatever the order, as the small ones
+// wait behind B in the review's case.
 func TestDispatch_BudgetWaitersDoNotHoldSlots(t *testing.T) {
-	// A cap of 100 kB: A's 80 kB leaves no room for B's 60 kB, and C's and
-	// D's 1 kB queue behind B.
+	// A cap of 100 kB: A's 80 kB leaves no room for B's 60 kB or for C's and
+	// D's 30 kB.
 	t.Setenv(claimcheck.EnvRehydrateMax, "100000")
 	store := &memStore{objects: map[string][]byte{}}
 	release := make(chan struct{})
@@ -114,8 +120,8 @@ func TestDispatch_BudgetWaitersDoNotHoldSlots(t *testing.T) {
 	h.Publish(t, offloadedEnv(t, store, "conn-a", "a", 80_000))
 	waitUntil(t, 5*time.Second, func() bool { _, ok := p.firstCall("a"); return ok }, "A holds the budget")
 	h.Publish(t, offloadedEnv(t, store, "conn-b", "b", 60_000))
-	h.Publish(t, offloadedEnv(t, store, "conn-c", "c", 1_000))
-	h.Publish(t, offloadedEnv(t, store, "conn-d", "d", 1_000))
+	h.Publish(t, offloadedEnv(t, store, "conn-c", "c", 30_000))
+	h.Publish(t, offloadedEnv(t, store, "conn-d", "d", 30_000))
 	js, err := h.NATS().JetStream()
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
