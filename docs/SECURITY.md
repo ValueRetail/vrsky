@@ -243,6 +243,12 @@ lock or a conditional update, not in Go between two statements (#767,
 
 - A password-reset or email-verification link is spent once; the other
   requests get "already used".
+- A password reset or change also spends every other open reset link of
+  the user, in the same transaction (#786). Those links get the same
+  "already used" answer, so the answer doesn't say whether other links
+  existed. Expired links keep answering "expired". Asking for a new link
+  leaves the older ones open: forgot-password needs no sign-in, so
+  revoking there would let anyone cancel a link the owner is about to use.
 - Change-password writes only if the stored password is still the one it
   checked. If a reset or another change got there first it answers `409
   PasswordChanged` and changes nothing.

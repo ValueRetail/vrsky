@@ -99,4 +99,5 @@ A reset request costs the client address one of its sign-up attempts (5,
 then one per 10 minutes) and the submitted address one of three (then one
 per 10 minutes), whichever address asks. Blocked requests get 429 and show
 up in `vrsky_auth_limited_total{endpoint="forgot_password"}`. The link
-works once and expires; using it signs every other session out.
+works once and expires; using it signs every other session out and
+voids the user's other open reset links, as a password change does.

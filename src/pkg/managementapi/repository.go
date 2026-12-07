@@ -57,8 +57,9 @@ type Repository interface {
 	// call it; production code uses ChangeUserPassword or a reset token.
 	UpdateUserPassword(ctx context.Context, userID, passwordHash string) error
 
-	// ChangeUserPassword sets a new hash and ends every session, only while
-	// the stored hash is still currentHash; otherwise ErrPasswordChanged.
+	// ChangeUserPassword sets a new hash, ends every session and revokes the
+	// user's open reset links, only while the stored hash is still
+	// currentHash; otherwise ErrPasswordChanged.
 	ChangeUserPassword(ctx context.Context, userID, currentHash, newHash string) error
 
 	// VerifyUserEmail marks a user's email as verified
@@ -109,7 +110,8 @@ type Repository interface {
 	// GetPasswordResetToken retrieves a password reset token by its hash
 	GetPasswordResetToken(ctx context.Context, tokenHash string) (*PasswordResetToken, error)
 
-	// UsePasswordResetToken validates, uses the token, and updates the password
+	// UsePasswordResetToken validates and spends the token, updates the
+	// password, ends every session and revokes the user's other open links.
 	UsePasswordResetToken(ctx context.Context, tokenHash, newPasswordHash string) error
 
 	// ============================================

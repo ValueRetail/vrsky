@@ -163,6 +163,9 @@ func (r *PostgresRepository) ChangeUserPassword(ctx context.Context, userID, cur
 	if err := invalidateAllUserSessions(ctx, tx, userID); err != nil {
 		return err
 	}
+	if err := revokePasswordResetTokens(ctx, tx, userID, time.Now().UTC()); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit password change: %w", err)
 	}
@@ -607,12 +610,14 @@ func (r *PostgresRepository) GetPasswordResetToken(ctx context.Context, tokenHas
 	return token, nil
 }
 
-// UsePasswordResetToken spends a password reset token, sets the new password
-// and ends the user's sessions, in one transaction: a failed write leaves the
-// token unused, and a spent token never sets a password. The token row is
-// locked first, so of several requests with the same link exactly one gets
-// past the used check; the others wait for it and then get ErrTokenUsed
-// (#767).
+// UsePasswordResetToken spends a password reset token, sets the new password,
+// ends the user's sessions and revokes the user's other open reset links, in
+// one transaction: a failed write leaves the token unused, and a spent token
+// never sets a password. The user row is locked first, then the token row,
+// so of several requests with the same link exactly one gets past the used
+// check; the others wait for it and then get ErrTokenUsed (#767). Requests
+// with two different links of one user queue the same way, and the second
+// finds its link revoked (#786).
 func (r *PostgresRepository) UsePasswordResetToken(ctx context.Context, tokenHash, newPasswordHash string) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -620,16 +625,43 @@ func (r *PostgresRepository) UsePasswordResetToken(ctx context.Context, tokenHas
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var id, userID string
+	// Whose link it is, unlocked: the user row must be locked before the
+	// token row. Every update or delete of a user's reset tokens (this, a
+	// password change, an account deletion) takes the user row first; a
+	// new link's insert locks nothing another reset waits on. So revoking
+	// the other links can't wait on a token row another reset holds.
+	var userID string
+	// lint:tenant-ok — lookup by unique token hash; users are not tenant-scoped.
+	err = tx.QueryRowContext(ctx, `SELECT user_id FROM password_reset_tokens WHERE token_hash = $1`,
+		tokenHash).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return auth.ErrInvalidToken
+	}
+	if err != nil {
+		return fmt.Errorf("failed to get password reset token: %w", err)
+	}
+	// FOR NO KEY UPDATE is the lock the password write below takes anyway;
+	// it doesn't block inserts that reference the user (sessions, links).
+	// lint:tenant-ok — primary-key lookup; users are not tenant-scoped.
+	err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The account was deleted meanwhile, and its links with it.
+		return auth.ErrInvalidToken
+	}
+	if err != nil {
+		return fmt.Errorf("failed to lock user for password reset: %w", err)
+	}
+
+	var id string
 	var expiresAt time.Time
 	var usedAt *time.Time
 	// lint:tenant-ok — lookup by unique token hash; users are not tenant-scoped.
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, user_id, expires_at, used_at
+		SELECT id, expires_at, used_at
 		FROM password_reset_tokens
 		WHERE token_hash = $1
 		FOR UPDATE
-	`, tokenHash).Scan(&id, &userID, &expiresAt, &usedAt)
+	`, tokenHash).Scan(&id, &expiresAt, &usedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return auth.ErrInvalidToken
 	}
@@ -639,13 +671,14 @@ func (r *PostgresRepository) UsePasswordResetToken(ctx context.Context, tokenHas
 	if usedAt != nil {
 		return auth.ErrTokenUsed
 	}
-	if time.Now().UTC().After(expiresAt) {
+	now := time.Now().UTC()
+	if now.After(expiresAt) {
 		return auth.ErrTokenExpired
 	}
 
 	// lint:tenant-ok — primary-key lookup; tenant ownership verified by caller.
 	if _, err := tx.ExecContext(ctx, `UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2`,
-		time.Now().UTC(), id); err != nil {
+		now, id); err != nil {
 		return fmt.Errorf("failed to mark token as used: %w", err)
 	}
 	if err := updateUserPassword(ctx, tx, userID, newPasswordHash); err != nil {
@@ -655,8 +688,27 @@ func (r *PostgresRepository) UsePasswordResetToken(ctx context.Context, tokenHas
 	if err := invalidateAllUserSessions(ctx, tx, userID); err != nil {
 		return err
 	}
+	if err := revokePasswordResetTokens(ctx, tx, userID, now); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit password reset: %w", err)
+	}
+	return nil
+}
+
+// revokePasswordResetTokens spends every open reset link of the user, so
+// that once the password is reset or changed no earlier link can set
+// another one (#786). A revoked link answers like a used one. Expired links
+// are left as they are and keep answering "expired". The caller holds the
+// user row, and runs this in the transaction that writes the password.
+func revokePasswordResetTokens(ctx context.Context, db execer, userID string, now time.Time) error {
+	// lint:tenant-ok — keyed by user id; users are not tenant-scoped.
+	if _, err := db.ExecContext(ctx, `
+		UPDATE password_reset_tokens SET used_at = $1
+		WHERE user_id = $2 AND used_at IS NULL AND expires_at > $1
+	`, now, userID); err != nil {
+		return fmt.Errorf("failed to revoke password reset links: %w", err)
 	}
 	return nil
 }

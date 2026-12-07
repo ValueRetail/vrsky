@@ -318,8 +318,9 @@ func storedHash(t *testing.T, ctx context.Context, db *sql.DB, userID string) st
 }
 
 // Password changes that all checked the same current password, alone or
-// against a reset: at most one change writes, a reset always ends with its
-// own password, and no session from before survives.
+// against a reset: exactly one of them writes (a change that commits before
+// the reset revokes its link, #786), the stored password is the winner's,
+// and no session from before survives.
 func TestRaceSweepDB_PasswordChangedOnce(t *testing.T) {
 	const workers = 8
 	cases := []struct {
@@ -359,16 +360,27 @@ func TestRaceSweepDB_PasswordChangedOnce(t *testing.T) {
 
 				stored := storedHash(t, ctx, db, user.ID)
 				if c.reset {
-					if errs[0] != nil {
-						t.Fatalf("round %d: the reset failed: %v", round, errs[0])
+					// Whichever commits first wins: the reset, after which
+					// every change finds a new hash, or a change, which
+					// revokes the reset link (#786) and leaves the other
+					// changes a new hash. Exactly one writes.
+					resetOK := 0
+					if errs[0] == nil {
+						resetOK = 1
+					} else if !errors.Is(errs[0], auth.ErrTokenUsed) {
+						t.Fatalf("round %d: the reset got %v, want nil or %v", round, errs[0], auth.ErrTokenUsed)
 					}
-					if ok := tally(t, round, errs[1:], ErrPasswordChanged); ok > 1 {
-						t.Fatalf("round %d: %d changes wrote a password, want at most 1: %v", round, ok, errs)
+					if ok := tally(t, round, errs[1:], ErrPasswordChanged); ok+resetOK != 1 {
+						t.Fatalf("round %d: %d writers (reset %d), want exactly 1: %v", round, ok+resetOK, resetOK, errs)
 					}
-					// A change either committed before the reset, which then
-					// overwrote it, or found the reset's hash and wrote nothing.
-					if stored != hashes[0] {
-						t.Fatalf("round %d: stored password %q, want the reset's %q", round, stored, hashes[0])
+					won := -1
+					for i, err := range errs {
+						if err == nil {
+							won = i
+						}
+					}
+					if stored != hashes[won] {
+						t.Fatalf("round %d: stored password %q, want the winner's %q", round, stored, hashes[won])
 					}
 				} else {
 					if ok := tally(t, round, errs, ErrPasswordChanged); ok != 1 {
