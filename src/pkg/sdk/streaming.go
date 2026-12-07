@@ -142,8 +142,7 @@ func dispatchEnvelope(
 	// memory at once stay within the rehydrate cap, however many messages run
 	// at once (#778); an inline one is small (under the inline threshold) and
 	// needs no share.
-	if env.PayloadRef != "" && res.buffered != nil {
-		w := bufferWeight(env.PayloadSize, res.rehydrateMaxBytes)
+	if w := bufferWeight(env.PayloadSize, res.rehydrateMaxBytes); env.PayloadRef != "" && res.buffered != nil && w > 0 {
 		if err := res.buffered.Acquire(ctx, w); err != nil {
 			return false, fmt.Errorf("wait for buffer budget: %w", err)
 		}
@@ -224,15 +223,17 @@ func newBufferBudget(capBytes int64) *semaphore.Weighted {
 }
 
 // bufferWeight is the share of the budget a payload takes: its declared size,
-// or the whole budget when the size is unknown, over the cap (it is refused
-// anyway, after the wait) or there is no cap. Our own offload sets the size
-// from the bytes; a payload that understates it is still read only up to the
-// cap.
+// or the whole budget when the size is unknown, or one turn when there is no
+// cap. A payload declared over the cap takes none: rehydrate refuses it
+// without reading it. Our own offload sets the size from the bytes; a payload
+// that understates it is still read only up to the cap.
 func bufferWeight(size, capBytes int64) int64 {
-	if capBytes <= 0 {
+	switch {
+	case capBytes <= 0:
 		return 1
-	}
-	if size <= 0 || size > capBytes {
+	case size > capBytes:
+		return 0
+	case size <= 0:
 		return capBytes
 	}
 	return size
