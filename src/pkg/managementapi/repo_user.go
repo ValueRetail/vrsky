@@ -626,8 +626,9 @@ func (r *PostgresRepository) UsePasswordResetToken(ctx context.Context, tokenHas
 	defer func() { _ = tx.Rollback() }()
 
 	// Whose link it is, unlocked: the user row must be locked before the
-	// token row. Every write to a user's reset tokens (this, a password
-	// change, an account deletion) takes the user row first, so revoking
+	// token row. Every update or delete of a user's reset tokens (this, a
+	// password change, an account deletion) takes the user row first; a
+	// new link's insert locks nothing another reset waits on. So revoking
 	// the other links can't wait on a token row another reset holds.
 	var userID string
 	// lint:tenant-ok — lookup by unique token hash; users are not tenant-scoped.
