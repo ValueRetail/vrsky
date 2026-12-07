@@ -3031,15 +3031,15 @@ block: <code>none</code>, <code>sse-s3</code> (S3-managed keys), or <code>sse-km
   endpoint; use the <strong>Test connection</strong> button in the editor to verify bucket
   access before deploying.</li>
 <li><strong>Failed uploads.</strong> A destination without a <code>bucket</code> logs an error and fails
-  each message, so it is retried and then dead-lettered with the error
-  <code>cloud-storage node has no bucket</code>. Set the bucket, deploy the connection
+  each message, which goes to the DLQ on its first attempt with the error
+  <code>cloud-storage node has no bucket</code> (#825). Set the bucket, deploy the connection
   again (that clears the worker's cached config) and retry the messages from
   the DLQ (#734). A failure to open the
   provider or to write the object (for example credentials refused or the
   network down) is retried and then dead-lettered. A <code>key_template</code> that
   cannot be rendered does not drop anything: the object is written under a
   generated key and a warning is logged.
-  Duplicates: when one node of a fan-out has a config error, the other nodes of that producer get the message again on each attempt (5 in all) and again on a DLQ replay, because this producer keeps no record of which node took it. Fix the node quickly or expect duplicates (skip set for these four: #758).
+  Duplicates: when one node of a fan-out has a config error, the other nodes of that producer get the message again on a DLQ replay, and on each of the 5 attempts if another node failed in a way that is retried, because this producer keeps no record of which node took it. Fix the node quickly or expect duplicates (skip set for these four: #758).
   See the
   <a href="../../operator/troubleshooting/#which-failed-messages-reach-the-dlq">operator troubleshooting guide</a>.</li>
 <li>Object-format handling and any provider-specific options not listed here are

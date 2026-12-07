@@ -2738,6 +2738,9 @@ logs (JSON → Loki). All three are provisioned in Grafana
 <li><code>vrsky_messages_published_total{tenant_id}</code> — throughput per tenant</li>
 <li><code>vrsky_connection_deploys_total{tenant_id}</code> — deploys per tenant</li>
 <li><code>vrsky_dlq_messages_total</code> — dead-lettered messages</li>
+<li><code>vrsky_messages_dropped_total{connector,reason}</code> — messages acked without
+  being delivered and not kept: <code>reason</code> is <code>permanent</code> (<code>sdk.Permanent</code>) or
+  <code>unparseable_envelope</code>. No alert yet; a dropped message has no replay</li>
 <li><code>vrsky_message_processing_seconds</code> — processing latency histogram</li>
 <li><code>vrsky_mgmtapi_http_request_duration_seconds</code>, <code>..._requests_total</code> — API SLIs</li>
 <li><code>vrsky_tls_cert_expiry_timestamp_seconds{path}</code> — cert-expiry gauge</li>

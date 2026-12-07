@@ -2881,13 +2881,13 @@ encrypted tenant secret and the node keeps only <code>http.token_secret_id</code
 <li>A token written into the node (<code>http.token</code>) is refused: when the
   connection starts, and again by the producer, which then sends nothing to
   that node. So is <code>auth_type</code> <code>"bearer"</code> without a <code>token_secret_id</code>. The
-  error names the setting, never the value. Such a message is retried and
-  then dead-lettered, so it can be replayed after the fix.</li>
+  error names the setting, never the value. Such a message goes to the DLQ on
+  its first attempt (#825), so it can be replayed after the fix.</li>
 <li>The token is never written to the log, the activity feed or the DLQ copy's
   <code>X-Vrsky-Last-Error</code>. A target that echoes the request headers back in its
   answer gets the token masked (<code>*</code>) in the activity feed's response
   preview.</li>
-<li>A <code>401</code> or <code>403</code> is retried and then dead-lettered, like any credential
+<li>A <code>401</code> or <code>403</code> goes to the DLQ on its first attempt, like any credential
   error (below).</li>
 <li>The worker keeps a connection's config, token included, for 5 minutes. After
   a new token is deployed, the old one can be sent for up to that long;
@@ -2930,19 +2930,33 @@ instead (#774):</p>
 </ul>
 <p>Hitting any of them is a timeout like the one above: retried, then
 dead-lettered. None of them is a node setting.</p>
-<p>A <code>401</code> or <code>403</code> is retried too, so a bad credential means 5 attempts per
-message, each sending it. With OAuth every attempt forces a token refresh,
-about 5 refreshes per message, so a burst of messages can hit the identity
-provider or lock out a basic-auth account. A <code>403</code> from a WAF or from
-per-record authorization is retried and dead-lettered the same way.</p>
+<p>A <code>401</code> or <code>403</code> is not retried (#825): one request per message (with OAuth,
+two: one before and one after the token refresh), and the message is in the
+DLQ. A <code>403</code> from a WAF or from
+per-record authorization goes there the same way, as does a <code>401</code> from an
+identity provider that was briefly wrong; retry those from the DLQ. So does a
+<code>401</code> for a token the target sees as not valid yet: a JWT whose <code>nbf</code> (not
+before) is a few seconds ahead of the target's clock gets one refresh, then
+the message is in the DLQ, and a replay a minute later goes through.</p>
+<p>A <code>401</code> or <code>403</code> that says the target is throttling is a rate limit, not a
+credential error: one with a <code>Retry-After</code> header (seconds or a date), one
+with <code>X-RateLimit-Remaining: 0</code> (GitHub; the wait is taken from
+<code>X-RateLimit-Reset</code>), and a <code>403</code> whose body names <code>rateLimitExceeded</code> or
+<code>userRateLimitExceeded</code> (Google's APIs). The message is retried after the
+wait the target asks for (5 s when it gives none, kept between 1 s and 2 min)
+and dead-lettered after the fifth attempt. Only the first 4 KiB of the body,
+the part the activity feed shows, is looked at.</p>
 <p>A <code>5xx</code>, a <code>429</code>, a network error and a failure to get an OAuth token are
-retried on the usual backoff and then dead-lettered with the payload. So is a
+retried on the usual backoff and then dead-lettered with the payload. A
 <code>401</code> or <code>403</code> (a wrong or expired credential; with OAuth, one still refused
-after the one token refresh), and a node the request cannot be built for: no
-<code>url</code>, a URL the request cannot be built from, or a <code>tls</code> certificate or key
-that does not parse (nothing is sent to that node then). Fix the node, wait
+after the one token refresh), and a node the request cannot be built for (no
+<code>url</code>, a URL the request cannot be built from, a <code>tls</code> certificate or key
+that does not parse, a bearer token that cannot be used; nothing is sent to
+that node then) go to the DLQ on the first attempt instead. With several
+nodes that happens only when every failing node failed that way; a node that
+is down keeps the message on the usual retries. Fix the node, wait
 5 minutes (the worker keeps a connection's config that long), and retry the
-message from the DLQ (#734). Any other answer below <code>500</code> (so every other
+message from the DLQ (#734, #825). Any other answer below <code>500</code> (so every other
 <code>4xx</code>: <code>400</code>, <code>404</code>, <code>422</code>, ...) is logged, shown in the activity feed and
 acked: the target refused the message itself, and it is dropped, not
 dead-lettered. Which errors reach the DLQ for every destination is in the

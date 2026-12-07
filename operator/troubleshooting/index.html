@@ -3239,7 +3239,7 @@ Deleting a connection does not — the builder asks before creating a new one.</
 </blockquote>
 <h2 id="which-failed-messages-reach-the-dlq">Which failed messages reach the DLQ<a class="headerlink" href="#which-failed-messages-reach-the-dlq" title="Permanent link">&para;</a></h2>
 <p>Only some failures do. A destination (a producer in the code) sorts every
-error it hits into one of two kinds:</p>
+error it hits into one of three kinds:</p>
 <ul>
 <li><strong>Retried.</strong> The message is delivered again after 1 s, 5 s, 30 s and 2 min.
   After the fifth attempt, about 2.5 minutes after the first, it is copied to
@@ -3269,6 +3269,13 @@ error it hits into one of two kinds:</p>
     then dead-lettered with <code>X-Vrsky-Last-Error: handler panicked: …</code>.</li>
 <li>If the copy to the DLQ fails on the last attempt, see
     <a href="#a-message-that-could-not-be-dead-lettered">A message that could not be dead-lettered</a>.</li>
+<li><strong>In the DLQ at once.</strong> An error that no retry gets past, though the
+  message itself is fine: the node's own config or credential (below). The
+  message is copied to the DLQ on its first attempt, with the error and
+  <code>X-Vrsky-Delivered: 1</code>, and nothing is retried (#825). The worker logs
+  <code>Message moved to DLQ</code> with <code>dead_letter_now=true</code>, and
+  <code>vrsky_dlq_messages_total</code> counts it. If the DLQ copy fails, the message is
+  retried as above and the next attempt tries the DLQ again.</li>
 <li><strong>Dropped.</strong> The error is marked permanent, because trying the same message
   again cannot work: the target refused the message itself (a <code>4xx</code> such as
   <code>400</code> or <code>422</code>), or the payload is not JSON. The message is acked and
@@ -3277,28 +3284,47 @@ error it hits into one of two kinds:</p>
   An error marked <code>sdk.Permanent</code> (the Sitoo, Front Systems, Visma,
   Brightpearl, Business Central and SAP destinations, and a non-JSON payload
   in the database and Salesforce destinations) is logged by the SDK as
-  <code>permanent error; dropping message</code>. The HTTP destination's <code>4xx</code> is a
-  plain ack: the feed shows it and the log has <code>HTTP request returned error</code>.
+  <code>permanent error; dropping message</code> and counted in
+  <code>vrsky_messages_dropped_total{connector, reason="permanent"}</code>; a message
+  that is not an envelope at all is counted with
+  <code>reason="unparseable_envelope"</code>. The HTTP destination's <code>4xx</code> is a
+  plain ack, not counted there: the feed shows it and the log has
+  <code>HTTP request returned error</code>.
   Look in the worker's log in Loki, filtered by <code>connection_id</code>, and in the
   connection's activity feed.</li>
 </ul>
-<p>An error in the node's own config or credential is retried, not dropped,
+<p>An error in the node's own config or credential is kept, not dropped,
 because the same message goes through once the node is fixed (#734): a
 <code>401</code>/<code>403</code>, a setting the destination needs that is missing, a template that
-cannot be rendered. Its five attempts fail the same way and it lands in the
-DLQ with an error that names what to fix. Fix the node, then retry the
+cannot be rendered. Retrying it as it is would fail the same way, so it goes
+to the DLQ on the first attempt (#825) with an error that names what to fix.
+A <code>401</code>/<code>403</code> that says the target is throttling (a <code>Retry-After</code> header,
+<code>X-RateLimit-Remaining: 0</code>, or a <code>403</code> whose body names <code>rateLimitExceeded</code>)
+is a rate limit instead: retried after the wait it asks for, then the DLQ.
+With several nodes of one destination on a connection it goes there at once
+only if every node that failed, failed that way; if another node is down, the
+message is retried as usual for that node's sake. Fix the node, then retry the
 messages from the DLQ. Wait 5 minutes after the fix first: every destination
 keeps a connection's config that long, so an earlier retry can meet the old
 node and land in the DLQ again (cloud storage drops its copy when the
-connection is deployed again). With several nodes of
+connection is deployed again). That goes for new messages too: for up to 5
+minutes after the fix, messages still meet the cached broken config and go
+straight to the DLQ, and a replay inside that window bounces back at once
+with <code>X-Vrsky-Delivered: 1</code>. Replay only after the 5 minutes, and include
+the messages that arrived during them. With several nodes of
 the same Kafka, RabbitMQ, SFTP or cloud-storage destination on one
 connection, one misconfigured node fails the whole message for that
-destination, so its healthy sibling gets it again on each attempt and on the
-retry (the HTTP and Salesforce destinations skip the nodes that took it). The
+destination, so its healthy sibling gets it again on the retry from the DLQ,
+and on each attempt when another node's failure keeps it retried (the HTTP
+and Salesforce destinations skip the nodes that took it). The Salesforce
+destination still retries a <code>401</code>/<code>403</code>: Salesforce answers <code>403</code> when the
+org's API limit is used up, and that passes. The
 Sitoo, Front Systems, Visma, Brightpearl, Business Central and SAP
 destinations still drop a <code>401</code>/<code>403</code> and an incomplete node; they follow in a
 later change.</p>
 <p>Which kind an error gets differs per destination:</p>
+<p>Entries marked "at once" go to the DLQ on the first attempt (#825); the rest
+of that column is retried first.</p>
 <table>
 <thead>
 <tr>
@@ -3311,7 +3337,7 @@ later change.</p>
 <tr>
 <td>HTTP</td>
 <td>Every <code>4xx</code> except <code>401</code>, <code>403</code> and <code>429</code> (any other answer below <code>500</code> too)</td>
-<td><code>5xx</code>, <code>429</code>, network error (a request still unanswered after 30 s included), OAuth token failure; <code>401</code>/<code>403</code> (with OAuth, after the one token refresh); a node with no <code>url</code>, a URL a request cannot be built from, or a <code>tls</code> cert or key that does not parse (nothing is sent to that node); a refused address (private or loopback address, redirect to another host). With several nodes, only the failing ones are tried again and the last error names them (<code>node &lt;id&gt;: …</code>); a node that took the message is skipped, unless the worker restarted in between (<a href="../../connectors/http/#failed-deliveries">HTTP page</a>)</td>
+<td><code>5xx</code>, <code>429</code>, network error (a request still unanswered after 30 s included), OAuth token failure; a refused address (private or loopback address, redirect to another host); a <code>401</code>/<code>403</code> that says the target is throttling (<code>Retry-After</code>, <code>X-RateLimit-Remaining: 0</code>, or <code>rateLimitExceeded</code> in a <code>403</code>'s body), after the wait it asks for. At once: any other <code>401</code>/<code>403</code> (with OAuth, after the one token refresh), a node with no <code>url</code>, a URL a request cannot be built from, a <code>tls</code> cert or key that does not parse, or a bearer token that cannot be used (nothing is sent to that node). With several nodes, only the failing ones are tried again and the last error names them (<code>node &lt;id&gt;: …</code>); a node that took the message is skipped, unless the worker restarted in between (<a href="../../connectors/http/#failed-deliveries">HTTP page</a>)</td>
 </tr>
 <tr>
 <td>Database</td>
@@ -3326,27 +3352,27 @@ later change.</p>
 <tr>
 <td>Cloud storage</td>
 <td>A key that cannot be built even without the <code>key_template</code> (the payload's own <code>uuid</code> field cleans away to nothing); a <code>key_template</code> that cannot be rendered falls back to a generated key instead</td>
-<td>No <code>bucket</code>; failure to open the provider or write the object</td>
+<td>At once: no <code>bucket</code>. Failure to open the provider or write the object</td>
 </tr>
 <tr>
 <td>SFTP</td>
 <td>Nothing</td>
-<td>No <code>host</code>, <code>username</code> or <code>remote_dir</code>; no password or key; <code>filename_template</code> that cannot be parsed or rendered (a field the record lacks included); failure to connect (after three tries), to create <code>remote_dir</code> or to write the file</td>
+<td>At once: no <code>host</code>, <code>username</code> or <code>remote_dir</code>; no password or key; <code>filename_template</code> that cannot be parsed or rendered (a field the record lacks included). Failure to connect (after three tries), to create <code>remote_dir</code> or to write the file</td>
 </tr>
 <tr>
 <td>Kafka</td>
 <td>Nothing</td>
-<td>No <code>brokers</code> or <code>topic</code>; failure to open the writer or to write</td>
+<td>At once: no <code>brokers</code> or <code>topic</code>. Failure to open the writer or to write</td>
 </tr>
 <tr>
 <td>RabbitMQ</td>
 <td>Nothing</td>
-<td>No <code>url</code>, or neither <code>exchange</code> nor a queue; failure to connect or to publish</td>
+<td>At once: no <code>url</code>, or neither <code>exchange</code> nor a queue. Failure to connect or to publish</td>
 </tr>
 <tr>
 <td>Salesforce</td>
 <td>Payload not JSON</td>
-<td>No <code>object</code>; <code>upsert</code> with no <code>external_id_field</code>; a record Salesforce refuses with a <code>4xx</code> (the error names it as <code>record[N]</code> with Salesforce's code; the other records still go in), a record with no external-id value; <code>401</code>/<code>403</code> after the token refresh, <code>408</code>, <code>429</code>, <code>5xx</code>, a redirect, network or token failure; the same answers while creating, filling or closing a Bulk API job; a record a Bulk job refuses or never processes (named by index with Salesforce's code), a Bulk job not done within 2 minutes per attempt, Bulk results that cannot be matched to the records, a Bulk record with nothing to send. Records that went in are not sent again on the retry (see the <a href="../../connectors/salesforce/#records-are-not-sent-twice">Salesforce page</a>); a DLQ retry of a Bulk <code>insert</code> after a restart duplicates them (<a href="../../connectors/salesforce/#retrying-a-bulk-message-from-the-dlq">Retrying a Bulk message from the DLQ</a>)</td>
+<td>At once: no <code>object</code>; <code>upsert</code> with no <code>external_id_field</code>. A record Salesforce refuses with a <code>4xx</code> (the error names it as <code>record[N]</code> with Salesforce's code; the other records still go in), a record with no external-id value; <code>401</code>/<code>403</code> after the token refresh, <code>408</code>, <code>429</code>, <code>5xx</code>, a redirect, network or token failure; the same answers while creating, filling or closing a Bulk API job; a record a Bulk job refuses or never processes (named by index with Salesforce's code), a Bulk job not done within 2 minutes per attempt, Bulk results that cannot be matched to the records, a Bulk record with nothing to send. Records that went in are not sent again on the retry (see the <a href="../../connectors/salesforce/#records-are-not-sent-twice">Salesforce page</a>); a DLQ retry of a Bulk <code>insert</code> after a restart duplicates them (<a href="../../connectors/salesforce/#retrying-a-bulk-message-from-the-dlq">Retrying a Bulk message from the DLQ</a>)</td>
 </tr>
 <tr>
 <td>Sitoo</td>
@@ -3388,8 +3414,9 @@ dead-lettered, and so is a record that lacks a field a converter mapping marks
 agent destination is described on its <a href="../../connectors/remote-agent/">own page</a>.</p>
 <p>Four things apply to every destination in the table:</p>
 <ul>
-<li>A message whose envelope cannot be read is dropped, and so is a message for
-  another connection (the shared consumers see every connection's messages
+<li>A message whose envelope cannot be read is dropped (counted in
+  <code>vrsky_messages_dropped_total{reason="unparseable_envelope"}</code>), and so is a
+  message for another connection (the shared consumers see every connection's messages
   and ack the ones that are not theirs).</li>
 <li>A payload that sits in the object store is fetched before delivery. If that
   fails, or the payload is over the buffering limit and the destination cannot
@@ -3433,6 +3460,11 @@ fail (#811):</p>
   same worker more than five times. Usually it is not in the DLQ view
   either (but see below).</li>
 </ul>
+<p>A message sent to the DLQ on an earlier attempt, because its error is one
+that goes there at once (#825), is not stranded when the copy fails: the
+worker logs <code>Could not copy the message to the DLQ; retrying the delivery</code>,
+the message is retried on the usual backoff, and the next attempt tries the
+DLQ again. Only a failed copy on the fifth attempt ends as below.</p>
 <p>The payload is still in the <code>VRSKY_DATA</code> stream at that sequence, for up to
 72 hours (less if the stream hits its size cap). There is no button for it
 yet. First check whether a copy got into the DLQ after all: when the tries

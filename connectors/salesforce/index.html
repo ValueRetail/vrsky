@@ -2808,8 +2808,10 @@ field used to match existing records.</p>
   instance are valid before deploying.</li>
 <li><strong>Failed deliveries.</strong> A payload that is not JSON is dropped (logged, not
   dead-lettered). A node with no <code>object</code> (#734) and an <code>upsert</code> node with no
-  <code>external_id_field</code> (#765) fail every delivery with an error that says so,
-  so their messages end in the DLQ and can be replayed once the node is fixed.
+  <code>external_id_field</code> (#765) fail with an error that says so, and their
+  messages go to the DLQ on the first attempt (#825), to be replayed once the
+  node is fixed. A <code>401</code> or <code>403</code> is still retried first: Salesforce answers
+  <code>403</code> for an exceeded API limit too, which passes.
   Wait 5 minutes after the fix before the retry: the worker keeps a
   connection's config that long. Everything else
   is retried and, after five attempts, dead-lettered with the error; see
