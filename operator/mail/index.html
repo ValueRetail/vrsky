@@ -2735,7 +2735,8 @@ address, before any lookup. An e-mail notification target fails with
 then one per 10 minutes) and the submitted address one of three (then one
 per 10 minutes), whichever address asks. Blocked requests get 429 and show
 up in <code>vrsky_auth_limited_total{endpoint="forgot_password"}</code>. The link
-works once and expires; using it signs every other session out.</p>
+works once and expires; using it signs every other session out and
+voids the user's other open reset links, as a password change does.</p>
 
 
 
