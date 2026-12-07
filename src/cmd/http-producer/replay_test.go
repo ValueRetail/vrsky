@@ -17,9 +17,10 @@ import (
 
 // Where a message ends up after the target refuses it (#734). A 401 or 403
 // is about the node's credential, and a URL no request can be built from
-// about its config: both are retried and then kept in the DLQ, so the
-// message can be replayed once the node is fixed. Any other 4xx is about the
-// message itself and is acked, as before.
+// about its config: both are kept in the DLQ, so the message can be replayed
+// once the node is fixed, and go there on the first attempt, since no retry
+// gets past them (#825). Any other 4xx is about the message itself and is
+// acked, as before.
 func TestHTTPProducer_RefusedMessageEndsInDLQOrIsAcked(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -31,14 +32,14 @@ func TestHTTPProducer_RefusedMessageEndsInDLQOrIsAcked(t *testing.T) {
 		want    string // in X-Vrsky-Last-Error
 		hits    int32  // requests the target gets
 	}{
-		{name: "401", status: http.StatusUnauthorized, wantDLQ: true, want: "upstream 401", hits: 5},
-		{name: "403", status: http.StatusForbidden, wantDLQ: true, want: "upstream 403", hits: 5},
-		// The OAuth path refreshes the token once per attempt; a 401 after
-		// that used to count as taken.
-		{name: "401 after the OAuth refresh", status: http.StatusUnauthorized, oauth: true, wantDLQ: true, want: "upstream 401", hits: 10},
+		{name: "401", status: http.StatusUnauthorized, wantDLQ: true, want: "upstream 401", hits: 1},
+		{name: "403", status: http.StatusForbidden, wantDLQ: true, want: "upstream 403", hits: 1},
+		// The OAuth path refreshes the token once; a 401 after that used to
+		// count as taken.
+		{name: "401 after the OAuth refresh", status: http.StatusUnauthorized, oauth: true, wantDLQ: true, want: "upstream 401", hits: 2},
 		{name: "URL no request can be built from", url: "http://host:80/%zz", wantDLQ: true, want: "cannot build request"},
 		// A node with no URL used to count as "not ours" and was acked.
-		{name: "no URL", url: "", wantDLQ: true, want: "destination refused"},
+		{name: "no URL", url: "", wantDLQ: true, want: "http node has no url"},
 		// So did a node whose mTLS client cannot be built; nothing is sent
 		// without the certificate.
 		{name: "mTLS cert that does not parse", status: http.StatusOK, tls: `{"cert":"not a cert","key":"not a key"}`, wantDLQ: true, want: "build mTLS client"},
@@ -91,7 +92,7 @@ func TestHTTPProducer_RefusedMessageEndsInDLQOrIsAcked(t *testing.T) {
 			h.Publish(t, env)
 
 			if tc.wantDLQ {
-				got := h.ExpectDLQ(t, 15*time.Second)
+				got := h.ExpectDLQOnAttempt(t, 15*time.Second, 1) // sdk.DeadLetter (#825)
 				if got.ID != env.ID || string(got.Payload) != string(env.Payload) {
 					t.Fatalf("DLQ holds %s %q, want %s with its payload", got.ID, got.Payload, env.ID)
 				}

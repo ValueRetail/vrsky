@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ type ProducerHarness struct {
 	opts    Options
 	nc      *nats.Conn
 	pub     *messaging.Publisher
-	dlqCh   chan *envelope.Envelope
+	dlqCh   chan dlqCopy
 	cancel  context.CancelFunc
 	done    chan error
 	cleanup func()
@@ -79,7 +80,7 @@ func NewProducerHarness(t *testing.T, p sdk.Producer, opts Options) *ProducerHar
 		opts:    opts,
 		nc:      nc,
 		pub:     messaging.NewPublisher(js),
-		dlqCh:   make(chan *envelope.Envelope, 16),
+		dlqCh:   make(chan dlqCopy, 16),
 		done:    make(chan error, 1),
 		cleanup: cleanup,
 	}
@@ -87,8 +88,13 @@ func NewProducerHarness(t *testing.T, p sdk.Producer, opts Options) *ProducerHar
 	// Capture anything dead-lettered.
 	if _, err := nc.Subscribe("vrsky.dlq.>", func(m *nats.Msg) {
 		if env, err := envelope.Unmarshal(m.Data); err == nil {
+			// -1 when the header is missing or not a number.
+			attempt, aerr := strconv.Atoi(m.Header.Get("X-Vrsky-Delivered"))
+			if aerr != nil {
+				attempt = -1
+			}
 			select {
-			case h.dlqCh <- env:
+			case h.dlqCh <- dlqCopy{env: env, attempt: attempt}:
 			default:
 			}
 		}
@@ -146,12 +152,37 @@ func (h *ProducerHarness) Publish(t *testing.T, env *envelope.Envelope) {
 // dead-lettered message (X-Vrsky-Last-Error) from vrsky.dlq.>.
 func (h *ProducerHarness) NATS() *nats.Conn { return h.nc }
 
+// dlqCopy is a dead-lettered envelope and the delivery attempt that sent it
+// there (its X-Vrsky-Delivered header).
+type dlqCopy struct {
+	env     *envelope.Envelope
+	attempt int
+}
+
 // ExpectDLQ waits for a dead-lettered envelope or fails after timeout.
 func (h *ProducerHarness) ExpectDLQ(t *testing.T, timeout time.Duration) *envelope.Envelope {
 	t.Helper()
 	select {
-	case env := <-h.dlqCh:
-		return env
+	case c := <-h.dlqCh:
+		return c.env
+	case <-time.After(timeout):
+		t.Fatalf("harness: expected a DLQ message within %s, got none", timeout)
+		return nil
+	}
+}
+
+// ExpectDLQOnAttempt is ExpectDLQ that also fails unless the message was
+// dead-lettered on delivery attempt attempt (X-Vrsky-Delivered): 1 for an
+// sdk.DeadLetter error on the first delivery, messaging.MaxDeliveryAttempts
+// for one that was retried until the attempts ran out.
+func (h *ProducerHarness) ExpectDLQOnAttempt(t *testing.T, timeout time.Duration, attempt int) *envelope.Envelope {
+	t.Helper()
+	select {
+	case c := <-h.dlqCh:
+		if c.attempt != attempt {
+			t.Errorf("harness: envelope %s dead-lettered on attempt %d, want %d", c.env.ID, c.attempt, attempt)
+		}
+		return c.env
 	case <-time.After(timeout):
 		t.Fatalf("harness: expected a DLQ message within %s, got none", timeout)
 		return nil
@@ -163,8 +194,8 @@ func (h *ProducerHarness) ExpectDLQ(t *testing.T, timeout time.Duration) *envelo
 func (h *ProducerHarness) ExpectNoDLQ(t *testing.T, window time.Duration) {
 	t.Helper()
 	select {
-	case env := <-h.dlqCh:
-		t.Fatalf("harness: expected no DLQ message, got envelope %s", env.ID)
+	case c := <-h.dlqCh:
+		t.Fatalf("harness: expected no DLQ message, got envelope %s", c.env.ID)
 	case <-time.After(window):
 	}
 }

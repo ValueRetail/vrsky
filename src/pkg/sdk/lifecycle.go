@@ -485,8 +485,9 @@ func dispatchConcurrencyFromEnv(logger *slog.Logger) int {
 
 // subscribeDispatch wires a durable JetStream subscription whose handler
 // unmarshals the envelope and calls deliver, mapping the SDK error classes
-// onto messaging's NAK/DLQ semantics: nil → ack; Permanent → ack+log (poison);
-// anything else → NAK, redelivered after the backoff step for the attempt
+// onto messaging's NAK/DLQ semantics: nil → ack; Permanent → ack+log (poison),
+// counted in vrsky_messages_dropped_total; DeadLetter → the DLQ on this
+// attempt; anything else → NAK, redelivered after the backoff step for the attempt
 // (RateLimited: at least its delay), then DLQ'd on the fifth failure.
 // streamDeliver, when non-nil, is used INSTEAD of deliver for envelopes whose
 // payload was offloaded — the object is handed over as a stream and never
@@ -522,6 +523,7 @@ func subscribeDispatch(js nats.JetStreamContext, durable string, res *Resources,
 			// Malformed payload will never parse — drop it (ack) rather than
 			// burn the retry budget.
 			logger.Error("drop unparseable envelope", "subject", msg.Subject, "error", err)
+			droppedCount.WithLabelValues(durable, dropUnparseable).Inc()
 			return nil
 		}
 
@@ -566,7 +568,8 @@ func subscribeDispatch(js nats.JetStreamContext, durable string, res *Resources,
 		span.SetStatus(codes.Error, derr.Error())
 		if IsPermanent(derr) {
 			logger.Warn("permanent error; dropping message", "envelope_id", env.ID, "error", derr)
-			return nil // ack — poison message
+			droppedCount.WithLabelValues(durable, dropPermanent).Inc()
+			return nil // ack — poison message; wins over DeadLetter
 		}
 		if IsConfigUnavailable(derr) {
 			// The worker couldn't tell whether, or how, to deliver. Say so
@@ -576,7 +579,9 @@ func subscribeDispatch(js nats.JetStreamContext, durable string, res *Resources,
 				"connection_id", env.IntegrationID, "tenant_id", env.TenantID,
 				"envelope_id", env.ID, "error", derr)
 		}
-		return derr // Retriable / bare → NAK with the backoff step; RateLimited → at least its delay; then DLQ
+		// DeadLetter → the DLQ now; Retriable / bare → NAK with the backoff
+		// step; RateLimited → at least its delay; then DLQ.
+		return derr
 	})
 	if err != nil {
 		return nil, err

@@ -187,18 +187,22 @@ func TestBearer_TokenIsNeverShown(t *testing.T) {
 }
 
 // A token written into the node instead of stored as a secret is refused, as
-// is auth_type bearer with no token. Nothing is sent, the message is retried
-// and then kept in the DLQ, and the error names the setting, never the value.
+// is auth_type bearer with no token. Nothing is sent, the message goes to the
+// DLQ at once (sdk.DeadLetter, #825), and the error names the setting, never
+// the value.
 func TestBearer_TokenWrittenIntoTheNodeIsRefused(t *testing.T) {
 	cases := []struct {
 		name  string
 		block string // the http block after "url"
 		want  string
+		// configRead: refused while the node's secrets are resolved, before
+		// the producer sees the node; ConfigUnavailable, retried as usual.
+		configRead bool
 	}{
 		{name: "inline token", block: `"auth_type":"bearer","token":%q`, want: "it must be stored as a secret (http.token_secret_id)"},
 		{name: "inline token beside a stored one", block: `"auth_type":"bearer","token":%q,"token_secret_id":"` + bearerSecretID + `"`, want: "http.token_secret_id"},
 		{name: "inline token, auth_type none", block: `"auth_type":"none","token":%q`, want: "http.token_secret_id"},
-		{name: "inline token as a placeholder", block: `"auth_type":"bearer","token":"{secret:` + bearerSecretID + `}"`, want: "http.token_secret_id"},
+		{name: "inline token as a placeholder", block: `"auth_type":"bearer","token":"{secret:` + bearerSecretID + `}"`, want: "http.token_secret_id", configRead: true},
 		{name: "inline token, mixed-case keys", block: `"Auth_Type":"bearer","Token":%q`, want: "it must be stored as a secret (http.token_secret_id)"},
 		{name: "bearer without a token", block: `"auth_type":"bearer"`, want: "has no token; set http.token_secret_id"},
 		{name: "bearer with an empty token", block: `"auth_type":"bearer","token":""`, want: "has no token"},
@@ -217,7 +221,11 @@ func TestBearer_TokenWrittenIntoTheNodeIsRefused(t *testing.T) {
 
 			err := p.Deliver(context.Background(), fanOutEnv(connID))
 			if err == nil || sdk.IsPermanent(err) || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Deliver = %v, want a retried error with %q", err, tc.want)
+				t.Fatalf("Deliver = %v, want a kept error with %q", err, tc.want)
+			}
+			if tc.configRead != sdk.IsConfigUnavailable(err) || !tc.configRead != sdk.IsDeadLetter(err) {
+				t.Errorf("Deliver = %v: ConfigUnavailable %v, DeadLetter %v; want ConfigUnavailable %v",
+					err, sdk.IsConfigUnavailable(err), sdk.IsDeadLetter(err), tc.configRead)
 			}
 			if got := target.seen(); len(got) != 0 {
 				t.Fatalf("target got %d requests, want none: the node's token is not usable", len(got))
@@ -242,10 +250,10 @@ func (l loggedProducer) Configure(ctx context.Context, res *sdk.Resources) error
 	return nil
 }
 
-// A 401 or 403 with a stored bearer follows #838's rule: retried on the usual
-// backoff, each attempt with the token, then kept in the DLQ. The DLQ copy's
-// X-Vrsky-Last-Error says why, without the token.
-func TestBearer_401And403AreRetriedThenDeadLettered(t *testing.T) {
+// A 401 or 403 with a stored bearer follows #838's rule, kept in the DLQ, and
+// since #825 goes there on the first attempt, which carried the token. The
+// DLQ copy's X-Vrsky-Last-Error says why, without the token.
+func TestBearer_401And403GoToTheDLQ(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			allowLocalTarget(t)
@@ -260,7 +268,7 @@ func TestBearer_401And403AreRetriedThenDeadLettered(t *testing.T) {
 			env := fanOutEnv(connID)
 			h.Publish(t, env)
 
-			if got := h.ExpectDLQ(t, 15*time.Second); got.ID != env.ID {
+			if got := h.ExpectDLQOnAttempt(t, 15*time.Second, 1); got.ID != env.ID {
 				t.Fatalf("DLQ holds %s, want %s", got.ID, env.ID)
 			}
 			var last error
@@ -273,8 +281,8 @@ func TestBearer_401And403AreRetriedThenDeadLettered(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("no X-Vrsky-Last-Error on the DLQ copy")
 			}
-			if n := hits.Load(); n != 5 {
-				t.Errorf("target got %d attempts, want 5 before the DLQ", n)
+			if n := hits.Load(); n != 1 {
+				t.Errorf("target got %d attempts, want 1 before the DLQ", n)
 			}
 			for _, a := range target.seen() {
 				if a != "Bearer "+fakeToken {

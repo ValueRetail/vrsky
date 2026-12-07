@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/ValueRetail/vrsky/pkg/configread"
+	"github.com/ValueRetail/vrsky/pkg/messaging"
 )
 
 // Error classification for connector Deliver/Evaluate/Convert results. The SDK
@@ -15,7 +16,13 @@ import (
 //   - Retriable(err)    → NAK; redelivered after 1 s, 5 s, 30 s and 2 min
 //                         (messaging.DefaultBackoff), then DLQs
 //   - Permanent(err)    → ack + log (poison message; retrying can't help).
-//                         Wins over RateLimited, whichever wraps the other
+//                         Counted in vrsky_messages_dropped_total. Wins over
+//                         DeadLetter and RateLimited, whichever wraps the other
+//   - DeadLetter(err)   → copied to the DLQ on this attempt, then acked: the
+//                         message is kept for a replay, but retrying it as it
+//                         is can't help (a node setting missing, a 401/403).
+//                         Wins over Retriable and RateLimited. In an
+//                         errors.Join only if every branch is DeadLetter
 //   - RateLimited(err, d) → like Retriable, but each wait is at least d
 //                         (d kept between 1 s and the largest step, 2 min)
 //   - any other error   → Retriable by default (safer than dropping)
@@ -33,6 +40,14 @@ type permanentError struct{ cause error }
 
 func (e *permanentError) Error() string { return e.cause.Error() }
 func (e *permanentError) Unwrap() error { return e.cause }
+
+type deadLetterError struct{ cause error }
+
+func (e *deadLetterError) Error() string { return e.cause.Error() }
+func (e *deadLetterError) Unwrap() error { return e.cause }
+
+// DeadLetterNow is how pkg/messaging reads it (messaging.IsDeadLetterNow).
+func (e *deadLetterError) DeadLetterNow() bool { return true }
 
 type rateLimitedError struct {
 	cause error
@@ -66,6 +81,23 @@ func Permanent(err error) error {
 	return &permanentError{cause: err}
 }
 
+// DeadLetter marks an error that no retry of the same message can get past,
+// though the message itself is fine: a node with a setting missing, a
+// credential the target refuses (401/403). The message is copied to the DLQ
+// on the attempt that returned it, with the error in X-Vrsky-Last-Error, and
+// acked, instead of failing the same way on every attempt first (#825). Once
+// the node is fixed, a retry from the DLQ delivers it. Permanent wins if
+// either wraps the other (the message is dropped); DeadLetter wins over
+// Retriable and RateLimited. In an errors.Join the message is dead-lettered
+// now only if every joined error is DeadLetter; otherwise it is retried as
+// usual, so a transient failure next to it still gets its retries.
+func DeadLetter(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &deadLetterError{cause: err}
+}
+
 // RateLimited marks an error caused by downstream throttling; `after` is how
 // long to wait before retrying. The SDK NAKs the message so that it comes back
 // after the larger of `after` and the backoff step for the attempt (1 s, 5 s,
@@ -88,6 +120,11 @@ func IsPermanent(err error) bool {
 	var pe *permanentError
 	return errors.As(err, &pe)
 }
+
+// IsDeadLetter reports whether err sends its message to the DLQ on this
+// attempt: err, or something it wraps, was marked DeadLetter (in an
+// errors.Join, every branch). It does not check Permanent, which wins.
+func IsDeadLetter(err error) bool { return messaging.IsDeadLetterNow(err) }
 
 // RetryAfter returns the delay from a RateLimited error, or (0, false).
 func RetryAfter(err error) (time.Duration, bool) {

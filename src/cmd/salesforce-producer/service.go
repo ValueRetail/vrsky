@@ -160,9 +160,12 @@ func (p *salesforceProducer) Configure(ctx context.Context, res *sdk.Resources) 
 // API job (#735); a record a Bulk job refuses or leaves unprocessed, and a job
 // that is not done within the poll bound (#760). Records that went in are
 // remembered, so the redelivery sends only the rest. A node with no object, or
-// an upsert with no external_id_field, is retried too, so the message can be
-// replayed once the node is fixed (#734). A non-JSON payload → sdk.Permanent.
-// A missing producer config for the connection is not an error.
+// an upsert with no external_id_field → sdk.DeadLetter: the DLQ at once, so
+// the message can be replayed once the node is fixed (#734, #825); with
+// several nodes, only if every failed node failed that way. 401/403 stay
+// retryable: Salesforce answers 403 for REQUEST_LIMIT_EXCEEDED too, which
+// passes. A non-JSON payload → sdk.Permanent. A missing producer config for
+// the connection is not an error.
 func (p *salesforceProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	connID := env.IntegrationID
 	if connID == "" {
@@ -236,10 +239,10 @@ func (r *writeResult) wrote(k writtenKey) {
 func (p *salesforceProducer) writeRecords(ctx context.Context, env *envelope.Envelope, t *sfTarget, records []map[string]any, res *writeResult) error {
 	cfg := t.cfg
 	if cfg.Object == "" {
-		// Not nil: an ack would drop the message. Retried, then the DLQ, for
-		// a replay once the node is fixed (#734).
-		p.logger.Error("Salesforce producer missing object; message not acked, will retry")
-		return errors.New("salesforce node has no object; set it on the node, then retry the message from the DLQ")
+		// Not nil: an ack would drop the message. The DLQ at once (no retry
+		// gets past it), for a replay once the node is fixed (#734, #825).
+		p.logger.Error("Salesforce producer missing object; message goes to the DLQ")
+		return sdk.DeadLetter(errors.New("salesforce node has no object; set it on the node, then retry the message from the DLQ"))
 	}
 	if cfg.APIVersion == "" {
 		cfg.APIVersion = defaultAPIVersion
@@ -249,10 +252,10 @@ func (p *salesforceProducer) writeRecords(ctx context.Context, env *envelope.Env
 		op = "insert"
 	}
 	if op == "upsert" && cfg.ExternalIDField == "" {
-		// Not nil: an ack would drop the message. A retry, then the DLQ, keeps
-		// it so it can be replayed once the node is fixed.
-		p.logger.Error("Salesforce upsert requires external_id_field", "object", cfg.Object)
-		return fmt.Errorf("salesforce upsert of %s has no external_id_field; set it on the node, then replay from the DLQ", cfg.Object)
+		// Not nil: an ack would drop the message. The DLQ at once keeps it so
+		// it can be replayed once the node is fixed (#825).
+		p.logger.Error("Salesforce upsert requires external_id_field; message goes to the DLQ", "object", cfg.Object)
+		return sdk.DeadLetter(fmt.Errorf("salesforce upsert of %s has no external_id_field; set it on the node, then replay from the DLQ", cfg.Object))
 	}
 	key := func(i int) writtenKey {
 		return writtenKey{

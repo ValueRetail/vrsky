@@ -14,9 +14,9 @@ import (
 )
 
 // A node with no url, or neither exchange nor queue, used to ack (drop) every
-// message. It is retried and then kept in the DLQ, so the message can be
-// replayed once the node is fixed (#734). A complete node still delivers once,
-// with no DLQ copy.
+// message. It is kept in the DLQ, so the message can be replayed once the node
+// is fixed (#734), and goes there on the first attempt (#825). A complete node
+// still delivers once, with no DLQ copy.
 func TestRabbitProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -68,7 +68,7 @@ func TestRabbitProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 				h.ExpectNoDLQ(t, time.Second)
 				return
 			}
-			got := h.ExpectDLQ(t, 15*time.Second)
+			got := h.ExpectDLQOnAttempt(t, 15*time.Second, 1) // sdk.DeadLetter: no retries first (#825)
 			if got.ID != env.ID || string(got.Payload) != `{"order":7}` {
 				t.Fatalf("DLQ holds %s %q, want %s with its payload", got.ID, got.Payload, env.ID)
 			}

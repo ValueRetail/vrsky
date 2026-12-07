@@ -52,6 +52,41 @@ func retryHint(err error) (time.Duration, bool) {
 	return best, found
 }
 
+// deadLetterNower is a handler error that asks for its message to go to the
+// DLQ on this delivery instead of being retried (sdk.DeadLetter, #825).
+type deadLetterNower interface{ DeadLetterNow() bool }
+
+// IsDeadLetterNow reports whether err asks for its message to be copied to the
+// DLQ on the delivery that returned it: an error in its chain has a method
+// DeadLetterNow() bool that returns true. In an errors.Join every branch has
+// to ask; one that does not (a transient failure on another node, say) keeps
+// the message on the normal retries. Typed nils end a chain, as in retryHint.
+func IsDeadLetterNow(err error) bool {
+	if err == nil || isNilPointer(err) {
+		return false
+	}
+	if d, ok := err.(deadLetterNower); ok && d.DeadLetterNow() {
+		return true
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() []error }:
+		n := 0
+		for _, c := range u.Unwrap() {
+			if c == nil {
+				continue
+			}
+			if !IsDeadLetterNow(c) {
+				return false
+			}
+			n++
+		}
+		return n > 0
+	case interface{ Unwrap() error }:
+		return IsDeadLetterNow(u.Unwrap())
+	}
+	return false
+}
+
 // isNilPointer reports whether e is a typed nil pointer held in a non-nil
 // error.
 func isNilPointer(e error) bool {

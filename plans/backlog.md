@@ -1474,7 +1474,7 @@ Last updated 2026-10-28.
     when it is unset, so `go test ./...` on a laptop goes red. Skip through
     the `testdb` helper like the other database tests. Found in #794. Filed as #785.
 
-201. **A way to dead-letter on the first attempt.** Since #734 a node with a
+201. ~~**A way to dead-letter on the first attempt.**~~ (#825) Since #734 a node with a
     setting missing, a template that cannot be rendered or a `401`/`403` is
     retried and then dead-lettered, so it is kept for a replay. Its five
     attempts fail the same way, about 2.5 minutes of retries (and slots) for
@@ -1483,7 +1483,7 @@ Last updated 2026-10-28.
     cut that out. Needs `pkg/sdk` and `pkg/messaging` (kept out of #734
     while #810 reworked them). Found in #734. Filed as #825.
 
-202. **Count dropped messages.** A message acked with `sdk.Permanent`
+202. ~~**Count dropped messages.**~~ (#825) A message acked with `sdk.Permanent`
     (a payload that is not JSON, a `4xx` the target gives about the record)
     leaves only a Warn log line; `vrsky_dlq_messages_total` does not see it.
     A `vrsky_messages_dropped_total{worker,connection_id}` counter next to the
@@ -2012,6 +2012,18 @@ Last updated 2026-10-28.
     One option: make the write skip a row stopped since the start began,
     the way the API's `MarkConnectionRunning` skips a newer error. Found
     in the review of #822. Now issue #937.
+
+264. **Count the HTTP destination's per-node drops.** A `4xx` other than
+    `401`/`403`/`429` is a per-node nil in `sendHTTPRequest` (so the fan-out
+    skip set marks the node done), not `sdk.Permanent`, so
+    `vrsky_messages_dropped_total` from #825 does not see it. The SDK would
+    need a way for a connector to report a drop it acks itself, with a
+    bounded reason. Found in #825.
+
+265. **No alert on `vrsky_messages_dropped_total`.** #825 added the counter
+    and documented it; nothing in `infrastructure/prometheus-rules.yml`
+    watches it. A rate rule per `connector` (warning, platform targets like
+    `DLQGrowing`) would make silent drops visible. Found in #825.
 
 ## Human
 

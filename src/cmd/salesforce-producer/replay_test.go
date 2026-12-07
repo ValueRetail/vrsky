@@ -18,9 +18,10 @@ import (
 
 // Where a message ends up when it cannot be written (#734). A node with no
 // object used to ack (drop) every message; like an upsert with no
-// external_id_field it is retried and then kept in the DLQ, so the message
-// can be replayed once the node is fixed. A payload that is not JSON is about
-// the message itself and is still acked with no DLQ copy.
+// external_id_field it is kept in the DLQ, so the message can be replayed once
+// the node is fixed, and goes there on the first attempt (#825). A payload
+// that is not JSON is about the message itself and is still acked with no DLQ
+// copy.
 func TestSalesforceProducer_ConfigErrorEndsInDLQ(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -77,7 +78,7 @@ func TestSalesforceProducer_ConfigErrorEndsInDLQ(t *testing.T) {
 			h.Publish(t, env)
 
 			if tc.wantDLQ {
-				got := h.ExpectDLQ(t, 15*time.Second)
+				got := h.ExpectDLQOnAttempt(t, 15*time.Second, 1) // sdk.DeadLetter: no retries first (#825)
 				if got.ID != env.ID || string(got.Payload) != tc.payload {
 					t.Fatalf("DLQ holds %s %q, want %s with its payload", got.ID, got.Payload, env.ID)
 				}

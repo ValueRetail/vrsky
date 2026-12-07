@@ -18,7 +18,9 @@ import (
 // comes back after the next step of the backoff schedule (see retryWait);
 // after MaxDeliveryAttempts the message moves to the DLQ. An error that asks
 // for a longer wait (it, or an error in its tree, has a method
-// RetryDelay() time.Duration, as sdk.RateLimited's does) gets that wait.
+// RetryDelay() time.Duration, as sdk.RateLimited's does) gets that wait. An
+// error that asks to be dead-lettered now (IsDeadLetterNow, as sdk.DeadLetter's
+// does) is copied to the DLQ on the delivery that returned it.
 // A panic is recovered and handled as a returned error, the last delivery
 // included (#811).
 type Handler func(ctx context.Context, msg *nats.Msg) error
@@ -801,8 +803,9 @@ func (s *Subscriber) dispatch(h heldMsg) {
 
 	// Handler failed (an error or a panic, #811). On the last delivery copy
 	// the message to the DLQ: nats-server makes no delivery past MaxDeliver,
-	// so a NAK here would never bring it back.
-	if meta != nil && int(meta.NumDelivered) >= MaxDeliveryAttempts {
+	// so a NAK here would never bring it back. An error that can never pass
+	// on a retry (sdk.DeadLetter) goes there on this delivery (#825).
+	if meta != nil && (int(meta.NumDelivered) >= MaxDeliveryAttempts || IsDeadLetterNow(err)) {
 		s.deadLetter(m, meta, err, stopHB)
 		return
 	}
@@ -857,6 +860,10 @@ var dlqRetryWaits = [DLQPublishAttempts - 1]time.Duration{500 * time.Millisecond
 // server's MAX_DELIVERIES advisory) and stays in VRSKY_DATA until that ages
 // it out; the error log names its stream sequence, and
 // vrsky_dlq_publish_failed_total counts it.
+//
+// A message dead-lettered before its last delivery (sdk.DeadLetter, #825)
+// whose copy fails is retried instead, on the backoff: nats-server would
+// redeliver it anyway, and the next attempt tries the DLQ again.
 func (s *Subscriber) deadLetter(m *nats.Msg, meta *nats.MsgMetadata, err error, stopHB func()) {
 	tenantID, connID := parseSubject(m.Subject)
 	headers := nats.Header{}
@@ -886,6 +893,15 @@ func (s *Subscriber) deadLetter(m *nats.Msg, meta *nats.MsgMetadata, err error, 
 		time.Sleep(wait)
 	}
 	stopHB()
+	last := int(meta.NumDelivered) >= MaxDeliveryAttempts
+	if pubErr != nil && !last {
+		s.opts.Logger.Warn("Could not copy the message to the DLQ; retrying the delivery",
+			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
+			"stream_seq", meta.Sequence.Stream, "delivered", meta.NumDelivered,
+			"dlq_attempts", DLQPublishAttempts, "error", pubErr)
+		s.retry(m, meta, err)
+		return
+	}
 	if pubErr != nil {
 		dlqPublishFailedCount.WithLabelValues(connID, s.opts.DurableName).Inc()
 		s.opts.Logger.Error("Could not copy the message to the DLQ; it is left unacked and stays only in "+meta.Stream,
@@ -899,6 +915,7 @@ func (s *Subscriber) deadLetter(m *nats.Msg, meta *nats.MsgMetadata, err error, 
 	s.opts.Logger.Warn("Message moved to DLQ",
 		"durable", s.opts.DurableName,
 		"delivered", meta.NumDelivered,
+		"dead_letter_now", !last,
 		"last_error", safeurl.Detail(err))
 	_ = m.Ack()
 }

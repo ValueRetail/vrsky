@@ -77,8 +77,10 @@ Config bullets:
   instance are valid before deploying.
 - **Failed deliveries.** A payload that is not JSON is dropped (logged, not
   dead-lettered). A node with no `object` (#734) and an `upsert` node with no
-  `external_id_field` (#765) fail every delivery with an error that says so,
-  so their messages end in the DLQ and can be replayed once the node is fixed.
+  `external_id_field` (#765) fail with an error that says so, and their
+  messages go to the DLQ on the first attempt (#825), to be replayed once the
+  node is fixed. A `401` or `403` is still retried first: Salesforce answers
+  `403` for an exceeded API limit too, which passes.
   Wait 5 minutes after the fix before the retry: the worker keeps a
   connection's config that long. Everything else
   is retried and, after five attempts, dead-lettered with the error; see

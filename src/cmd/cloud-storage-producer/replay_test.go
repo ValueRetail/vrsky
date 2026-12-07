@@ -15,9 +15,10 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
 
-// A node with no bucket used to ack (drop) every message. It is retried and
-// then kept in the DLQ, so the message can be replayed once the node is fixed
-// (#734). A complete node still uploads once, with no DLQ copy.
+// A node with no bucket used to ack (drop) every message. It is kept in the
+// DLQ, so the message can be replayed once the node is fixed (#734), and goes
+// there on the first attempt (#825). A complete node still uploads once, with
+// no DLQ copy.
 func TestCloudProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -69,7 +70,7 @@ func TestCloudProducer_IncompleteNodeEndsInDLQ(t *testing.T) {
 				h.ExpectNoDLQ(t, time.Second)
 				return
 			}
-			got := h.ExpectDLQ(t, 15*time.Second)
+			got := h.ExpectDLQOnAttempt(t, 15*time.Second, 1) // sdk.DeadLetter: no retries first (#825)
 			if got.ID != env.ID || string(got.Payload) != `{"id":"42"}` {
 				t.Fatalf("DLQ holds %s %q, want %s with its payload", got.ID, got.Payload, env.ID)
 			}

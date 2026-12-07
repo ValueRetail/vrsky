@@ -195,13 +195,13 @@ encrypted tenant secret and the node keeps only `http.token_secret_id`:
 - A token written into the node (`http.token`) is refused: when the
   connection starts, and again by the producer, which then sends nothing to
   that node. So is `auth_type` `"bearer"` without a `token_secret_id`. The
-  error names the setting, never the value. Such a message is retried and
-  then dead-lettered, so it can be replayed after the fix.
+  error names the setting, never the value. Such a message goes to the DLQ on
+  its first attempt (#825), so it can be replayed after the fix.
 - The token is never written to the log, the activity feed or the DLQ copy's
   `X-Vrsky-Last-Error`. A target that echoes the request headers back in its
   answer gets the token masked (`*`) in the activity feed's response
   preview.
-- A `401` or `403` is retried and then dead-lettered, like any credential
+- A `401` or `403` goes to the DLQ on its first attempt, like any credential
   error (below).
 - The worker keeps a connection's config, token included, for 5 minutes. After
   a new token is deployed, the old one can be sent for up to that long;
@@ -248,20 +248,22 @@ instead (#774):
 Hitting any of them is a timeout like the one above: retried, then
 dead-lettered. None of them is a node setting.
 
-A `401` or `403` is retried too, so a bad credential means 5 attempts per
-message, each sending it. With OAuth every attempt forces a token refresh,
-about 5 refreshes per message, so a burst of messages can hit the identity
-provider or lock out a basic-auth account. A `403` from a WAF or from
-per-record authorization is retried and dead-lettered the same way.
+A `401` or `403` is not retried (#825): one request per message, with OAuth
+one token refresh, and the message is in the DLQ. A `403` from a WAF or from
+per-record authorization goes there the same way, as does a `401` from an
+identity provider that was briefly wrong; retry those from the DLQ.
 
 A `5xx`, a `429`, a network error and a failure to get an OAuth token are
-retried on the usual backoff and then dead-lettered with the payload. So is a
+retried on the usual backoff and then dead-lettered with the payload. A
 `401` or `403` (a wrong or expired credential; with OAuth, one still refused
-after the one token refresh), and a node the request cannot be built for: no
-`url`, a URL the request cannot be built from, or a `tls` certificate or key
-that does not parse (nothing is sent to that node then). Fix the node, wait
+after the one token refresh), and a node the request cannot be built for (no
+`url`, a URL the request cannot be built from, a `tls` certificate or key
+that does not parse, a bearer token that cannot be used; nothing is sent to
+that node then) go to the DLQ on the first attempt instead. With several
+nodes that happens only when every failing node failed that way; a node that
+is down keeps the message on the usual retries. Fix the node, wait
 5 minutes (the worker keeps a connection's config that long), and retry the
-message from the DLQ (#734). Any other answer below `500` (so every other
+message from the DLQ (#734, #825). Any other answer below `500` (so every other
 `4xx`: `400`, `404`, `422`, ...) is logged, shown in the activity feed and
 acked: the target refused the message itself, and it is dropped, not
 dead-lettered. Which errors reach the DLQ for every destination is in the

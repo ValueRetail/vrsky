@@ -13,7 +13,7 @@
 //	    return nil
 //	}
 //	func (p *myProducer) Deliver(ctx context.Context, env *sdk.Envelope) error {
-//	    // deliver env to the outside world; return nil / sdk.Retriable / sdk.Permanent
+//	    // deliver env to the outside world; return nil / sdk.Retriable / sdk.DeadLetter / sdk.Permanent
 //	    return nil
 //	}
 //

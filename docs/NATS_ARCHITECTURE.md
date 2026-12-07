@@ -327,16 +327,27 @@ handler returns an error, delivery = 5   → copy to vrsky.dlq.<tenant>.pipeline
   the DLQ publish fails                  → tried 3 times in all (500 ms, then 2 s apart),
                                            then left unacked, logged and counted
                                            (see "When the DLQ copy fails")
+the error asks to be dead-lettered now,  → the same DLQ copy on this delivery
+  any delivery (sdk.DeadLetter)            (X-Vrsky-Delivered: n), then Ack
+  the DLQ publish fails before delivery 5 → NakWithDelay as for an error; the
+                                           next delivery tries the DLQ again
 handler panics                           → as for an error, on every delivery
                                            (X-Vrsky-Last-Error: "handler panicked: …")
 ```
 
 SDK connectors don't call this directly. The SDK runner maps `Deliver`'s
-result onto it: nil acks, `sdk.Permanent` acks and drops (logged, never
-dead-lettered), anything else is returned and so NAK'd
-(`pkg/sdk/lifecycle.go`). `sdk.RateLimited(err, d)` is the error that asks
-for a delay; `sdk.Permanent` wins if either wraps the other, and in an
-`errors.Join` the largest delay wins.
+result onto it: nil acks, `sdk.Permanent` acks and drops (logged, counted in
+`vrsky_messages_dropped_total`, never dead-lettered), anything else is
+returned and so NAK'd (`pkg/sdk/lifecycle.go`). `sdk.RateLimited(err, d)` is
+the error that asks for a delay; in an `errors.Join` the largest delay wins.
+`sdk.DeadLetter(err)` asks for the DLQ now (#825): the subscriber reads it
+through `messaging.IsDeadLetterNow`, which looks for a `DeadLetterNow() bool`
+method in the error's chain, and in an `errors.Join` needs every branch to
+ask, so one node's transient failure keeps the message on its retries. The
+order is `sdk.Permanent` (wins if either wraps the other), then
+`sdk.DeadLetter`, then `sdk.RateLimited` and plain errors. A dead-letter-now
+message is settled like a last delivery: its heartbeat stops, its lane moves
+on, and it never takes a place among the waiting messages below.
 
 #### How the delay is sent (#794)
 
@@ -507,7 +518,10 @@ other subscriber and was handled twice.
 ### Dead Letter Queue
 
 A message that fails five deliveries (`MaxDeliveryAttempts`; redelivered after
-1 s, 5 s, 30 s and 2 min, or at once over the cap above) is dead-lettered:
+1 s, 5 s, 30 s and 2 min, or at once over the cap above) is dead-lettered. So
+is one whose error is `sdk.DeadLetter`, on the delivery that returned it: a
+destination node with a setting missing, or a `401`/`403` from the HTTP
+destination (#825). Either way:
 
 1. The message is copied to the `VRSKY_DLQ` stream with the last error and
    the attempt count, and acked on the data stream. A handler that panics
@@ -524,8 +538,11 @@ A message that fails five deliveries (`MaxDeliveryAttempts`; redelivered after
    discard it.
 
 A destination that returns `sdk.Permanent` is not retried at all: the message
-is acked and dropped, and never reaches the DLQ. Which errors each destination
-marks permanent is in the
+is acked and dropped, and never reaches the DLQ.
+`vrsky_messages_dropped_total{connector, reason}` counts those drops
+(`reason="permanent"`) and the envelopes that don't parse
+(`reason="unparseable_envelope"`). Which errors each destination marks
+permanent, and which dead-letter at once, is in the
 [operator troubleshooting guide](operator/troubleshooting.md#which-failed-messages-reach-the-dlq).
 
 ---
