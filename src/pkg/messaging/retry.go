@@ -87,7 +87,7 @@ func retryWait(backoff []time.Duration, ackWait time.Duration, delivered uint64,
 // server may still hold delays from before, and during a rolling update the
 // old and the new pods each have their own caps, so together they can still
 // fill every slot of a shared durable for a while. A durable-wide bound is
-// #813. Not safe for concurrent use; only the dispatch loop touches it.
+// #813. Not safe for concurrent use: the subscriber guards it with delayedMu.
 type delayedSet struct {
 	bySeq  map[uint64]delayedEntry
 	byConn map[string]int
@@ -163,13 +163,16 @@ func (s *Subscriber) retry(m *nats.Msg, meta *nats.MsgMetadata, err error) {
 	tenantID, connID := parseSubject(m.Subject)
 	wait, nak := retryWait(s.opts.Backoff, s.opts.AckWait, meta.NumDelivered, err)
 	now := time.Now()
+	s.delayedMu.Lock()
 	ok, held := s.delayed.add(meta.Sequence.Stream, tenantID+"."+connID, now.Add(wait), now,
 		s.opts.MaxDelayed, s.opts.MaxDelayedPerConnection)
+	waiting := s.delayed.len()
+	s.delayedMu.Unlock()
 	if !ok {
 		retryUndelayedCount.WithLabelValues(s.opts.DurableName).Inc()
 		s.opts.Logger.Warn("Handler error, retrying at once: too many messages waiting out a retry delay",
 			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
-			"attempt", meta.NumDelivered, "waiting", s.delayed.len(), "waiting_for_connection", held,
+			"attempt", meta.NumDelivered, "waiting", waiting, "waiting_for_connection", held,
 			"error", err)
 		_ = m.Nak()
 		return
