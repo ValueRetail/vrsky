@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/messaging"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 )
 
@@ -141,9 +142,12 @@ func dispatchEnvelope(
 	// redelivered rather than delivered empty. Offloaded payloads held in
 	// memory at once stay within the rehydrate cap, however many messages run
 	// at once (#778); an inline one is small (under the inline threshold) and
-	// needs no share.
+	// needs no share. The budget is first come, first served, so a payload
+	// near the cap holds up the smaller ones behind it: the wait happens
+	// outside the dispatch slot, or a few of them would take every slot and
+	// stall the inline messages of every other connection.
 	if w := bufferWeight(env.PayloadSize, res.rehydrateMaxBytes); env.PayloadRef != "" && res.buffered != nil && w > 0 {
-		if err := res.buffered.Acquire(ctx, w); err != nil {
+		if err := messaging.WaitOutsideSlot(ctx, func() error { return res.buffered.Acquire(ctx, w) }); err != nil {
 			return false, fmt.Errorf("wait for buffer budget: %w", err)
 		}
 		defer res.buffered.Release(w)

@@ -129,6 +129,36 @@ type Subscriber struct {
 	slots    chan struct{}
 	settled  chan struct{}
 	handlers sync.WaitGroup
+
+	// handlerCtx is the context handlers run under. With Concurrency > 1 it
+	// carries the slots, so a handler can wait outside its slot
+	// (WaitOutsideSlot).
+	handlerCtx context.Context
+
+	// progress sends one heartbeat; m.InProgress unless a test replaces it.
+	progress func(*nats.Msg) error
+}
+
+// slotsKey is the context key under which a concurrent subscriber's handler
+// finds its dispatch slots.
+type slotsKey struct{}
+
+// WaitOutsideSlot runs wait, a wait for something other than the work itself
+// (a memory budget, say), without holding the caller's dispatch slot, so
+// other connections' messages can use the slot meanwhile. The slot is taken
+// back before it returns, waiting for one if need be. Call it only from the
+// handler's own goroutine, with the context the handler was given; with a
+// serial subscriber, or any other context, it just runs wait. The message
+// stays in flight (heartbeated) and keeps its place in its connection's lane
+// throughout (#778).
+func WaitOutsideSlot(ctx context.Context, wait func() error) error {
+	slots, _ := ctx.Value(slotsKey{}).(chan struct{})
+	if slots == nil {
+		return wait()
+	}
+	<-slots
+	defer func() { slots <- struct{}{} }()
+	return wait()
 }
 
 // lane is the queue of one connection's messages: received, heartbeated,
@@ -263,6 +293,7 @@ func Subscribe(js nats.JetStreamContext, opts SubscriberOpts, h Handler) (*Subsc
 		s.lanes = map[string]*lane{}
 		s.slots = make(chan struct{}, opts.Concurrency)
 		s.settled = make(chan struct{}, 1)
+		s.handlerCtx = context.WithValue(context.Background(), slotsKey{}, s.slots)
 		go s.loopConcurrent()
 	} else {
 		go s.loop()
@@ -687,9 +718,13 @@ func (s *Subscriber) startHeartbeat(m *nats.Msg) func() {
 			case <-stop:
 				return
 			case <-t.C:
-				// Best-effort: if the message is already terminal (acked/nakked)
-				// or the connection is gone, stop heartbeating.
-				if err := m.InProgress(); err != nil {
+				// Best-effort. An error that will not go away (the message
+				// already settled, the connection closed) ends the heartbeat;
+				// any other (a full reconnect buffer, say) costs this tick
+				// only. A message can wait minutes in its lane, and one that
+				// lost its heartbeat would come back into this subscriber's
+				// own fetch and be handled twice (#778).
+				if err := s.sendProgress(m); err != nil && heartbeatOver(err) {
 					return
 				}
 			}
@@ -702,6 +737,28 @@ func (s *Subscriber) startHeartbeat(m *nats.Msg) func() {
 			<-done
 		})
 	}
+}
+
+func (s *Subscriber) sendProgress(m *nats.Msg) error {
+	if s.progress != nil {
+		return s.progress(m)
+	}
+	return m.InProgress()
+}
+
+// heartbeatOver reports whether an InProgress error means no later heartbeat
+// can succeed either.
+func heartbeatOver(err error) bool {
+	for _, end := range []error{
+		nats.ErrMsgAlreadyAckd, nats.ErrMsgNotBound, nats.ErrMsgNoReply,
+		nats.ErrCantAckIfConsumerAckNone, nats.ErrConnectionClosed,
+		nats.ErrConnectionDraining, nats.ErrInvalidConnection, nats.ErrBadSubject,
+	} {
+		if errors.Is(err, end) {
+			return true
+		}
+	}
+	return false
 }
 
 // receive takes a message the subscriber was just given: it is back from a
@@ -763,7 +820,11 @@ func (s *Subscriber) runHandler(m *nats.Msg) (status string, err error) {
 			status, err = "panic", fmt.Errorf("handler panicked: %v", r)
 		}
 	}()
-	if err := s.handler(context.Background(), m); err != nil {
+	ctx := s.handlerCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.handler(ctx, m); err != nil {
 		return "error", err
 	}
 	return "ok", nil

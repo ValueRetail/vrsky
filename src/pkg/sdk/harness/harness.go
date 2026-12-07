@@ -11,6 +11,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
@@ -31,6 +32,10 @@ type Options struct {
 	// (sdk.WithDispatchConcurrency; 1 is serial). Unset: the SDK default, or
 	// WORKER_DISPATCH_CONCURRENCY. The consumer harness ignores it.
 	DispatchConcurrency int
+
+	// PayloadStore, when set, is the producer harness's large-payload store
+	// (sdk.WithPayloadStore), for tests that publish offloaded envelopes.
+	PayloadStore objectstore.ObjectStore
 }
 
 func (o *Options) withDefaults() {
@@ -95,6 +100,9 @@ func NewProducerHarness(t *testing.T, p sdk.Producer, opts Options) *ProducerHar
 	runOpts := []sdk.RunOption{sdk.WithNATSConn(nc), sdk.WithoutHealthServer()}
 	if opts.DB != nil {
 		runOpts = append(runOpts, sdk.WithDB(opts.DB))
+	}
+	if opts.PayloadStore != nil {
+		runOpts = append(runOpts, sdk.WithPayloadStore(opts.PayloadStore))
 	}
 	if len(opts.Backoff) > 0 {
 		runOpts = append(runOpts, sdk.WithDispatchBackoff(opts.Backoff...))
