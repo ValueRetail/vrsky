@@ -3556,6 +3556,46 @@ consumers use it, and each is tested against the same failures
 (<code>pkg/safeurl/safeurltest</code>). <code>RedactURL</code> also shows nothing for a URL like <code>http://apikey:1234?secret@host</code>
 (an "@" in the query with no path before it), since a password with "?" in it
 parses that way; with a path (<code>/x?email=a@b</code>) the query is shown.</p>
+<p>In the places listed below, an error that reaches a tenant as text goes
+through <code>safeurl.TenantText(err)</code> (#819). It keeps the connector's own words and
+replaces each transport error in the chain (<code>*url.Error</code>, <code>*net.OpError</code>,
+<code>*net.DNSError</code>, a TLS certificate error), wrapped with <code>%w</code> at any depth or
+in an <code>errors.Join</code>, by its <code>UserMessage</code> text: "visma post invoice:
+connection refused". A <code>*url.Error</code> from parsing becomes "URL is not valid",
+since it quotes the URL, password included, and a <code>*net.AddrError</code> "address
+is not valid: missing port in address" (the library's reason, not the
+address). If a wrapper rewords its cause so
+the cause's text is not in the message, only the fixed texts are shown. As a
+backstop for text flattened with <code>%v</code> before it got there, any URL left in
+the message keeps scheme, host and path (userinfo as <code>xxxxx</code>, no query or
+fragment) and any IPv4 address, or IPv6 address in brackets, becomes
+<code>[address]</code>. A host name the tenant
+configured stays, since it is theirs. None of these functions panics on a
+typed nil in the chain (a nil <code>*url.Error</code> returned as an error): the
+dead-letter path calls them outside the handler's recover. The server log gets <code>safeurl.Detail</code>
+(<code>TenantTextLogged</code> does both). Where it applies:</p>
+<ul>
+<li>A dead-lettered message's <code>X-Vrsky-Last-Error</code> header, for every producer,
+  filter and converter at once: <code>pkg/messaging</code> builds the header from
+  <code>TenantText</code> on the last delivery's error, and logs the detail, as its
+  retry log lines do (<code>pkg/sdk/dlq_lasterror_test.go</code>). The HTTP producer's
+  own error text names the URL without its query. Copies dead-lettered
+  before #819 keep the raw header until they are purged or age out.</li>
+<li>The error events of the HTTP producer, the DB producer and the database
+  consumer.</li>
+<li>The test-connection, sample-data and schema-discovery answers of the
+  cloud-storage, database, Kafka, RabbitMQ, SFTP and Salesforce consumers,
+  and the DB producer's test connection.
+  Their dial errors name the address a host resolved to, an AMQP URL that
+  does not parse comes back quoted with its password, and a failed token
+  fetch names this platform's own token service.</li>
+</ul>
+<p>The poll loops of the Sitoo, API, Visma, Brightpearl, SAP S/4HANA and Business
+Central consumers write a failed fetch to the server log only (no connection
+status or event), with <code>safeurl.Detail</code>; the API consumer also names its
+endpoint with <code>safeurl.LogURL</code> (scheme, host and path).</p>
+<p>Not yet covered: the data-converter, data-filter and remote-agent error
+events (backlog 260).</p>
 <p>Used so far:</p>
 <ul>
 <li>The Sitoo consumer and producer (<a href="../connectors/sitoo/#the-base-url">Sitoo</a>),
