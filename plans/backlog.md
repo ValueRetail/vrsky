@@ -1986,14 +1986,14 @@ Last updated 2026-10-28.
     events carry `err.Error()`. A payload-store or NATS error can name this
     platform's own object-store URL and service addresses. Route them
     through `safeurl.TenantText` (with `safeurl.Detail` in the log), as
-    #819 did for the HTTP and DB producers. Found in #819.
+    #819 did for the HTTP and DB producers. Found in #819. Now issue #931.
 
 261. **The API consumer puts the full endpoint URL in `envelope.Source`.**
     `publishToNATS` stores the request URL, query included, and a key in
     the query (the `params` field) travels with every message: into the
     DLQ copy, the sample-data preview and any destination that forwards
     the envelope. Store `safeurl.LogURL(url)` (scheme, host and path)
-    instead, or the endpoint path alone. Found in #819.
+    instead, or the endpoint path alone. Found in #819. Now issue #932.
 
 ## Human
 
