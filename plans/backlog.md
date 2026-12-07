@@ -1951,7 +1951,7 @@ Last updated 2026-10-28.
     verification tokens. If both run for one user at once, Postgres aborts
     one with a deadlock and it answers 500. Lock the user row first in the
     verification, as the password reset does since #786. Found in the #786
-    review.
+    review. Now issue #923.
 
 ## Human
 
