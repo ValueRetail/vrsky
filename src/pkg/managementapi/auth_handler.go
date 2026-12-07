@@ -647,8 +647,14 @@ func (h *Handler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Soft-delete user and invalidate all sessions
+	// Delete the user, their sessions and the workspaces they created
 	if err := h.repo.DeleteUser(ctx, user.ID); err != nil {
+		if errors.Is(err, ErrLastOwner) {
+			h.logAuthEvent(ctx, r, &user.ID, user.Email, "account_deleted", "failed", stringPtr("last owner of a workspace"))
+			_ = writeError(w, http.StatusConflict, "LastOwner",
+				"you are the last owner of a workspace; promote another owner or delete the workspace first", nil)
+			return
+		}
 		_ = writeError(w, http.StatusInternalServerError, "DatabaseError", "failed to delete account", nil)
 		return
 	}

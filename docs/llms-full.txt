@@ -218,8 +218,10 @@ icon). From here you can:
     and follow the link you receive.
 
 !!! warning "Deleting your account can't be undone"
-    Deleting your account is permanent. If you're the last owner of a workspace,
-    sort out ownership before you delete your account.
+    Deleting your account is permanent. Workspaces you created are deleted with
+    it, along with their members' access. If you're the only owner of a
+    workspace someone else created, VRSky refuses to delete your account until
+    you promote another owner or delete that workspace.
 
 ## Where to go next
 

@@ -1889,7 +1889,7 @@ Last updated 2026-10-28.
     are refused there) instead of to Retailhero. Refuse that topology when
     the connection starts. Found in the #898 review. Now issue #906.
 
-249. **Account deletion skips the owner guard and has no transaction.**
+249. ~~**Account deletion skips the owner guard and has no transaction.**~~
     `DeleteUser` (`DELETE /api/v1/auth/me`) runs six statements outside a
     transaction and ignores the errors of four of them. It deletes the
     user's `user_tenant_roles` rows without the last-owner check, so a user
@@ -1897,7 +1897,8 @@ Last updated 2026-10-28.
     not `tenants.owner_id`) leaves it with no owner, and a failure partway
     leaves a half-deleted account. Do it in one transaction, take
     `lockTenantRoles` (#776) for each membership, refuse with 409 where the
-    user is the last owner. Found in #776. Now issue #912.
+    user is the last owner. Found in #776. Now issue #912 (done in the PR
+    that closes it).
 
 250. **OIDC first sign-in creates the user and links it in two
     statements.** `findOrProvisionOIDCUser` calls `CreateUser` and then
@@ -1923,6 +1924,26 @@ Last updated 2026-10-28.
     Readers check `IsRevoked`, so nothing uses them, but they should not be
     stored: make the grant update conditional and skip the secret writes
     when it matches nothing. Found in #776. Now issue #915.
+
+253. **Account deletion fails for anyone whose workspace has a
+    provisioning job.** `provisioning_jobs.tenant_id` and both tenant
+    columns of `tenant_data_access_log` reference `tenants` without
+    `ON DELETE CASCADE`, so deleting a created workspace that has such rows
+    fails. Before #912 that left a half-deleted account; now the whole
+    deletion rolls back with a 500. Add the cascades in a migration
+    (`agent:needs-human`: changes what a delete removes). Found in #912. Now issue #917.
+
+254. **The UI swallows a failed account deletion.** `Header.tsx` catches
+    any error from `deleteAccount()` and does nothing, so the new 409
+    `LastOwner` (and any 500) leaves the user with no message. Show the
+    API's message. Found in #912. Now issue #918.
+
+255. **The `account_deleted` success row never reaches the security log.**
+    `DeleteAccount` writes it after the user row is gone, with the deleted
+    user's id, and `auth_audit_log.user_id` references `users`, so the
+    insert fails and only a warning is logged. Write it with no user id
+    (keeping the email), or inside the deletion transaction before the
+    user delete so `ON DELETE SET NULL` keeps it. Found in the #912 review. Now issue #919.
 
 ## Human
 
@@ -1962,3 +1983,10 @@ Last updated 2026-10-28.
     (#753, #890, done: Ludvik ran the one-time `kubectl patch` from
     `docs/operator/install.md` on 2026-12-02, after #890's deploy created
     the `worker-aux-token` Secret.)
+15. **Decide what deleting an account does to the workspaces it
+    created.** Today `DeleteUser` hard-deletes every tenant whose
+    `owner_id` is the user, with all its data and every other member's
+    access, even when someone else is also an owner (kept as it was in
+    #912). Options: hand the workspace to another owner, refuse like the
+    last-owner guard does, or keep deleting with a clearer warning. Once
+    decided, an agent can build it. Now issue #920.
