@@ -26,6 +26,7 @@ import {
   buildReverseAdjacencyList,
   getReachableNodes,
   getNodesReachingTarget,
+  ONE_NODE_OUTPUTS,
 } from './validation'
 
 // =============================================================================
@@ -778,5 +779,60 @@ describe('validatePipelineConnections', () => {
       expect(result.errors.some((e) => e.includes('Cycle detected'))).toBe(true)
       expect(result.errors.some((e) => e.includes('->'))).toBe(true)
     })
+  })
+})
+
+// =============================================================================
+// One output per vendor kind (#945)
+// =============================================================================
+
+describe('validatePipelineConnections: one output per vendor kind', () => {
+  // input -> each output, every output configured as the given kind.
+  function fanOut(kinds: string[]) {
+    const input = createNode('in', 'input', 'Webhook')
+    input.data.config = { type: 'http' }
+    const outputs = kinds.map((kind, i) => {
+      const out = createNode(`o${i + 1}`, 'output', `Out ${i + 1}`)
+      out.data.config = { type: kind, [kind]: {} }
+      return out
+    })
+    return validatePipelineConnections(
+      [input, ...outputs],
+      outputs.map((o) => createEdge('in', o.id))
+    )
+  }
+
+  it.each([
+    { kinds: ['sitoo'], refused: [] },
+    { kinds: ['http', 'http'], refused: [] },
+    { kinds: ['sitoo', 'http'], refused: [] },
+    { kinds: ['sitoo', 'visma'], refused: [] },
+    { kinds: ['sitoo', 'sitoo'], refused: ['one Sitoo output, this one has 2 (Out 1, Out 2)'] },
+    {
+      kinds: ['sap_s4hana', 'brightpearl', 'sap_s4hana', 'brightpearl', 'sap_s4hana'],
+      refused: ['one SAP S/4HANA output, this one has 3 (Out 1, Out 3, Out 5)', 'one Brightpearl output, this one has 2 (Out 2, Out 4)'],
+    },
+  ])('$kinds', ({ kinds, refused }) => {
+    const result = fanOut(kinds)
+    const got = result.errors.filter((e) => e.includes('A pipeline can have one'))
+    expect(got).toHaveLength(refused.length)
+    for (const r of refused) expect(got.some((e) => e.includes(r))).toBe(true)
+    expect(result.valid).toBe(refused.length === 0)
+  })
+
+  it('refuses two outputs of every one-node kind, by its own name', () => {
+    for (const [kind, label] of Object.entries(ONE_NODE_OUTPUTS)) {
+      const result = fanOut([kind, kind])
+      expect(result.valid).toBe(false)
+      expect(result.errors).toContain(
+        `A pipeline can have one ${label} output, this one has 2 (Out 1, Out 2). Keep one and give the others a pipeline each`
+      )
+    }
+  })
+
+  it('lists the same kinds as the server (src/pkg/onenode)', () => {
+    expect(Object.keys(ONE_NODE_OUTPUTS).sort()).toEqual(
+      ['brightpearl', 'business_central', 'front_systems', 'sap_s4hana', 'sitoo', 'visma']
+    )
   })
 })
