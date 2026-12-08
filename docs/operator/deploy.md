@@ -202,8 +202,9 @@ itself, with the fleet restart only when a connector drifted. A core
 service (management-api, ui, data-filter, data-converter, alert-responder)
 with no running pod counts as drift too and shows as `not-running` in the
 summary. The run's summary lists the drifted services; a clean run says
-"production is at main". It writes nothing else. GitHub pauses scheduled workflows after
-sixty days without a commit, which this repository has never gone.
+"production is at main". It writes nothing else. GitHub pauses scheduled
+workflows after sixty days without a commit, which this repository has
+never gone.
 
 ## Rolling back
 

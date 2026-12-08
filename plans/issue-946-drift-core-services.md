@@ -65,8 +65,12 @@ running.txt, so a service that is missing looks the same as one at main.
   registry fixture without all five core names, so they run with
   `DRIFT_REQUIRED=` (empty). Their expected output is unchanged. New cases
   run with the default list.
-- A container whose `imageID` is empty still prints as `name null`, as
-  before; that compares unequal and is reported, which is fine.
+- A container whose `imageID` has no `@sha256:` (bare image ID, or empty
+  before it starts) takes the spec's pinned digest; with a tag in the spec
+  the line is dropped. It never prints `name null`: that never equals
+  `:latest` and would dispatch Catch up, with a fleet restart for a
+  connector, every half hour. A core service dropped this way is still
+  reported, as absent (review round 2).
 
 ## Files
 

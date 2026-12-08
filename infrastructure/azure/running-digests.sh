@@ -12,6 +12,12 @@
 # `…/vrsky/management-api@sha256:…`) the runtime can report the status image
 # as a bare `sha256:…`, which dropped every core pod from the check (#946).
 # The status image is the fallback when the spec has no VRSky image for it.
+#
+# The digest is the one in imageID (`…@sha256:…`). When imageID has none (a
+# bare image ID, or empty for a container that has not started) the spec's
+# pinned digest stands in; with neither the line is dropped, never printed as
+# "null", which would never equal :latest and dispatch Catch up every run. A
+# core service dropped this way is still caught: drift.sh requires it.
 set -euo pipefail
 
 for ns in vrsky-platform vrsky-ui; do
@@ -23,5 +29,10 @@ done | jq -r '
   | .status.containerStatuses[]?
   | ([$spec[.name], .image] | map(select(. != null and contains("/vrsky/"))) | first) as $image
   | select($image != null)
-  | "\($image | split("/")[-1] | split("@")[0] | split(":")[0]) \(.imageID | split("@")[1])"
+  | ($spec[.name] // "") as $pinned
+  | (if (.imageID // "") | contains("@sha256:") then .imageID | split("@")[1]
+     elif $pinned | contains("@sha256:") then $pinned | split("@")[1]
+     else "" end) as $digest
+  | select($digest | startswith("sha256:"))
+  | "\($image | split("/")[-1] | split("@")[0] | split(":")[0]) \($digest)"
 ' | sort -u

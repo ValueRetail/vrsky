@@ -2434,11 +2434,14 @@ func TestDriftRequiredMatchesCompareCore(t *testing.T) {
 
 // running-digests.sh against a stub kubectl that prints pods shaped like
 // production (#946): a core pod set by digest whose status image is a bare
-// image ID, a connector on :latest, a non-VRSky sidecar, and a pod that is
+// config ID, a connector on :latest, a non-VRSky sidecar, and a pod that is
 // not Running. The core service must come out under its repository name with
-// the digest from status.imageID.
+// the digest from status.imageID. An imageID without `@sha256:` (bare or
+// empty) takes the spec's pinned digest, or drops the line when the spec is
+// a tag; it never prints "null", which would look like drift on every run.
 func TestRunningDigests(t *testing.T) {
-	if _, err := exec.LookPath("jq"); err != nil {
+	jq, err := exec.LookPath("jq")
+	if err != nil {
 		t.Skip("jq not on PATH; the in-cluster runtime has it, this machine does not")
 	}
 	bash := "/bin/bash"
@@ -2451,6 +2454,12 @@ func TestRunningDigests(t *testing.T) {
 		sideDigest = "sha256:" + "3333333333333333333333333333333333333333333333333333333333333333"
 		uiDigest   = "sha256:" + "4444444444444444444444444444444444444444444444444444444444444444"
 		pendDigest = "sha256:" + "5555555555555555555555555555555555555555555555555555555555555555"
+		convDigest = "sha256:" + "6666666666666666666666666666666666666666666666666666666666666666"
+		// Config-style IDs: what a runtime may put in status.image or
+		// imageID, never equal to the manifest digest the registry lists.
+		apiConfig  = "sha256:" + "c111111111111111111111111111111111111111111111111111111111111111"
+		convConfig = "sha256:" + "c666666666666666666666666666666666666666666666666666666666666666"
+		bcConfig   = "sha256:" + "c777777777777777777777777777777777777777777777777777777777777777"
 		acr        = "vrskyprodacr.azurecr.io/vrsky/"
 	)
 	platform := `{"items":[
@@ -2458,7 +2467,16 @@ func TestRunningDigests(t *testing.T) {
                          {"name":"linkerd-proxy","image":"cr.l5d.io/linkerd/proxy:stable"}]},
    "status":{"phase":"Running","containerStatuses":[
      {"name":"linkerd-proxy","image":"cr.l5d.io/linkerd/proxy:stable","imageID":"cr.l5d.io/linkerd/proxy@` + sideDigest + `"},
-     {"name":"management-api","image":"` + apiDigest + `","imageID":"` + acr + `management-api@` + apiDigest + `"}]}},
+     {"name":"management-api","image":"` + apiConfig + `","imageID":"` + acr + `management-api@` + apiDigest + `"}]}},
+  {"spec":{"containers":[{"name":"data-converter","image":"` + acr + `data-converter@` + convDigest + `"}]},
+   "status":{"phase":"Running","containerStatuses":[
+     {"name":"data-converter","image":"` + convConfig + `","imageID":"` + convConfig + `"}]}},
+  {"spec":{"containers":[{"name":"bc-producer","image":"` + acr + `bc-producer:latest"}]},
+   "status":{"phase":"Running","containerStatuses":[
+     {"name":"bc-producer","image":"` + bcConfig + `","imageID":"` + bcConfig + `"}]}},
+  {"spec":{"containers":[{"name":"shopify-consumer","image":"` + acr + `shopify-consumer:latest"}]},
+   "status":{"phase":"Running","containerStatuses":[
+     {"name":"shopify-consumer","image":"` + acr + `shopify-consumer:latest","imageID":""}]}},
   {"spec":{"containers":[{"name":"sitoo-consumer","image":"` + acr + `sitoo-consumer:latest"}]},
    "status":{"phase":"Running","containerStatuses":[
      {"name":"sitoo-consumer","image":"` + acr + `sitoo-consumer:latest","imageID":"` + acr + `sitoo-consumer@` + connDigest + `"}]}},
@@ -2483,7 +2501,8 @@ func TestRunningDigests(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(stub), 0o755); err != nil { //nolint:gosec // the stub must be executable
 		t.Fatal(err)
 	}
-	env := []string{"PATH=" + dir + ":/usr/bin:/bin", "HOME=" + dir, "KUBECONFIG=/dev/null", "STUB_DIR=" + dir}
+	// The stub first, then wherever jq lives (/opt/homebrew/bin on a Mac).
+	env := []string{"PATH=" + dir + ":" + filepath.Dir(jq) + ":/usr/bin:/bin", "HOME=" + dir, "KUBECONFIG=/dev/null", "STUB_DIR=" + dir}
 	probe := exec.Command("/bin/sh", "-c", "command -v kubectl")
 	probe.Env = env
 	if got, err := probe.Output(); err != nil || strings.TrimSpace(string(got)) != filepath.Join(dir, "kubectl") {
@@ -2495,7 +2514,7 @@ func TestRunningDigests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("running-digests.sh: %v\n%s", err, out)
 	}
-	want := "management-api " + apiDigest + "\nsitoo-consumer " + connDigest + "\nui " + uiDigest + "\n"
+	want := "data-converter " + convDigest + "\nmanagement-api " + apiDigest + "\nsitoo-consumer " + connDigest + "\nui " + uiDigest + "\n"
 	if string(out) != want {
 		t.Errorf("running-digests.sh\n got %q\nwant %q", out, want)
 	}
@@ -2504,11 +2523,10 @@ func TestRunningDigests(t *testing.T) {
 	// newer management-api, the rest is at main. management-api is behind,
 	// and the core services with no running pod are not at main either.
 	const newer = "sha256:" + "9999999999999999999999999999999999999999999999999999999999999999"
-	latest := "management-api " + newer + "\nsitoo-consumer " + connDigest + "\nui " + uiDigest + "\ndata-filter " + pendDigest + "\n"
+	latest := "management-api " + newer + "\nsitoo-consumer " + connDigest + "\nui " + uiDigest + "\ndata-filter " + pendDigest + "\ndata-converter " + convDigest + "\n"
 	got := drift(t, string(out), latest, nil)
 	wantDrift := []string{
 		"alert-responder absent:not-running (not in registry)",
-		"data-converter absent:not-running (not in registry)",
 		"data-filter absent:not-running " + pendDigest,
 		"management-api " + apiDigest + " " + newer,
 	}
