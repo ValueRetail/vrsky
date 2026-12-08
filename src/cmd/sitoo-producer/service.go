@@ -18,6 +18,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -89,6 +90,8 @@ func (p *sitooProducer) Configure(ctx context.Context, res *sdk.Resources) error
 // Deliver writes the envelope payload into Sitoo. Missing producer config for
 // the connection is not an error (the envelope simply isn't for us). A non-JSON
 // payload is poison (Permanent); transient HTTP/network failures are Retriable.
+// An incomplete node and a 401/403 that is not throttling are sdk.DeadLetter:
+// the DLQ at once, for a replay once the node is fixed (#734, #827).
 func (p *sitooProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -107,8 +110,9 @@ func (p *sitooProducer) Deliver(ctx context.Context, env *envelope.Envelope) err
 		return nil
 	}
 	if cfg.AccountID == 0 || cfg.SiteID == 0 || cfg.APIID == "" || cfg.APIPassword == "" {
-		// Misconfiguration can't be fixed by retrying this message.
-		return sdk.Permanent(fmt.Errorf("sitoo producer config incomplete for connection %s", env.IntegrationID))
+		// No retry gets past it, but the message is fine: the DLQ at once, for
+		// a replay once the node is fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("sitoo producer config incomplete for connection %s (need account_id, site_id, api_id, api password); set them on the node, then retry the message from the DLQ", env.IntegrationID))
 	}
 
 	// base_url is tenant config; refuse one the connector must not call. The
@@ -177,8 +181,19 @@ func (p *sitooProducer) write(ctx context.Context, cfg *SitooProducerConfig, pay
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return sdk.RateLimited(fmt.Errorf("sitoo 429: %s", snippet(body)), rateLimitWait(resp.Header))
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		// Static Basic-auth creds — a 401/403 won't fix itself on retry.
-		return sdk.Permanent(fmt.Errorf("sitoo auth %d: %s", resp.StatusCode, snippet(body)))
+		// A 401/403 that says the target is throttling passes: retried after
+		// the wait it asks for (#827). Sitoo names its own header
+		// X-Rate-Limit-Remaining.
+		if wait, ok := httpthrottle.Credential(resp.StatusCode, resp.Header, body, time.Now()); ok {
+			return sdk.RateLimited(fmt.Errorf("sitoo %d: the target is throttling", resp.StatusCode), wait)
+		}
+		if strings.TrimSpace(resp.Header.Get("X-Rate-Limit-Remaining")) == "0" {
+			return sdk.RateLimited(fmt.Errorf("sitoo %d: the target is throttling", resp.StatusCode), rateLimitWait(resp.Header))
+		}
+		// Static Basic-auth creds: no retry gets past a 401/403, but the
+		// message is fine. The DLQ at once, for a replay once the credential
+		// is fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("sitoo auth %d: %s; check the node's api_id and api password, then retry the message from the DLQ", resp.StatusCode, snippet(body)))
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		// Bad request/data — poison; retrying the same payload can't help.
 		return sdk.Permanent(fmt.Errorf("sitoo %d: %s", resp.StatusCode, snippet(body)))

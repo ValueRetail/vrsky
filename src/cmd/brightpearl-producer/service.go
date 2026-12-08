@@ -18,6 +18,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/connectorurl"
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -77,6 +78,11 @@ func (p *brightpearlProducer) Configure(ctx context.Context, res *sdk.Resources)
 	return nil
 }
 
+// Deliver writes the envelope payload into Brightpearl. Missing producer
+// config is not an error; a non-JSON payload is poison; transient HTTP/network
+// failures, 429 and 503 (Brightpearl's throttle) are retried. An incomplete
+// node and a 401/403 that is not throttling are sdk.DeadLetter: the DLQ at
+// once, for a replay once the node is fixed (#734, #827).
 func (p *brightpearlProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -90,7 +96,9 @@ func (p *brightpearlProducer) Deliver(ctx context.Context, env *envelope.Envelop
 		return nil
 	}
 	if cfg.AppRef == "" || cfg.StaffToken == "" || cfg.baseURL() == "" || cfg.Resource == "" {
-		return sdk.Permanent(fmt.Errorf("brightpearl producer config incomplete for connection %s", env.IntegrationID))
+		// No retry gets past it, but the message is fine: the DLQ at once, for
+		// a replay once the node is fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("brightpearl producer config incomplete for connection %s (need app_ref, staff token, a base URL or datacenter and account_code, resource); set them on the node, then retry the message from the DLQ", env.IntegrationID))
 	}
 	// Retriable, not Permanent: Permanent acks and drops the message. This
 	// way it is redelivered and ends in the DLQ, where it waits until the
@@ -131,7 +139,12 @@ func (p *brightpearlProducer) write(ctx context.Context, cfg *BrightpearlProduce
 	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode == http.StatusServiceUnavailable:
 		return sdk.RateLimited(fmt.Errorf("brightpearl %d: %s", resp.StatusCode, snippet(body)), 5*time.Second)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return sdk.Permanent(fmt.Errorf("brightpearl auth %d: %s", resp.StatusCode, snippet(body)))
+		if wait, ok := httpthrottle.Credential(resp.StatusCode, resp.Header, body, time.Now()); ok {
+			return sdk.RateLimited(fmt.Errorf("brightpearl %d: the target is throttling", resp.StatusCode), wait)
+		}
+		// The app ref or staff token is refused: no retry gets past it. The
+		// DLQ at once, for a replay once the node is fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("brightpearl auth %d: %s; check the node's app_ref and staff token, then retry the message from the DLQ", resp.StatusCode, snippet(body)))
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		return sdk.Permanent(fmt.Errorf("brightpearl %d: %s", resp.StatusCode, snippet(body)))
 	default:

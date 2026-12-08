@@ -17,6 +17,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
 	"github.com/ValueRetail/vrsky/pkg/oauthcc"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
@@ -82,6 +83,13 @@ func (p *vismaProducer) Configure(ctx context.Context, res *sdk.Resources) error
 	return nil
 }
 
+// Deliver writes the envelope payload into Visma.net. Missing producer config
+// is not an error; a non-JSON payload is poison; transient HTTP/network and
+// token failures are Retriable. An incomplete node and a 401/403 that is not
+// throttling are sdk.DeadLetter: the DLQ at once, for a replay once the node is
+// fixed (#734, #827). The token is fetched for each delivery (nothing is cached
+// across them), so a 401 was given to a fresh token and there is nothing to
+// refresh.
 func (p *vismaProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -95,7 +103,9 @@ func (p *vismaProducer) Deliver(ctx context.Context, env *envelope.Envelope) err
 		return nil
 	}
 	if cfg.BaseURL == "" || cfg.Scope == "" || cfg.ClientID == "" || cfg.ClientSecret == "" || cfg.Resource == "" {
-		return sdk.Permanent(fmt.Errorf("visma producer config incomplete for connection %s", env.IntegrationID))
+		// No retry gets past it, but the message is fine: the DLQ at once, for
+		// a replay once the node is fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("visma producer config incomplete for connection %s (need base_url, scope, client_id, client secret, resource); set them on the node, then retry the message from the DLQ", env.IntegrationID))
 	}
 	// A refused URL is retried and then dead-lettered with its payload, so the
 	// message can be replayed once the tenant fixes the field (#661). Not
@@ -142,7 +152,12 @@ func (p *vismaProducer) write(ctx context.Context, cfg *VismaProducerConfig, tok
 	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode == http.StatusServiceUnavailable:
 		return sdk.RateLimited(fmt.Errorf("visma %d: %s", resp.StatusCode, snippet(body)), 5*time.Second)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return sdk.Permanent(fmt.Errorf("visma auth %d: %s", resp.StatusCode, snippet(body)))
+		if wait, ok := httpthrottle.Credential(resp.StatusCode, resp.Header, body, time.Now()); ok {
+			return sdk.RateLimited(fmt.Errorf("visma %d: the target is throttling", resp.StatusCode), wait)
+		}
+		// The client, its scope or the company is refused: no retry gets past
+		// it. The DLQ at once, for a replay once the node is fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("visma auth %d: %s; check the node's client, scope and company, then retry the message from the DLQ", resp.StatusCode, snippet(body)))
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		return sdk.Permanent(fmt.Errorf("visma %d: %s", resp.StatusCode, snippet(body)))
 	default:
