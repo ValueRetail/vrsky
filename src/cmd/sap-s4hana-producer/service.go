@@ -21,6 +21,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/connectorurl"
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
 	"github.com/ValueRetail/vrsky/pkg/oauthcc"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
@@ -102,6 +103,14 @@ func (p *sapProducer) Configure(ctx context.Context, res *sdk.Resources) error {
 	return nil
 }
 
+// Deliver writes the envelope payload into SAP S/4HANA. Missing producer
+// config is not an error; a non-JSON payload is poison; transient HTTP/network
+// and token failures, 429 and 503 are retried. An incomplete node and a
+// 401/403 that is not throttling, on the CSRF token fetch or on the write, are
+// sdk.DeadLetter: the DLQ at once, for a replay once the node is fixed (#734,
+// #827). With oauth2 the token is fetched for each delivery (nothing is cached
+// across them), so a 401 was given to a fresh token and there is nothing to
+// refresh.
 func (p *sapProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -115,7 +124,9 @@ func (p *sapProducer) Deliver(ctx context.Context, env *envelope.Envelope) error
 		return nil
 	}
 	if err := cfg.validate(); err != nil {
-		return sdk.Permanent(fmt.Errorf("sap s/4hana producer config incomplete for connection %s: %w", env.IntegrationID, err))
+		// No retry gets past it, but the message is fine: the DLQ at once, for
+		// a replay once the node is fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("sap s/4hana producer config incomplete for connection %s: %w; set it on the node, then retry the message from the DLQ", env.IntegrationID, err))
 	}
 	// A refused address is a plain error, not Permanent: Permanent acks and
 	// drops the message, while a plain error is retried and then dead-lettered
@@ -233,8 +244,10 @@ func (p *sapProducer) write(ctx context.Context, hc *http.Client, cfg *SAPProduc
 		return nil
 	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode == http.StatusServiceUnavailable:
 		return sdk.RateLimited(fmt.Errorf("sap s/4hana %d: %s", resp.StatusCode, snippet(body)), 5*time.Second)
-	case resp.StatusCode == http.StatusUnauthorized:
-		return sdk.Permanent(fmt.Errorf("sap s/4hana auth %d: %s", resp.StatusCode, snippet(body)))
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		// A 403 still asking for a CSRF token after the re-fetch above is the
+		// session setup (a gateway that drops the cookie), not the message.
+		return credentialErr("sap s/4hana", resp, body, snippet(body))
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		return sdk.Permanent(fmt.Errorf("sap s/4hana %d: %s", resp.StatusCode, snippet(body)))
 	default:
@@ -242,7 +255,20 @@ func (p *sapProducer) write(ctx context.Context, hc *http.Client, cfg *SAPProduc
 	}
 }
 
-// requestErr marks a failed request Retriable. A dial refusal names the address
+// credentialErr classifies a 401 or 403 from SAP. One that says the target is
+// throttling passes, so it is retried after the wait it asks for. Any other is
+// the node's user or client, or its authorizations in SAP: no retry gets past
+// it, but the message is fine, so it goes to the DLQ at once for a replay once
+// the node is fixed (#734, #827). detail ends the error text.
+func credentialErr(what string, resp *http.Response, body []byte, detail string) error {
+	if wait, ok := httpthrottle.Credential(resp.StatusCode, resp.Header, body, time.Now()); ok {
+		return sdk.RateLimited(fmt.Errorf("%s %d: the target is throttling", what, resp.StatusCode), wait)
+	}
+	return sdk.DeadLetter(fmt.Errorf("%s auth %d: %s; check the node's credential and its authorizations in SAP, then retry the message from the DLQ", what, resp.StatusCode, detail))
+}
+
+// requestErr marks a failed request Retriable. An error already marked
+// DeadLetter or RateLimited keeps that mark: Retriable does not override it. A dial refusal names the address
 // a host name resolved to, which is internal detail and would reach the tenant
 // through the message's last error (the DLQ view): it is logged in full and
 // returned without the address (#678).
@@ -273,8 +299,13 @@ func (p *sapProducer) fetchCSRF(ctx context.Context, hc *http.Client, cfg *SAPPr
 	if err != nil {
 		return "", err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		// A wrong password or client shows up here first. The body of SAP's
+		// logon page says nothing useful, so the error carries the status only.
+		return "", credentialErr("csrf fetch", resp, body, resp.Status)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("csrf fetch %s", resp.Status)
 	}

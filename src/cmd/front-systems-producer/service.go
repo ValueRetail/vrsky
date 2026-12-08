@@ -19,6 +19,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/connectorurl"
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -85,7 +86,9 @@ func (p *frontSystemsProducer) Configure(ctx context.Context, res *sdk.Resources
 
 // Deliver writes the envelope payload into Front Systems. Missing producer
 // config is not an error; a non-JSON payload is poison; transient HTTP/network
-// failures are Retriable.
+// failures are Retriable. An incomplete node and a 401/403 that is not
+// throttling are sdk.DeadLetter: the DLQ at once, for a replay once the node
+// is fixed (#734, #827).
 func (p *frontSystemsProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -99,7 +102,9 @@ func (p *frontSystemsProducer) Deliver(ctx context.Context, env *envelope.Envelo
 		return nil
 	}
 	if cfg.BaseURL == "" || cfg.SubscriptionKey == "" || cfg.APIKey == "" {
-		return sdk.Permanent(fmt.Errorf("front systems producer config incomplete for connection %s", env.IntegrationID))
+		// No retry gets past it, but the message is fine: the DLQ at once, for
+		// a replay once the node is fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("front systems producer config incomplete for connection %s (need base_url, subscription key, api key); set them on the node, then retry the message from the DLQ", env.IntegrationID))
 	}
 	if !json.Valid(env.Payload) {
 		p.logger.Error("dropping: payload is not valid JSON", "envelope_id", env.ID)
@@ -146,7 +151,15 @@ func (p *frontSystemsProducer) write(ctx context.Context, cfg *FrontSystemsProdu
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return sdk.RateLimited(fmt.Errorf("front systems 429: %s", snippet(body)), rateLimitWait(resp.Header))
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return sdk.Permanent(fmt.Errorf("front systems auth %d: %s", resp.StatusCode, snippet(body)))
+		// Azure API Management's quota policy answers 403 with Retry-After
+		// when the call quota is used up: that passes, so it is retried after
+		// the wait (#827).
+		if wait, ok := httpthrottle.Credential(resp.StatusCode, resp.Header, body, time.Now()); ok {
+			return sdk.RateLimited(fmt.Errorf("front systems %d: the target is throttling", resp.StatusCode), wait)
+		}
+		// A wrong or revoked key: no retry gets past it. The DLQ at once, for
+		// a replay once the node's keys are fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("front systems auth %d: %s; check the node's subscription key and api key, then retry the message from the DLQ", resp.StatusCode, snippet(body)))
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		return sdk.Permanent(fmt.Errorf("front systems %d: %s", resp.StatusCode, snippet(body)))
 	default:

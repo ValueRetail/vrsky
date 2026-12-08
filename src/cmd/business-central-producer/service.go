@@ -22,6 +22,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/connectorurl"
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
 	"github.com/ValueRetail/vrsky/pkg/oauthcc"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
@@ -98,6 +99,13 @@ func (p *bcProducer) Configure(ctx context.Context, res *sdk.Resources) error {
 	return nil
 }
 
+// Deliver writes the envelope payload into Business Central. Missing producer
+// config is not an error; a non-JSON payload is poison; transient HTTP/network
+// and token failures, 429 and 503 are retried. An incomplete node and a
+// 401/403 that is not throttling (on the write or the dedupe lookup) are
+// sdk.DeadLetter: the DLQ at once, for a replay once the node is fixed (#734,
+// #827). The token is fetched for each delivery (nothing is cached across
+// them), so a 401 was given to a fresh token and there is nothing to refresh.
 func (p *bcProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -116,7 +124,9 @@ func (p *bcProducer) Deliver(ctx context.Context, env *envelope.Envelope) error 
 		return nil
 	}
 	if cfg.AADTenantID == "" || cfg.ClientID == "" || cfg.ClientSecret == "" || cfg.CompanyID == "" {
-		return sdk.Permanent(fmt.Errorf("business central producer config incomplete for connection %s", env.IntegrationID))
+		// No retry gets past it, but the message is fine: the DLQ at once, for
+		// a replay once the node is fixed (#734, #827).
+		return sdk.DeadLetter(fmt.Errorf("business central producer config incomplete for connection %s (need aad_tenant_id, client_id, client secret, company_id); set them on the node, then retry the message from the DLQ", env.IntegrationID))
 	}
 	// A refused URL is retried and then dead-lettered with its payload, so the
 	// message can be replayed once the tenant fixes the field (#686). Not
@@ -184,7 +194,7 @@ func (p *bcProducer) write(ctx context.Context, cfg *BCProducerConfig, tok *oaut
 	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode == http.StatusServiceUnavailable:
 		return sdk.RateLimited(fmt.Errorf("business central %d: %s", resp.StatusCode, snippet(body)), 5*time.Second)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return sdk.Permanent(fmt.Errorf("business central auth %d: %s", resp.StatusCode, snippet(body)))
+		return credentialErr("business central", resp, body)
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		return sdk.Permanent(fmt.Errorf("business central %d: %s", resp.StatusCode, snippet(body)))
 	default:
@@ -196,7 +206,8 @@ func (p *bcProducer) write(ctx context.Context, cfg *BCProducerConfig, tok *oaut
 // returns its id, or "" when there is none. A field missing or empty in the
 // payload means "cannot tell": the write goes ahead as if the setting were
 // off, with a log line. When BC cannot be asked the message waits (retriable)
-// rather than risk a duplicate; auth failures are poison as for the write.
+// rather than risk a duplicate; a 401/403 goes to the DLQ at once, as for the
+// write (credentialErr).
 func (p *bcProducer) alreadyExists(ctx context.Context, cfg *BCProducerConfig, access string, payload []byte) (string, error) {
 	var record map[string]any
 	if err := json.Unmarshal(payload, &record); err != nil {
@@ -225,7 +236,7 @@ func (p *bcProducer) alreadyExists(ctx context.Context, cfg *BCProducerConfig, a
 	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode == http.StatusServiceUnavailable:
 		return "", sdk.RateLimited(fmt.Errorf("dedupe lookup %d: %s", resp.StatusCode, snippet(body)), 5*time.Second)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return "", sdk.Permanent(fmt.Errorf("dedupe lookup auth %d: %s", resp.StatusCode, snippet(body)))
+		return "", credentialErr("business central dedupe lookup", resp, body)
 	default:
 		return "", sdk.Retriable(fmt.Errorf("dedupe lookup %d: %s", resp.StatusCode, snippet(body)))
 	}
@@ -275,6 +286,18 @@ func odataEqualityFilter(fields []string, record map[string]any) (filter, missin
 		return "", "(none configured)"
 	}
 	return strings.Join(parts, " and "), ""
+}
+
+// credentialErr classifies a 401 or 403 from Business Central. One that says
+// BC is throttling passes, so it is retried after the wait it asks for. Any
+// other is the app registration's credential or its permissions in BC: no
+// retry gets past it, but the message is fine, so it goes to the DLQ at once
+// for a replay once the node is fixed (#734, #827).
+func credentialErr(what string, resp *http.Response, body []byte) error {
+	if wait, ok := httpthrottle.Credential(resp.StatusCode, resp.Header, body, time.Now()); ok {
+		return sdk.RateLimited(fmt.Errorf("%s %d: the target is throttling", what, resp.StatusCode), wait)
+	}
+	return sdk.DeadLetter(fmt.Errorf("%s auth %d: %s; check the node's app registration and its permissions in Business Central, then retry the message from the DLQ", what, resp.StatusCode, snippet(body)))
 }
 
 // bcSkippedExisting counts writes skipped because BC already had the record.
