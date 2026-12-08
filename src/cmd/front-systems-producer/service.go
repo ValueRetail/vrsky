@@ -20,6 +20,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
+	"github.com/ValueRetail/vrsky/pkg/onenode"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -89,14 +90,17 @@ func (p *frontSystemsProducer) Configure(ctx context.Context, res *sdk.Resources
 // failures are Retriable. An incomplete node and a 401/403 that is not
 // throttling are sdk.DeadLetter: the DLQ at once, for a replay once the node
 // is fixed (#734, #827).
+//
+// A pipeline with two Front Systems nodes is sdk.DeadLetter as well, and nothing is
+// sent to either (#945).
 func (p *frontSystemsProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
 	}
 	cfg, err := p.getConfig(ctx, env.IntegrationID, env.TenantID)
 	if err != nil {
-		if sdk.IsConfigUnavailable(err) {
-			return err // not acked: retried, then the DLQ
+		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
+			return err // not acked: retried or dead-lettered
 		}
 		p.logger.Debug("No Front Systems producer config", "connection_id", env.IntegrationID, "error", err)
 		return nil
@@ -238,28 +242,40 @@ func (p *frontSystemsProducer) getConfig(ctx context.Context, connectionID, tena
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, fmt.Errorf("parse nodes: %w", err)
 	}
-	reader := crypto.NewSQLSecretReader(p.db)
+	// Find our node before resolving secrets: an unreadable secret on another
+	// connector's node is not a reason to hold this message.
+	var mine []node
+	var ids []string
 	for _, n := range nodes {
 		if n.Type != "producer" {
 			continue
 		}
-		// Find our node before resolving secrets: an unreadable secret on
-		// another connector's node is not a reason to hold this message.
 		var nc nodeConfig
 		if err := json.Unmarshal(n.Config, &nc); err != nil || nc.Type != "front_systems" || nc.FrontSystems == nil {
 			continue
 		}
-		resolved, rerr := crypto.ResolveNodeSecrets(ctx, reader, tenantID, n.Config)
-		if rerr != nil {
-			return nil, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
-		}
-		nc = nodeConfig{}
-		if err := json.Unmarshal(resolved, &nc); err != nil || nc.FrontSystems == nil {
-			continue
-		}
-		return nc.FrontSystems, nil
+		mine = append(mine, n)
+		ids = append(ids, n.ID)
 	}
-	return nil, errors.New("no front_systems producer node found")
+	if len(mine) == 0 {
+		return nil, errors.New("no front_systems producer node found")
+	}
+	// One Front Systems node per pipeline: a second one would get nothing, and a
+	// fan-out could write twice on redelivery. The DLQ at once, nothing
+	// sent (#945).
+	if err := onenode.Several("front_systems", ids); err != nil {
+		return nil, sdk.DeadLetter(err)
+	}
+	n := mine[0]
+	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
+	if rerr != nil {
+		return nil, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
+	}
+	var nc nodeConfig
+	if err := json.Unmarshal(resolved, &nc); err != nil || nc.FrontSystems == nil {
+		return nil, errors.New("no front_systems producer node found")
+	}
+	return nc.FrontSystems, nil
 }
 
 // ServesConnection reports whether this connection has a Front Systems destination —
@@ -270,6 +286,7 @@ func (p *frontSystemsProducer) ServesConnection(ctx context.Context, tenantID, c
 		return false
 	}
 	_, err := p.getConfig(ctx, connectionID, tenantID)
-	// A failed read answers true so Deliver runs and returns it (#704).
-	return err == nil || sdk.IsConfigUnavailable(err)
+	// A failed read answers true so Deliver runs and returns it (#704), and so
+	// does a second Front Systems node, which Deliver dead-letters (#945).
+	return err == nil || sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral)
 }

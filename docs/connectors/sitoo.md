@@ -208,6 +208,34 @@ Other `4xx` answers (bad request or data) are permanent: the message is
 logged and dropped, not retried and not dead-lettered. So is a payload that is
 not JSON and a Sitoo webhook event notification (it is not a resource).
 
+### One Sitoo destination per pipeline
+
+A pipeline can have one Sitoo destination node. The Sitoo API creates
+records and mostly does not tell a repeat from a new one, so VRSky does not
+fan a message out to two Sitoo nodes: a retry after one of them failed
+could write it twice to the other (#945). To write to two Sitoo systems or
+resources, build a pipeline for each. Before #945 the second node silently
+got nothing.
+
+The builder flags a second Sitoo output on Deploy, and starting a pipeline
+with two is refused with the reason (`NodeConfigError`). A pipeline already
+running with two sends each message to the DLQ on its first attempt, with
+nothing written to either node and the reason in `X-Vrsky-Last-Error`.
+With a converter or filter in front of the Sitoo nodes, only the copy they
+would take goes to the DLQ. The source's raw copy is acked as usual, unless
+one of the nodes takes the source directly: then the raw copy is in the DLQ
+too. Stop the pipeline, remove the extra node, start it again, then retry the
+messages from the DLQ. If the node you kept sits behind the converter or
+filter, retry only the copies whose `_last_processed_by` names that converter
+or filter; a retried raw copy goes through it again and would write twice.
+
+A retry from the DLQ is published to the whole pipeline again, not to the
+Sitoo node alone. If the pipeline has other destinations as well (an HTTP
+node next to the two Sitoo nodes, say), they took the message the first time
+and get it a second time. Retry only if those targets can take a repeat.
+Otherwise discard the messages from the DLQ and send them to Sitoo through a
+pipeline whose only destination is the Sitoo node.
+
 ### The base URL
 
 Every request carries the node's API ID and password, and `base_url` is set in

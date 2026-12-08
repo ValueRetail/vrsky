@@ -13,6 +13,8 @@
  * 5. Producer is reachable from consumer
  * 6. No cycles in the graph
  * 7. No orphaned nodes (nodes not on path from consumer to producer)
+ * 8. At most one output of each vendor kind that writes to one node only
+ *    (ONE_NODE_OUTPUTS)
  */
 
 import type { Node, Edge } from '../types/pipeline'
@@ -234,6 +236,21 @@ export function findOrphanedNodes(
 }
 
 /**
+ * Output kinds whose worker writes to one node per pipeline (#945; the
+ * server's list is src/pkg/onenode). Their APIs create orders and stock moves
+ * and are mostly not idempotent, so a pipeline with two of one kind is refused
+ * at start rather than fanned out. Values are the names the user knows.
+ */
+export const ONE_NODE_OUTPUTS: Readonly<Record<string, string>> = {
+  sitoo: 'Sitoo',
+  front_systems: 'Front Systems',
+  visma: 'Visma',
+  brightpearl: 'Brightpearl',
+  business_central: 'Business Central',
+  sap_s4hana: 'SAP S/4HANA',
+}
+
+/**
  * Get a user-friendly label for a node
  */
 function getNodeLabel(node: Node): string {
@@ -347,6 +364,21 @@ export function validatePipelineConnections(nodes: Node[], edges: Edge[]): Valid
       })
       errors.push(`Orphaned node(s) not connected to data flow: ${orphanedLabels.join(', ')}`)
     }
+  }
+
+  // One output per one-node vendor kind (#945)
+  const outputsByKind = new Map<string, Node[]>()
+  for (const p of producers) {
+    const kind = p.data?.config?.type
+    if (typeof kind !== 'string' || !Object.hasOwn(ONE_NODE_OUTPUTS, kind)) continue
+    outputsByKind.set(kind, [...(outputsByKind.get(kind) ?? []), p])
+  }
+  for (const [kind, outs] of outputsByKind) {
+    if (outs.length < 2) continue
+    errors.push(
+      `A pipeline can have one ${ONE_NODE_OUTPUTS[kind]} output, this one has ${outs.length} ` +
+        `(${outs.map(getNodeLabel).join(', ')}). Keep one and give the others a pipeline each`
+    )
   }
 
   return {

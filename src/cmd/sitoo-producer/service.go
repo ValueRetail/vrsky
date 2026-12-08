@@ -19,6 +19,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
+	"github.com/ValueRetail/vrsky/pkg/onenode"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -91,15 +92,23 @@ func (p *sitooProducer) Configure(ctx context.Context, res *sdk.Resources) error
 // the connection is not an error (the envelope simply isn't for us). A non-JSON
 // payload is poison (Permanent); transient HTTP/network failures are Retriable.
 // An incomplete node and a 401/403 that is not throttling are sdk.DeadLetter:
-// the DLQ at once, for a replay once the node is fixed (#734, #827).
+// the DLQ at once, for a replay once the node is fixed (#734, #827). So is a
+// pipeline with two Sitoo nodes, and nothing is sent to either (#945).
 func (p *sitooProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
 	}
 	cfg, rt, err := p.getSitooConfig(ctx, env.IntegrationID, env.TenantID)
 	if err != nil {
-		if sdk.IsConfigUnavailable(err) {
-			return err // not acked: retried, then the DLQ
+		var sev *severalNodes
+		if errors.As(err, &sev) && !sev.accepts(env) {
+			// None of the Sitoo nodes takes this copy (the source's raw page
+			// with a converter in front): acked as with one node, so a replay
+			// from the DLQ cannot have the converter convert it again (#945).
+			return nil
+		}
+		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
+			return err // not acked: retried or dead-lettered
 		}
 		p.logger.Debug("No Sitoo producer config", "connection_id", env.IntegrationID, "error", err)
 		return nil
@@ -274,28 +283,44 @@ func (p *sitooProducer) getSitooConfig(ctx context.Context, connectionID, tenant
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, route{}, fmt.Errorf("parse nodes: %w", err)
 	}
-	reader := crypto.NewSQLSecretReader(p.db)
+	// Find our node before resolving secrets: an unreadable secret on another
+	// connector's node is not a reason to hold this message.
+	var mine []node
+	var ids []string
 	for _, n := range nodes {
 		if n.Type != "producer" {
 			continue
 		}
-		// Find our node before resolving secrets: an unreadable secret on
-		// another connector's node is not a reason to hold this message.
 		var nc nodeConfig
 		if err := json.Unmarshal(n.Config, &nc); err != nil || nc.Type != "sitoo" || nc.Sitoo == nil {
 			continue
 		}
-		resolved, rerr := crypto.ResolveNodeSecrets(ctx, reader, tenantID, n.Config)
-		if rerr != nil {
-			return nil, route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
-		}
-		nc = nodeConfig{}
-		if err := json.Unmarshal(resolved, &nc); err != nil || nc.Sitoo == nil {
-			continue
-		}
-		return nc.Sitoo, routeTo(n.ID, nodes, edgesJSON), nil
+		mine = append(mine, n)
+		ids = append(ids, n.ID)
 	}
-	return nil, route{}, errors.New("no sitoo producer node found")
+	if len(mine) == 0 {
+		return nil, route{}, errors.New("no sitoo producer node found")
+	}
+	// One Sitoo node per pipeline: a second one would get nothing, and a
+	// fan-out could write an order twice on redelivery. The DLQ at once,
+	// nothing sent (#945).
+	if err := onenode.Several("sitoo", ids); err != nil {
+		sev := &severalNodes{err: err}
+		for _, m := range mine {
+			sev.routes = append(sev.routes, routeTo(m.ID, nodes, edgesJSON))
+		}
+		return nil, route{}, sdk.DeadLetter(sev)
+	}
+	n := mine[0]
+	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
+	if rerr != nil {
+		return nil, route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
+	}
+	var nc nodeConfig
+	if err := json.Unmarshal(resolved, &nc); err != nil || nc.Sitoo == nil {
+		return nil, route{}, errors.New("no sitoo producer node found")
+	}
+	return nc.Sitoo, routeTo(n.ID, nodes, edgesJSON), nil
 }
 
 // route is where the destination node sits in its pipeline: which node's
@@ -306,6 +331,27 @@ func (p *sitooProducer) getSitooConfig(ctx context.Context, connectionID, tenant
 type route struct {
 	predecessorID  string
 	predIsConsumer bool
+}
+
+// severalNodes is getConfig's error for a pipeline with more than one
+// Sitoo node (#945), with each node's route: Deliver dead-letters only a
+// copy one of them would take.
+type severalNodes struct {
+	err    error // wraps onenode.ErrSeveral
+	routes []route
+}
+
+func (e *severalNodes) Error() string { return e.err.Error() }
+func (e *severalNodes) Unwrap() error { return e.err }
+
+// accepts reports whether any of the nodes takes env.
+func (e *severalNodes) accepts(env *envelope.Envelope) bool {
+	for _, r := range e.routes {
+		if r.accepts(env) {
+			return true
+		}
+	}
+	return false
 }
 
 // accepts reports whether env comes from this destination's predecessor. A
@@ -353,8 +399,9 @@ func (p *sitooProducer) ServesConnection(ctx context.Context, tenantID, connecti
 		return false
 	}
 	_, _, err := p.getSitooConfig(ctx, connectionID, tenantID)
-	// A failed read answers true so Deliver runs and returns it (#704).
-	return err == nil || sdk.IsConfigUnavailable(err)
+	// A failed read answers true so Deliver runs and returns it (#704), and so
+	// does a second Sitoo node, which Deliver dead-letters (#945).
+	return err == nil || sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral)
 }
 
 // isEventNotification reports whether payload looks like a Sitoo SPI event

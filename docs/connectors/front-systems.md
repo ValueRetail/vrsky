@@ -139,6 +139,35 @@ fixed. The error on the dead-lettered message says the target address is not
 allowed without naming the address the host resolved to; the connector's log
 has it.
 
+### One Front Systems destination per pipeline
+
+A pipeline can have one Front Systems destination node. The Front Systems API creates
+records and mostly does not tell a repeat from a new one, so VRSky does not
+fan a message out to two Front Systems nodes: a retry after one of them failed
+could write it twice to the other (#945). To write to two Front Systems systems or
+resources, build a pipeline for each. Before #945 the second node silently
+got nothing.
+
+The builder flags a second Front Systems output on Deploy, and starting a pipeline
+with two is refused with the reason (`NodeConfigError`). A pipeline already
+running with two sends each message to the DLQ on its first attempt, with
+nothing written to either node and the reason in `X-Vrsky-Last-Error`.
+With a converter or filter in front of the Front Systems nodes, the DLQ also holds
+the source's raw copy of each message, because this destination does not yet
+tell the raw copy from the converted one (backlog 271). Retry only the
+messages whose envelope names the converter or filter in `_last_processed_by`
+and discard the rest: a retried raw copy goes through the converter again and
+reaches Front Systems twice.
+Stop the pipeline, remove the extra node, start it again, then retry the
+messages from the DLQ.
+
+A retry from the DLQ is published to the whole pipeline again, not to the
+Front Systems node alone. If the pipeline has other destinations as well (an HTTP
+node next to the two Front Systems nodes, say), they took the message the first time
+and get it a second time. Retry only if those targets can take a repeat.
+Otherwise discard the messages from the DLQ and send them to Front Systems through a
+pipeline whose only destination is the Front Systems node.
+
 ## The base URL
 
 Both keys go with every request to `base_url`, so both the consumer and the

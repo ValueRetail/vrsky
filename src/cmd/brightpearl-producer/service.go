@@ -19,6 +19,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
+	"github.com/ValueRetail/vrsky/pkg/onenode"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -83,14 +84,17 @@ func (p *brightpearlProducer) Configure(ctx context.Context, res *sdk.Resources)
 // failures, 429 and 503 (Brightpearl's throttle) are retried. An incomplete
 // node and a 401/403 that is not throttling are sdk.DeadLetter: the DLQ at
 // once, for a replay once the node is fixed (#734, #827).
+//
+// A pipeline with two Brightpearl nodes is sdk.DeadLetter as well, and nothing is
+// sent to either (#945).
 func (p *brightpearlProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
 	}
 	cfg, err := p.getConfig(ctx, env.IntegrationID, env.TenantID)
 	if err != nil {
-		if sdk.IsConfigUnavailable(err) {
-			return err // not acked: retried, then the DLQ
+		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
+			return err // not acked: retried or dead-lettered
 		}
 		p.logger.Debug("No Brightpearl producer config", "connection_id", env.IntegrationID, "error", err)
 		return nil
@@ -206,28 +210,40 @@ func (p *brightpearlProducer) getConfig(ctx context.Context, connectionID, tenan
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, fmt.Errorf("parse nodes: %w", err)
 	}
-	reader := crypto.NewSQLSecretReader(p.db)
+	// Find our node before resolving secrets: an unreadable secret on another
+	// connector's node is not a reason to hold this message.
+	var mine []node
+	var ids []string
 	for _, n := range nodes {
 		if n.Type != "producer" {
 			continue
 		}
-		// Find our node before resolving secrets: an unreadable secret on
-		// another connector's node is not a reason to hold this message.
 		var nc nodeConfig
 		if err := json.Unmarshal(n.Config, &nc); err != nil || nc.Type != "brightpearl" || nc.Brightpearl == nil {
 			continue
 		}
-		resolved, rerr := crypto.ResolveNodeSecrets(ctx, reader, tenantID, n.Config)
-		if rerr != nil {
-			return nil, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
-		}
-		nc = nodeConfig{}
-		if err := json.Unmarshal(resolved, &nc); err != nil || nc.Brightpearl == nil {
-			continue
-		}
-		return nc.Brightpearl, nil
+		mine = append(mine, n)
+		ids = append(ids, n.ID)
 	}
-	return nil, errors.New("no brightpearl producer node found")
+	if len(mine) == 0 {
+		return nil, errors.New("no brightpearl producer node found")
+	}
+	// One Brightpearl node per pipeline: a second one would get nothing, and a
+	// fan-out could write twice on redelivery. The DLQ at once, nothing
+	// sent (#945).
+	if err := onenode.Several("brightpearl", ids); err != nil {
+		return nil, sdk.DeadLetter(err)
+	}
+	n := mine[0]
+	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
+	if rerr != nil {
+		return nil, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
+	}
+	var nc nodeConfig
+	if err := json.Unmarshal(resolved, &nc); err != nil || nc.Brightpearl == nil {
+		return nil, errors.New("no brightpearl producer node found")
+	}
+	return nc.Brightpearl, nil
 }
 
 // ServesConnection reports whether this connection has a Brightpearl destination —
@@ -238,6 +254,7 @@ func (p *brightpearlProducer) ServesConnection(ctx context.Context, tenantID, co
 		return false
 	}
 	_, err := p.getConfig(ctx, connectionID, tenantID)
-	// A failed read answers true so Deliver runs and returns it (#704).
-	return err == nil || sdk.IsConfigUnavailable(err)
+	// A failed read answers true so Deliver runs and returns it (#704), and so
+	// does a second Brightpearl node, which Deliver dead-letters (#945).
+	return err == nil || sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral)
 }

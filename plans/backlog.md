@@ -2040,13 +2040,50 @@ Last updated 2026-10-28.
     `httpthrottle.Credential`, and `TestThrottled` would keep it honest.
     Found in #827. Now issue #944.
 
-268. **The vendor destinations write to the first node only.** Sitoo, Front
+268. ~~**The vendor destinations write to the first node only.**~~ (#945) Sitoo, Front
     Systems, Visma, Brightpearl, Business Central and SAP take the first
     producer node of their type on a connection (`getConfig` returns at the
     first match) and never see a second one, where the HTTP, Kafka and other
     destinations fan out. A pipeline with two Sitoo destinations silently
     writes to one. Either fan out like the others (joining errors, as #825
     did) or refuse a second node at start. Found in #827. Now issue #945.
+
+269. **The builder hides why a start was refused.** `startDeployed`
+    (`ui/src/services/deployPipeline.ts`) reports a refused start with
+    `getErrorMessage`, which is the API's top-level `message`. For a
+    `NodeConfigError` that is "pipeline is not fully configured"; the actual
+    reasons are in `details.errors` and never reach the toast. Every start
+    check in `ValidateNodeConfigs` and `checkRemoteAgentNodes` is affected.
+    Show the list (or its first entries) in the "saved, not started" toast.
+    #945 worked around it for its own rule with a builder-side check. Found
+    in #945.
+
+270. **Four Postgres password tests don't skip without a database.**
+    `TestDBConsumer_PasswordWithSpaceAndQuote` and
+    `TestDBConsumer_HandlersAcceptPasswordWithSpaceAndQuote`
+    (`src/cmd/db-consumer/password_pg_test.go`), and
+    `TestDeliver_PasswordWithSpaceAndQuoteSignsIn` and
+    `TestTestConnection_PasswordWithSpaceAndQuote`
+    (`src/cmd/db-producer/deliver_pg_test.go`, through `oddRole`) open
+    `os.Getenv(testdb.EnvVar)` directly. With the variable unset, lib/pq
+    falls back to localhost:5432, and the tests fail instead of skipping as
+    their comments say (locally: "SSL is not enabled on the server" against a
+    Docker Postgres). Go through `testdb` or skip on an empty URL. Found in
+    #945.
+
+271. **Four vendor destinations write the raw copy as well as the converted
+    one.** Visma, Front Systems, Brightpearl and SAP S/4HANA have no route
+    check: `Deliver` (`src/cmd/visma-producer/service.go`,
+    `front-systems-producer`, `brightpearl-producer`, `sap-s4hana-producer`)
+    never reads `_last_processed_by`. Every node publishes on
+    `vrsky.data.<tenant>.pipeline.<connection>` (`messaging.DataSubject`;
+    `cmd/data-converter` publishes its result there too), every producer
+    durable reads `vrsky.data.>`, and nothing in `pkg/sdk` filters on the
+    route. So with a converter or filter in front, the vendor gets the
+    source's raw page and then the converted one: a harness test on main
+    (981ea6e6) counted two writes per message on each of the four. Sitoo and
+    Business Central have the `route` check (#435); give these four the
+    same, with a harness test per producer. Found in the review of #945.
 
 ## Human
 

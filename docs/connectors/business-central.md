@@ -259,6 +259,34 @@ same way, except that a `4xx` other than `401`/`403` from the lookup is retried
 and then dead-lettered, where the same answer to the write itself is dropped.
 A payload that is not a JSON object cannot be looked up and is dropped.
 
+### One Business Central destination per pipeline
+
+A pipeline can have one Business Central destination node. The Business Central API creates
+records and mostly does not tell a repeat from a new one, so VRSky does not
+fan a message out to two Business Central nodes: a retry after one of them failed
+could write it twice to the other (#945). To write to two Business Central systems or
+resources, build a pipeline for each. Before #945 the second node silently
+got nothing.
+
+The builder flags a second Business Central output on Deploy, and starting a pipeline
+with two is refused with the reason (`NodeConfigError`). A pipeline already
+running with two sends each message to the DLQ on its first attempt, with
+nothing written to either node and the reason in `X-Vrsky-Last-Error`.
+With a converter or filter in front of the Business Central nodes, only the copy they
+would take goes to the DLQ. The source's raw copy is acked as usual, unless
+one of the nodes takes the source directly: then the raw copy is in the DLQ
+too. Stop the pipeline, remove the extra node, start it again, then retry the
+messages from the DLQ. If the node you kept sits behind the converter or
+filter, retry only the copies whose `_last_processed_by` names that converter
+or filter; a retried raw copy goes through it again and would write twice.
+
+A retry from the DLQ is published to the whole pipeline again, not to the
+Business Central node alone. If the pipeline has other destinations as well (an HTTP
+node next to the two Business Central nodes, say), they took the message the first time
+and get it a second time. Retry only if those targets can take a repeat.
+Otherwise discard the messages from the DLQ and send them to Business Central through a
+pipeline whose only destination is the Business Central node.
+
 ## Templates: Sitoo ⇄ Business Central (beta)
 
 Two onboarding templates connect Business Central to Sitoo POS through a
