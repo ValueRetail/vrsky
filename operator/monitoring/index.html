@@ -2742,6 +2742,16 @@ logs (JSON → Loki). All three are provisioned in Grafana
   being delivered and not kept: <code>reason</code> is <code>permanent</code> (<code>sdk.Permanent</code>) or
   <code>unparseable_envelope</code>. No alert yet; a dropped message has no replay</li>
 <li><code>vrsky_message_processing_seconds</code> — processing latency histogram</li>
+<li><code>vrsky_retailhero_report_conflicts_total{connector,exported_connector}</code> —
+  409 answers Retailhero gave to Bifrost catalogue reports (a lost or
+  replaced Bifrost report log). It counts answers, so a report sent again
+  and refused again counts twice. <code>connector</code> is the pod's app label
+  (<code>vrsky-bifrost-catalogue-producer</code>) from the <code>vrsky-connectors</code>
+  PodMonitor; the worker's own label, <code>bifrost-catalogue-producer</code>, comes
+  out as <code>exported_connector</code>. <code>RetailheroReportConflict</code> fires on any
+  increase, and on a new series that is already above 0 (409s handled
+  before the pod's first scrape); what to do is on the
+  <a href="../../connectors/bifrost-catalogue/#when-retailhero-answers-409">Bifrost catalogue page</a></li>
 <li><code>vrsky_mgmtapi_http_request_duration_seconds</code>, <code>..._requests_total</code> — API SLIs</li>
 <li><code>vrsky_tls_cert_expiry_timestamp_seconds{path}</code> — cert-expiry gauge</li>
 <li><code>webhook_signature_failures_total</code>, <code>webhook_client_cert_failures_total</code> — auth rejections</li>

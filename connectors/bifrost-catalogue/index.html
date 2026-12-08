@@ -2012,6 +2012,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#when-retailhero-answers-409" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When Retailhero answers 409
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#order-and-duplicates" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2719,6 +2730,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#when-retailhero-answers-409" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When Retailhero answers 409
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#order-and-duplicates" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3008,43 +3030,104 @@ nothing feeds it. What VRSky asked Bifrost for is on #898.</p>
 <p>Each message is one report line, a JSON object with a whole-number <code>seq</code> from
 1. The destination posts <code>{"storeId": "&lt;store_id&gt;", "report": &lt;the line&gt;}</code>,
 with the line byte for byte (only the newline around it trimmed).</p>
+<p>Retailhero's answers follow its contract ("Reports (#3946)" in Retailhero's
+<code>docs/contracts/pos-publication-bifrost-catalogue.md</code>, #968):</p>
 <table>
 <thead>
 <tr>
 <th>Retailhero answers</th>
 <th>Result</th>
+<th>Next report of the store</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>201 (recorded), 200 (the same store and seq again)</td>
+<td>201 <code>recorded</code>, 200 <code>repeated</code> (the same store and seq with the same content)</td>
 <td>Done.</td>
+<td>Goes ahead.</td>
 </tr>
 <tr>
-<td>409 (the same seq with other content)</td>
-<td>Retried, then the DLQ. Logged as an error with Retailhero's code; the next report goes ahead.</td>
+<td>409 <code>intent-conflict</code> (the same store and seq with other content)</td>
+<td>The DLQ on the first attempt, an error log, <code>vrsky_retailhero_report_conflicts_total</code> and the <code>RetailheroReportConflict</code> alert. See <a href="#when-retailhero-answers-409">When Retailhero answers 409</a>.</td>
+<td>Goes ahead.</td>
 </tr>
 <tr>
-<td>Another 4xx</td>
-<td>Retried, then the DLQ, with Retailhero's code; the next report goes ahead.</td>
+<td>400 <code>request-invalid</code>, <code>body-too-large</code></td>
+<td>The DLQ on the first attempt. The reason names the offending members as JSON pointers (<code>/report/...</code>). A U+0000 anywhere in the line is one of these. Bifrost has to fix the line; a retry sends the same line.</td>
+<td>Goes ahead.</td>
 </tr>
 <tr>
-<td>401, 403</td>
-<td>Retried, then the DLQ: check the credential. The next report waits (see below).</td>
+<td>403 <code>action-not-granted</code></td>
+<td>The DLQ on the first attempt. The node's credential has no <code>pos-publication.report</code> grant, or no active Bifrost catalogue target serves <code>store_id</code> in its tenant. Fix that in Retailhero, then retry the messages from the DLQ, oldest first.</td>
+<td>Goes ahead, and gets the same 403 until it is fixed.</td>
+</tr>
+<tr>
+<td>401</td>
+<td>Retried, then the DLQ: check the credential.</td>
+<td>Waits (see below).</td>
 </tr>
 <tr>
 <td>429</td>
 <td>Retried after <code>Retry-After</code>.</td>
+<td>Waits.</td>
 </tr>
 <tr>
-<td>408, 425, 5xx, network error, redirect</td>
+<td>408, 425, 5xx (503 included), network error, redirect</td>
 <td>Retried (1 s, 5 s, 30 s, 2 min), then the DLQ.</td>
+<td>Waits.</td>
+</tr>
+<tr>
+<td>Another 4xx (404, 422, …; not in the contract, so a wrong <code>url</code> or a proxy)</td>
+<td>Retried, then the DLQ.</td>
+<td>Goes ahead.</td>
 </tr>
 </tbody>
 </table>
+<p>Every DLQ entry's last error (<code>X-Vrsky-Last-Error</code>) names the store and the
+seq, with Retailhero's code, the JSON pointers of a 400 and the correlation
+id Retailhero can look the request up by.</p>
+<p>A 403 doesn't hold the next report because it can't be about one report:
+every later report of the store gets it too. Holding them would only delay
+them by the 2-minute gap wait, use the worker's delayed slots meanwhile,
+and put some of them in the DLQ as "waits for report N" instead of the real
+reason. A report that arrives after the grant is fixed can reach Retailhero
+before the replayed ones. That changes nothing on Retailhero's side: it keys
+reports on store and seq, and joins a <code>till-loaded</code> to its
+<code>import-committed</code> by <code>version</code> when it reads them.</p>
+<p>If a message reaches two report nodes and one of them gets a 409, 400 or 403
+while the other is only retried (a 503, say), the message is retried for the
+other node. The first node has already moved its lane past the report, so
+on each retry it sends it again and gets the same answer. Once the other node has the report, the
+message goes to the DLQ with the first node's reason. If the other node never
+gets it, the message goes there after the fifth attempt with both reasons.
+The DLQ's last-error header is capped at 512 bytes, so the second node's
+reason may be cut short there; the worker's log has the whole text.</p>
 <p>A message that is not a report (not a JSON object, no usable <code>seq</code>), or a node
 with a setting missing, is retried and kept in the DLQ too: a report is never
 dropped. No error text carries the URL or the credential.</p>
+<h3 id="when-retailhero-answers-409">When Retailhero answers 409<a class="headerlink" href="#when-retailhero-answers-409" title="Permanent link">&para;</a></h3>
+<p>A 409 means Retailhero already holds a report under this store and seq with
+other content. Bifrost numbers its report lines once and never reuses a
+<code>seq</code>, so the usual cause is a lost or replaced Bifrost report log (a
+recreated <code>reports.jsonl</code>, a restored backup, a catalogue-api moved to new
+storage) that started counting from 1 again. Retailhero keeps what it has and
+records nothing over it.</p>
+<ol>
+<li>Find the store and seq in the DLQ entry's "Last error" (the pipeline's
+   DLQ panel in the builder, or the connection's events).</li>
+<li>Compare the line in the DLQ entry with Retailhero's record for that store
+   and seq (the publication page, or ask Retailhero with the correlation id
+   from the error). If they are the same report with a field that differs
+   in form only, say so to Retailhero; nothing is lost.</li>
+<li>If they are different reports, Bifrost's log has started over. Stop and
+   agree with Bifrost and Retailhero what the new log means before anything
+   is recorded under those numbers. Don't retry the DLQ entries until then:
+   each retry gets the same 409.</li>
+<li>Once Retailhero's records for the store are cleared, reset the lane
+   here as described below, then retry the DLQ entries oldest first.</li>
+</ol>
+<p>One lost log gives a 409 for every report up to where the old log ended, so
+expect many DLQ entries and a single alert.</p>
 <h3 id="order-and-duplicates">Order and duplicates<a class="headerlink" href="#order-and-duplicates" title="Permanent link">&para;</a></h3>
 <p>Retailhero takes one report per call, in <code>seq</code> order per store, and keys them
 on (store, seq). The destination keeps a lane per node in
@@ -3053,8 +3136,8 @@ it is done with. The lane is locked while a report is sent, so even two pods
 in a rolling update send one report of a store at a time.</p>
 <ul>
 <li>The first report a lane sees is its start.</li>
-<li>The next <code>seq</code> is sent. Delivered, or refused for good (409, another 4xx),
-  moves the lane on.</li>
+<li>The next <code>seq</code> is sent. Delivered, or refused for good (409, 400, 403,
+  another 4xx), moves the lane on.</li>
 <li>A later <code>seq</code> while the one before it is not done waits: it is retried
   without being sent. If the gap has not closed after 2 minutes it is sent
   anyway and logged as a warning (<code>Sent a catalogue report past a gap</code>). The
@@ -3087,7 +3170,7 @@ strict when Retailhero has been down, replay the DLQ oldest first.</p>
 moment. Change <code>store_id</code> only when nothing is being retried or waiting in the
 DLQ, or those reports are recorded under the new store.</p>
 <p>If Bifrost starts its <code>seq</code> over (its report log recreated), every report
-fails with 409: the lane takes the low numbers for repeats and sends them,
+fails with 409 (<a href="#when-retailhero-answers-409">above</a>): the lane takes the low numbers for repeats and sends them,
 and Retailhero already holds other reports under those numbers. Bifrost
 must not reuse a <code>seq</code>. If it happened anyway, Retailhero's records for the
 store have to be cleared on Retailhero's side, and the lane reset here.
