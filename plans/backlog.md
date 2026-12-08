@@ -2058,6 +2058,19 @@ Last updated 2026-10-28.
     #945 worked around it for its own rule with a builder-side check. Found
     in #945.
 
+270. **Four Postgres password tests don't skip without a database.**
+    `TestDBConsumer_PasswordWithSpaceAndQuote` and
+    `TestDBConsumer_HandlersAcceptPasswordWithSpaceAndQuote`
+    (`src/cmd/db-consumer/password_pg_test.go`), and
+    `TestDeliver_PasswordWithSpaceAndQuoteSignsIn` and
+    `TestTestConnection_PasswordWithSpaceAndQuote`
+    (`src/cmd/db-producer/deliver_pg_test.go`, through `oddRole`) open
+    `os.Getenv(testdb.EnvVar)` directly. With the variable unset, lib/pq
+    falls back to localhost:5432, and the tests fail instead of skipping as
+    their comments say (locally: "SSL is not enabled on the server" against a
+    Docker Postgres). Go through `testdb` or skip on an empty URL. Found in
+    #945.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource
