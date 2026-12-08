@@ -370,7 +370,7 @@ export function validatePipelineConnections(nodes: Node[], edges: Edge[]): Valid
   const outputsByKind = new Map<string, Node[]>()
   for (const p of producers) {
     const kind = p.data?.config?.type
-    if (typeof kind !== 'string' || !(kind in ONE_NODE_OUTPUTS)) continue
+    if (typeof kind !== 'string' || !Object.hasOwn(ONE_NODE_OUTPUTS, kind)) continue
     outputsByKind.set(kind, [...(outputsByKind.get(kind) ?? []), p])
   }
   for (const [kind, outs] of outputsByKind) {

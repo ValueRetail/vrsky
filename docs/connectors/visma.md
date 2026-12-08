@@ -127,7 +127,21 @@ The builder flags a second Visma output on Deploy, and starting a pipeline
 with two is refused with the reason (`NodeConfigError`). A pipeline already
 running with two sends each message to the DLQ on its first attempt, with
 nothing written to either node and the reason in `X-Vrsky-Last-Error`.
-Remove the extra node, then retry the messages from the DLQ.
+With a converter or filter in front of the Visma nodes, the DLQ also holds
+the source's raw copy of each message, because this destination does not yet
+tell the raw copy from the converted one (backlog 271). Retry only the
+messages whose envelope names the converter or filter in `_last_processed_by`
+and discard the rest: a retried raw copy goes through the converter again and
+reaches Visma twice.
+Stop the pipeline, remove the extra node, start it again, then retry the
+messages from the DLQ.
+
+A retry from the DLQ is published to the whole pipeline again, not to the
+Visma node alone. If the pipeline has other destinations as well (an HTTP
+node next to the two Visma nodes, say), they took the message the first time
+and get it a second time. Retry only if those targets can take a repeat.
+Otherwise discard the messages from the DLQ and send them to Visma through a
+pipeline whose only destination is the Visma node.
 
 ## Notes & roadmap
 

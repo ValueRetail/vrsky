@@ -2071,6 +2071,20 @@ Last updated 2026-10-28.
     Docker Postgres). Go through `testdb` or skip on an empty URL. Found in
     #945.
 
+271. **Four vendor destinations write the raw copy as well as the converted
+    one.** Visma, Front Systems, Brightpearl and SAP S/4HANA have no route
+    check: `Deliver` (`src/cmd/visma-producer/service.go`,
+    `front-systems-producer`, `brightpearl-producer`, `sap-s4hana-producer`)
+    never reads `_last_processed_by`. Every node publishes on
+    `vrsky.data.<tenant>.pipeline.<connection>` (`messaging.DataSubject`;
+    `cmd/data-converter` publishes its result there too), every producer
+    durable reads `vrsky.data.>`, and nothing in `pkg/sdk` filters on the
+    route. So with a converter or filter in front, the vendor gets the
+    source's raw page and then the converted one: a harness test on main
+    (981ea6e6) counted two writes per message on each of the four. Sitoo and
+    Business Central have the `route` check (#435); give these four the
+    same, with a harness test per producer. Found in the review of #945.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

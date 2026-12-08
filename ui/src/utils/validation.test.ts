@@ -807,6 +807,8 @@ describe('validatePipelineConnections: one output per vendor kind', () => {
     { kinds: ['http', 'http'], refused: [] },
     { kinds: ['sitoo', 'http'], refused: [] },
     { kinds: ['sitoo', 'visma'], refused: [] },
+    // A key every object inherits is not a vendor kind.
+    { kinds: ['toString', 'toString'], refused: [] },
     { kinds: ['sitoo', 'sitoo'], refused: ['one Sitoo output, this one has 2 (Out 1, Out 2)'] },
     {
       kinds: ['sap_s4hana', 'brightpearl', 'sap_s4hana', 'brightpearl', 'sap_s4hana'],

@@ -272,7 +272,17 @@ The builder flags a second Business Central output on Deploy, and starting a pip
 with two is refused with the reason (`NodeConfigError`). A pipeline already
 running with two sends each message to the DLQ on its first attempt, with
 nothing written to either node and the reason in `X-Vrsky-Last-Error`.
-Remove the extra node, then retry the messages from the DLQ.
+With a converter or filter in front of the Business Central nodes, only the copy they
+would take goes to the DLQ; the source's raw copy is acked as usual.
+Stop the pipeline, remove the extra node, start it again, then retry the
+messages from the DLQ.
+
+A retry from the DLQ is published to the whole pipeline again, not to the
+Business Central node alone. If the pipeline has other destinations as well (an HTTP
+node next to the two Business Central nodes, say), they took the message the first time
+and get it a second time. Retry only if those targets can take a repeat.
+Otherwise discard the messages from the DLQ and send them to Business Central through a
+pipeline whose only destination is the Business Central node.
 
 ## Templates: Sitoo ⇄ Business Central (beta)
 

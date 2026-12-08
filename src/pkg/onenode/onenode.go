@@ -70,6 +70,6 @@ func Several(kind string, nodeIDs []string) error {
 	if len(nodeIDs) < 2 {
 		return nil
 	}
-	return fmt.Errorf("%w: %s; nothing was sent to any of them, retry the message from the DLQ once there is one",
+	return fmt.Errorf("%w: %s; nothing was sent to any of them, retry the message from the DLQ once the pipeline has one node",
 		ErrSeveral, Reason(kind, nodeIDs))
 }

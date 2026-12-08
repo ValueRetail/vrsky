@@ -185,3 +185,50 @@ func TestOneNodeKindsMatchTheProducers(t *testing.T) {
 		}
 	}
 }
+
+// A Sitoo source and a Sitoo destination in one pipeline is fine: the rule is
+// about destination nodes.
+func TestValidateNodeConfigs_SitooSourceAndSitooDestination(t *testing.T) {
+	conn := pipeline(vendorDest("sitoo"), vendorDest("sitoo"))
+	if err := NewValidator().ValidateNodeConfigs(conn); err != nil && strings.Contains(err.Error(), "destination nodes (") {
+		t.Fatalf("a Sitoo source next to a Sitoo destination was refused: %v", err)
+	}
+}
+
+// The builder's list (ONE_NODE_OUTPUTS in ui/src/utils/validation.ts) and
+// pkg/onenode name the same kinds by the same names, so the builder flags
+// exactly what the start refuses. Reads the UI source; run with -count=1.
+func TestOneNodeKindsMatchTheBuilder(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "ui", "src", "utils", "validation.ts")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Skipf("UI source not available (%v) — drift guard skipped", err)
+	}
+	block := regexp.MustCompile(`(?s)export const ONE_NODE_OUTPUTS[^=]*=\s*\{(.*?)\n\}`).FindSubmatch(src)
+	if block == nil {
+		t.Fatal("ONE_NODE_OUTPUTS not found in validation.ts — the markup changed; update this test")
+	}
+	entries := regexp.MustCompile(`(?m)^\s*([a-z0-9_]+):\s*'([^']+)',?\s*$`).FindAllSubmatch(block[1], -1)
+	ui := map[string]string{}
+	for _, e := range entries {
+		ui[string(e[1])] = string(e[2])
+	}
+	if len(ui) == 0 {
+		t.Fatal("no entries parsed from ONE_NODE_OUTPUTS — the markup changed; update this test")
+	}
+	for _, kind := range onenode.Kinds() {
+		label, ok := ui[kind]
+		if !ok {
+			t.Errorf("onenode lists %q but the builder's ONE_NODE_OUTPUTS does not", kind)
+			continue
+		}
+		if want := "2 " + label + " destination nodes"; !strings.Contains(onenode.Reason(kind, []string{"a", "b"}), want) {
+			t.Errorf("the builder calls %q %q, but onenode's reason %q does not", kind, label, onenode.Reason(kind, []string{"a", "b"}))
+		}
+	}
+	for kind := range ui {
+		if !onenode.Only(kind) {
+			t.Errorf("the builder flags a second %q output but onenode does not list it", kind)
+		}
+	}
+}
