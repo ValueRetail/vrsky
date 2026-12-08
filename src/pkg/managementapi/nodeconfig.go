@@ -10,6 +10,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
+	"github.com/ValueRetail/vrsky/pkg/onenode"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 )
 
@@ -188,11 +189,46 @@ func (v *Validator) ValidateNodeConfigs(conn *Connection) error {
 			errors = append(errors, validateTransformNodeConfig(node)...)
 		}
 	}
+	errors = append(errors, validateOneVendorNode(conn.Nodes)...)
 
 	if len(errors) > 0 {
 		return &DAGValidationError{Errors: errors}
 	}
 	return nil
+}
+
+// validateOneVendorNode refuses a pipeline with two destination nodes of a
+// kind whose worker writes to one node only (pkg/onenode, #945). Before, the
+// second node got nothing and nobody was told; the worker now dead-letters
+// such a pipeline's messages, and this tells the user at start. Not on save:
+// a canvas mid-edit may hold both while one is being changed.
+func validateOneVendorNode(nodes []*Node) []string {
+	byKind := map[string][]string{}
+	var kinds []string
+	for _, node := range nodes {
+		if node == nil || node.Type != "producer" {
+			continue
+		}
+		var raw map[string]json.RawMessage
+		if json.Unmarshal(node.Config, &raw) != nil {
+			continue
+		}
+		kind := stringField(raw, "type")
+		if !onenode.Only(kind) {
+			continue
+		}
+		if _, seen := byKind[kind]; !seen {
+			kinds = append(kinds, kind)
+		}
+		byKind[kind] = append(byKind[kind], node.ID)
+	}
+	var errs []string
+	for _, kind := range kinds {
+		if ids := byKind[kind]; len(ids) > 1 {
+			errs = append(errs, onenode.Reason(kind, ids))
+		}
+	}
+	return errs
 }
 
 // validateEdgeNodeConfig checks one consumer/producer node against the rule for
