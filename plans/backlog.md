@@ -2038,7 +2038,7 @@ Last updated 2026-10-28.
     into `pkg/httpthrottle` for the six vendor destinations. The HTTP
     destination still has its own copy; `throttled` could call
     `httpthrottle.Credential`, and `TestThrottled` would keep it honest.
-    Found in #827.
+    Found in #827. Now issue #944.
 
 268. **The vendor destinations write to the first node only.** Sitoo, Front
     Systems, Visma, Brightpearl, Business Central and SAP take the first
@@ -2046,7 +2046,7 @@ Last updated 2026-10-28.
     first match) and never see a second one, where the HTTP, Kafka and other
     destinations fan out. A pipeline with two Sitoo destinations silently
     writes to one. Either fan out like the others (joining errors, as #825
-    did) or refuse a second node at start. Found in #827.
+    did) or refuse a second node at start. Found in #827. Now issue #945.
 
 ## Human
 
