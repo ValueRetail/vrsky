@@ -2772,10 +2772,17 @@ a message routed to the owning tenant/connection.</p>
 <span class="p">}</span>
 </code></pre></div>
 <p>Delivery failures are classified for correct retry behaviour: <code>2xx</code> acks; <code>429</code>
-and <code>503</code>/<code>5xx</code>/network errors retry, and after the last attempt the message
-goes to the DLQ. <code>4xx</code> (including <code>401</code>/<code>403</code>), an incomplete node config and
-a payload that is not JSON are permanent: the message is logged and dropped,
-not dead-lettered. A base URL
+and <code>503</code>/<code>5xx</code>/network errors retry (Brightpearl throttles with <code>503</code>), and
+after the last attempt the message goes to the DLQ. A <code>401</code>/<code>403</code> (the app
+ref or staff token is refused) and an incomplete node config (no <code>app_ref</code>,
+staff token, base URL or <code>resource</code>) go to the DLQ on the first attempt, with
+the error in <code>X-Vrsky-Last-Error</code> (#827). Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A <code>401</code>/<code>403</code> that says the API is throttling (a <code>Retry-After</code> header,
+<code>X-RateLimit-Remaining: 0</code>, or <code>rateLimitExceeded</code> in a <code>403</code>'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Other <code>4xx</code> answers and a payload that is not JSON are permanent: the message
+is logged and dropped, not dead-lettered. A base URL
 the connector refuses (below) is retried like a network error, so those
 messages end in the DLQ and can be retried from there once the node is fixed.</p>
 <h2 id="the-base-url">The base URL<a class="headerlink" href="#the-base-url" title="Permanent link">&para;</a></h2>

@@ -2732,10 +2732,18 @@ a one-element array so downstream steps always see a list.</p>
 </code></pre></div>
 <p>Delivery failures are classified for correct retry behaviour: <code>2xx</code> acks; <code>429</code>
 and <code>503</code>/<code>5xx</code>/network errors retry, and go to the DLQ once the retries are
-used up. Other <code>4xx</code> answers, <code>401</code>/<code>403</code> included, an incomplete node config
-and a payload that is not JSON are permanent: the message is logged and
-dropped, not retried and not dead-lettered. A failure to get a token is
-retried.</p>
+used up. A failure to get a token is retried too. A <code>401</code>/<code>403</code> (the client,
+its scope or the company is refused) and an incomplete node config (no
+<code>base_url</code>, <code>scope</code>, <code>client_id</code>, client secret or <code>resource</code>) go to the DLQ
+on the first attempt, with the error in <code>X-Vrsky-Last-Error</code> (#827). The token
+is fetched for every delivery, so a <code>401</code> was given to a fresh token and is
+not retried with another. Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A <code>401</code>/<code>403</code> that says the API is throttling (a <code>Retry-After</code> header,
+<code>X-RateLimit-Remaining: 0</code>, or <code>rateLimitExceeded</code> in a <code>403</code>'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Other <code>4xx</code> answers and a payload that is not JSON are permanent: the message
+is logged and dropped, not retried and not dead-lettered.</p>
 <h2 id="notes-roadmap">Notes &amp; roadmap<a class="headerlink" href="#notes-roadmap" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Per-service paging</strong> — Visma's paging differs across services (Financials

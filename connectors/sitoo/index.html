@@ -2950,11 +2950,17 @@ and the converted one is written.</p>
 <code>429</code>, <code>5xx</code>/network errors and a <code>base_url</code> the connector refuses (below)
 are retried and go to the DLQ once the retries are used up, so a message
 refused for its <code>base_url</code> can be replayed from the DLQ once the node is
-fixed. <code>4xx</code> (bad request/data) and
-<code>401</code>/<code>403</code> (auth) are permanent: the message is logged and dropped, not
-retried and not dead-lettered. So is a payload that is not JSON, a Sitoo
-webhook event notification (it is not a resource) and an incomplete node
-config (account, site, API id or password missing).</p>
+fixed. A <code>401</code>/<code>403</code> (the API id or password is refused) and an incomplete
+node config (account, site, API id or password missing) go to the DLQ on the
+first attempt, with the error in <code>X-Vrsky-Last-Error</code> (#827): no retry gets
+past them, but the message is fine. Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A <code>401</code>/<code>403</code> that says the API is throttling (a <code>Retry-After</code> header,
+<code>X-RateLimit-Remaining: 0</code> or Sitoo's <code>X-Rate-Limit-Remaining: 0</code>, or <code>rateLimitExceeded</code> in a <code>403</code>'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Other <code>4xx</code> answers (bad request or data) are permanent: the message is
+logged and dropped, not retried and not dead-lettered. So is a payload that is
+not JSON and a Sitoo webhook event notification (it is not a resource).</p>
 <h3 id="the-base-url">The base URL<a class="headerlink" href="#the-base-url" title="Permanent link">&para;</a></h3>
 <p>Every request carries the node's API ID and password, and <code>base_url</code> is set in
 the node, so the connector only calls addresses it can trust:</p>

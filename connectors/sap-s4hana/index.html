@@ -2794,12 +2794,25 @@ result. There is no setting for it.</p>
 </code></pre></div>
 <p>Delivery failures are classified for correct retry behaviour: <code>2xx</code> acks; <code>429</code>
 and <code>503</code>/<code>5xx</code>/network errors retry with backoff and go to the DLQ once the
-retries are used up. Other <code>4xx</code> answers to the write, <code>401</code>/<code>403</code> auth
-failures included, are permanent: the message is acked and dropped (the error
-is logged), not retried and not dead-lettered. So is an incomplete node
-config or a payload that is not JSON. The token fetch comes first, though:
-if SAP answers it with anything but <code>2xx</code> (a rejected login shows up
-here), the message is retried and dead-lettered like a network error.
+retries are used up. A <code>401</code>/<code>403</code> and an incomplete node config go to the DLQ
+on the first attempt, with the error in <code>X-Vrsky-Last-Error</code> (#827). That
+covers the CSRF token fetch, where a rejected login shows up first
+(<code>csrf fetch auth 401</code>), and the write. A <code>403</code> that still asks for a CSRF
+token after the one re-fetch is different: the fetch with the same credential
+just worked, so it is retried, then goes to the DLQ. The usual cause is SAP
+app servers behind a web dispatcher or load balancer without session affinity,
+so the fetch and the write land on different servers; a retry opens a new
+session. If those messages keep reaching the DLQ, check the affinity. With <code>oauth2</code> the token is fetched for every delivery, so
+a <code>401</code> was given to a fresh token and is not retried with another.
+Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A <code>401</code>/<code>403</code> that says the API is throttling (a <code>Retry-After</code> header,
+<code>X-RateLimit-Remaining: 0</code>, or <code>rateLimitExceeded</code> in a <code>403</code>'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Any other non-<code>2xx</code> on the token fetch is retried and dead-lettered like a
+network error. Other <code>4xx</code> answers to the write are permanent: the message is
+acked and dropped (the error is logged), not retried and not dead-lettered.
+So is a payload that is not JSON.
 An address the connector refuses (below) is
 retried like a network error and then goes to the DLQ with its payload, so it
 can be replayed once the node is fixed. Its error says the address was refused

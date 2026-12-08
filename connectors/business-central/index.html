@@ -2939,10 +2939,20 @@ with <code>PATCH</code> — updates send <code>If-Match: *</code>).</p>
 </code></pre></div>
 <p>Delivery failures are classified for correct retry behaviour: <code>2xx</code> acks; <code>429</code>
 and <code>503</code>/<code>5xx</code>/network errors and a refused address retry, then go to the
-DLQ; <code>4xx</code> bad-data and <code>401</code>/<code>403</code> auth are poison: the message is acked and
-dropped with a log line, not dead-lettered. An incomplete node config and a
-payload that is not JSON are dropped the same way. A failure to get a token is
-retried.</p>
+DLQ. A failure to get a token is retried too. A <code>401</code>/<code>403</code> (the app
+registration's secret or its permissions in Business Central) and an
+incomplete node config (no <code>aad_tenant_id</code>, <code>client_id</code>, client secret or
+<code>company_id</code>) go to the DLQ on the first attempt, with the error in
+<code>X-Vrsky-Last-Error</code> (#827). The token is fetched for every delivery, so a
+<code>401</code> was given to a fresh token and is not retried with another.
+Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A <code>401</code>/<code>403</code> that says the API is throttling (a <code>Retry-After</code> header,
+<code>X-RateLimit-Remaining: 0</code>, or <code>rateLimitExceeded</code> in a <code>403</code>'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Other <code>4xx</code> (bad data) are poison: the message is acked and dropped with a
+log line, not dead-lettered. A payload that is not JSON is dropped the same
+way.</p>
 <p>With <code>dedupe_fields</code>, the existence lookup before a <code>POST</code> is classified the
 same way, except that a <code>4xx</code> other than <code>401</code>/<code>403</code> from the lookup is retried
 and then dead-lettered, where the same answer to the write itself is dropped.
