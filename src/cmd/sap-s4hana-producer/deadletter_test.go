@@ -165,7 +165,7 @@ func dlDB(t *testing.T, nodeConfigs ...map[string]any) *sql.DB {
 	mock.MatchExpectationsInOrder(false)
 	for i := 0; i < 4*messaging.MaxDeliveryAttempts; i++ {
 		mock.ExpectQuery("FROM connections WHERE id").
-			WillReturnRows(sqlmock.NewRows([]string{"nodes"}).AddRow(nodes))
+			WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow(nodes, []byte(`[]`)))
 	}
 	return db
 }

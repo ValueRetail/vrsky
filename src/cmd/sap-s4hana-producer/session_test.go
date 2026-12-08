@@ -184,8 +184,8 @@ func TestDeliver_SessionCookiesStayWithTheirConnection(t *testing.T) {
 			for _, i := range tt.order {
 				c := tt.conns[i]
 				nodes := `[{"id":"p1","type":"producer","config":{"type":"sap_s4hana","sap_s4hana":{` + c.block(srv.URL) + `}}}]`
-				mock.ExpectQuery("SELECT nodes FROM connections").WithArgs(c.conn, c.tenant).
-					WillReturnRows(sqlmock.NewRows([]string{"nodes"}).AddRow([]byte(nodes)))
+				mock.ExpectQuery("SELECT nodes, edges FROM connections").WithArgs(c.conn, c.tenant).
+					WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(`[]`)))
 			}
 
 			deliver := func(c sapConn) error {

@@ -238,8 +238,8 @@ func TestLogoff_DeliverLogsOffAfterAFailedWrite(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	p.db = db
 	nodes := `[{"id":"p1","type":"producer","config":{"type":"sap_s4hana","sap_s4hana":{"api_base_url":"` + srv.URL + svcRoot + `","entity_set":"Missing","username":"alice","password":"pw"}}}]`
-	mock.ExpectQuery("SELECT nodes FROM connections").WithArgs("conn", "tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"nodes"}).AddRow([]byte(nodes)))
+	mock.ExpectQuery("SELECT nodes, edges FROM connections").WithArgs("conn", "tenant").
+		WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(`[]`)))
 	env := envelope.New()
 	env.TenantID, env.IntegrationID = "tenant", "conn"
 	env.Payload = []byte(`{}`)

@@ -133,9 +133,9 @@ func TestDeliver_RefusedBaseURLIsNotPermanent(t *testing.T) {
 	defer db.Close()
 	nodes := `[{"id":"n2","type":"producer","config":{"type":"front_systems","front_systems":` +
 		`{"base_url":"` + srv.URL + `","subscription_key":"sub","api_key":"key"}}}]`
-	mock.ExpectQuery(`SELECT nodes FROM connections WHERE id = \$1 AND tenant_id = \$2`).
+	mock.ExpectQuery(`SELECT nodes, edges FROM connections WHERE id = \$1 AND tenant_id = \$2`).
 		WithArgs("conn-1", "tenant-1").
-		WillReturnRows(sqlmock.NewRows([]string{"nodes"}).AddRow([]byte(nodes)))
+		WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(`[]`)))
 
 	p := testProducer()
 	p.db = db

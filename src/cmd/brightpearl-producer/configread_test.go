@@ -18,7 +18,7 @@ func TestConfigRead_FailureIsNotAcked(t *testing.T) {
 			p.db = db
 			return p
 		},
-		Columns:          []string{"nodes"},
+		Columns:          []string{"nodes", "edges"},
 		OwnNode:          `{"type":"brightpearl","brightpearl":{"staff_token_secret_id":"00000000-0000-0000-0000-000000000001"}}`,
 		OwnNodeHasSecret: true,
 		PlaceholderField: "brightpearl.resource",
