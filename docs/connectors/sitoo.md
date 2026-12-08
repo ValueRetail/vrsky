@@ -222,9 +222,12 @@ with two is refused with the reason (`NodeConfigError`). A pipeline already
 running with two sends each message to the DLQ on its first attempt, with
 nothing written to either node and the reason in `X-Vrsky-Last-Error`.
 With a converter or filter in front of the Sitoo nodes, only the copy they
-would take goes to the DLQ; the source's raw copy is acked as usual.
-Stop the pipeline, remove the extra node, start it again, then retry the
-messages from the DLQ.
+would take goes to the DLQ. The source's raw copy is acked as usual, unless
+one of the nodes takes the source directly: then the raw copy is in the DLQ
+too. Stop the pipeline, remove the extra node, start it again, then retry the
+messages from the DLQ. If the node you kept sits behind the converter or
+filter, retry only the copies whose `_last_processed_by` names that converter
+or filter; a retried raw copy goes through it again and would write twice.
 
 A retry from the DLQ is published to the whole pipeline again, not to the
 Sitoo node alone. If the pipeline has other destinations as well (an HTTP
