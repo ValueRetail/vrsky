@@ -1498,7 +1498,7 @@ Last updated 2026-10-28.
     can meet the old config and land in the DLQ again (the docs now say to
     wait). Found in #734. Filed as #826.
 
-204. **`401`/`403` and incomplete nodes in the other six destinations.**
+204. ~~**`401`/`403` and incomplete nodes in the other six destinations.**~~ (#827)
     Ludvik's rule for #734 (a `401`/`403` is retried and kept in the DLQ) is
     in the HTTP, Kafka, RabbitMQ, SFTP, cloud-storage and Salesforce
     destinations. Sitoo, Front Systems, Visma, Brightpearl, Business Central
@@ -2032,6 +2032,21 @@ Last updated 2026-10-28.
     credential, RabbitMQ `ACCESS_REFUSED`, Kafka SASL authentication
     failure. Each needs care to tell a refused credential from a passing
     outage. Found in the review of #825. Now issue #941.
+
+267. **One throttle rule, not two copies.** #827 put the HTTP destination's
+    "is this 401/403 throttling" check (`src/cmd/http-producer/throttle.go`)
+    into `pkg/httpthrottle` for the six vendor destinations. The HTTP
+    destination still has its own copy; `throttled` could call
+    `httpthrottle.Credential`, and `TestThrottled` would keep it honest.
+    Found in #827.
+
+268. **The vendor destinations write to the first node only.** Sitoo, Front
+    Systems, Visma, Brightpearl, Business Central and SAP take the first
+    producer node of their type on a connection (`getConfig` returns at the
+    first match) and never see a second one, where the HTTP, Kafka and other
+    destinations fan out. A pipeline with two Sitoo destinations silently
+    writes to one. Either fan out like the others (joining errors, as #825
+    did) or refuse a second node at start. Found in #827.
 
 ## Human
 

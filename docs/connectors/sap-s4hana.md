@@ -124,12 +124,22 @@ result. There is no setting for it.
 
 Delivery failures are classified for correct retry behaviour: `2xx` acks; `429`
 and `503`/`5xx`/network errors retry with backoff and go to the DLQ once the
-retries are used up. Other `4xx` answers to the write, `401`/`403` auth
-failures included, are permanent: the message is acked and dropped (the error
-is logged), not retried and not dead-lettered. So is an incomplete node
-config or a payload that is not JSON. The token fetch comes first, though:
-if SAP answers it with anything but `2xx` (a rejected login shows up
-here), the message is retried and dead-lettered like a network error.
+retries are used up. A `401`/`403` and an incomplete node config go to the DLQ
+on the first attempt, with the error in `X-Vrsky-Last-Error` (#827). That
+covers the CSRF token fetch, where a rejected login shows up first
+(`csrf fetch auth 401`), and the write, including a `403` that still asks for
+a CSRF token after the one re-fetch (the session setup, such as a gateway that
+drops the cookie). With `oauth2` the token is fetched for every delivery, so
+a `401` was given to a fresh token and is not retried with another.
+Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A `401`/`403` that says the API is throttling (a `Retry-After` header,
+`X-RateLimit-Remaining: 0`, or `rateLimitExceeded` in a `403`'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Any other non-`2xx` on the token fetch is retried and dead-lettered like a
+network error. Other `4xx` answers to the write are permanent: the message is
+acked and dropped (the error is logged), not retried and not dead-lettered.
+So is a payload that is not JSON.
 An address the connector refuses (below) is
 retried like a network error and then goes to the DLQ with its payload, so it
 can be replayed once the node is fixed. Its error says the address was refused

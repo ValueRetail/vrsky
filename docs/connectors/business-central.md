@@ -239,10 +239,20 @@ For a till posting sales:
 
 Delivery failures are classified for correct retry behaviour: `2xx` acks; `429`
 and `503`/`5xx`/network errors and a refused address retry, then go to the
-DLQ; `4xx` bad-data and `401`/`403` auth are poison: the message is acked and
-dropped with a log line, not dead-lettered. An incomplete node config and a
-payload that is not JSON are dropped the same way. A failure to get a token is
-retried.
+DLQ. A failure to get a token is retried too. A `401`/`403` (the app
+registration's secret or its permissions in Business Central) and an
+incomplete node config (no `aad_tenant_id`, `client_id`, client secret or
+`company_id`) go to the DLQ on the first attempt, with the error in
+`X-Vrsky-Last-Error` (#827). The token is fetched for every delivery, so a
+`401` was given to a fresh token and is not retried with another.
+Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A `401`/`403` that says the API is throttling (a `Retry-After` header,
+`X-RateLimit-Remaining: 0`, or `rateLimitExceeded` in a `403`'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Other `4xx` (bad data) are poison: the message is acked and dropped with a
+log line, not dead-lettered. A payload that is not JSON is dropped the same
+way.
 
 With `dedupe_fields`, the existence lookup before a `POST` is classified the
 same way, except that a `4xx` other than `401`/`403` from the lookup is retried

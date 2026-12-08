@@ -196,11 +196,17 @@ Delivery failures are classified for correct retry behaviour: `2xx` acks;
 `429`, `5xx`/network errors and a `base_url` the connector refuses (below)
 are retried and go to the DLQ once the retries are used up, so a message
 refused for its `base_url` can be replayed from the DLQ once the node is
-fixed. `4xx` (bad request/data) and
-`401`/`403` (auth) are permanent: the message is logged and dropped, not
-retried and not dead-lettered. So is a payload that is not JSON, a Sitoo
-webhook event notification (it is not a resource) and an incomplete node
-config (account, site, API id or password missing).
+fixed. A `401`/`403` (the API id or password is refused) and an incomplete
+node config (account, site, API id or password missing) go to the DLQ on the
+first attempt, with the error in `X-Vrsky-Last-Error` (#827): no retry gets
+past them, but the message is fine. Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A `401`/`403` that says the API is throttling (a `Retry-After` header,
+`X-RateLimit-Remaining: 0` or Sitoo's `X-Rate-Limit-Remaining: 0`, or `rateLimitExceeded` in a `403`'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Other `4xx` answers (bad request or data) are permanent: the message is
+logged and dropped, not retried and not dead-lettered. So is a payload that is
+not JSON and a Sitoo webhook event notification (it is not a resource).
 
 ### The base URL
 

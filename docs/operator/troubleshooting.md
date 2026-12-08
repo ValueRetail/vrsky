@@ -342,8 +342,11 @@ because the same message goes through once the node is fixed (#734): a
 cannot be rendered. Retrying it as it is would fail the same way, so it goes
 to the DLQ on the first attempt (#825) with an error that names what to fix.
 A `401`/`403` that says the target is throttling (a `Retry-After` header,
-`X-RateLimit-Remaining: 0`, or a `403` whose body names `rateLimitExceeded`)
-is a rate limit instead: retried after the wait it asks for, then the DLQ.
+`X-RateLimit-Remaining: 0`, or a `403` whose body names `rateLimitExceeded`;
+Sitoo's `X-Rate-Limit-Remaining: 0` too) is a rate limit instead: retried
+after the wait it asks for, then the DLQ. Front Systems sits behind Azure API
+Management, whose call quota answers `403` with `Retry-After`, so that one is
+retried.
 With several nodes of one destination on a connection it goes there at once
 only if every node that failed, failed that way; if another node is down, the
 message is retried as usual for that node's sake. Fix the node, then retry the
@@ -361,10 +364,12 @@ destination, so its healthy sibling gets it again on the retry from the DLQ,
 and on each attempt when another node's failure keeps it retried (the HTTP
 and Salesforce destinations skip the nodes that took it). The Salesforce
 destination still retries a `401`/`403`: Salesforce answers `403` when the
-org's API limit is used up, and that passes. The
-Sitoo, Front Systems, Visma, Brightpearl, Business Central and SAP
-destinations still drop a `401`/`403` and an incomplete node; they follow in a
-later change.
+org's API limit is used up, and that passes. The Sitoo, Front Systems, Visma,
+Brightpearl, Business Central and SAP destinations follow the same rule since
+#827; each writes to one node, so there is no sibling to wait for. Visma,
+Business Central and SAP with OAuth2 fetch a new token for every delivery, so
+a `401` there was given to a fresh token and goes to the DLQ without a
+refresh.
 
 Which kind an error gets differs per destination:
 
@@ -381,12 +386,12 @@ of that column is retried first.
 | Kafka | Nothing | At once: no `brokers` or `topic`. Failure to open the writer or to write |
 | RabbitMQ | Nothing | At once: no `url`, or neither `exchange` nor a queue. Failure to connect or to publish |
 | Salesforce | Payload not JSON | At once: no `object`; `upsert` with no `external_id_field`. A record Salesforce refuses with a `4xx` (the error names it as `record[N]` with Salesforce's code; the other records still go in), a record with no external-id value; `401`/`403` after the token refresh, `408`, `429`, `5xx`, a redirect, network or token failure; the same answers while creating, filling or closing a Bulk API job; a record a Bulk job refuses or never processes (named by index with Salesforce's code), a Bulk job not done within 2 minutes per attempt, Bulk results that cannot be matched to the records, a Bulk record with nothing to send. Records that went in are not sent again on the retry (see the [Salesforce page](../connectors/salesforce.md#records-are-not-sent-twice)); a DLQ retry of a Bulk `insert` after a restart duplicates them ([Retrying a Bulk message from the DLQ](../connectors/salesforce.md#retrying-a-bulk-message-from-the-dlq)) |
-| Sitoo | Incomplete node; payload not JSON; a webhook event notification; every `4xx` except `429`, `401`/`403` included; a request that cannot be built | `5xx`, `429`, network error; a refused `base_url` or address |
-| Front Systems | Incomplete node; payload not JSON; every `4xx` except `429`, `401`/`403` included; a request that cannot be built | `5xx`, `429`, network error; a refused `base_url` or address |
-| Visma | Incomplete node; payload not JSON; every `4xx` except `429`, `401`/`403` included; a request that cannot be built | `5xx`, `429`, network error, token failure; a refused URL |
-| Brightpearl | Incomplete node; payload not JSON; every `4xx` except `429`, `401`/`403` included; a request that cannot be built | `5xx`, `429`, network error; a refused base URL |
-| Business Central | Incomplete node; payload not JSON; every `4xx` except `429`, `401`/`403` included; with `dedupe_fields`, a payload that is not a JSON object or a `401`/`403` on the lookup; a request that cannot be built | `5xx`, `429`, network error, token failure; a refused URL or address; with `dedupe_fields`, any other failed lookup (a `4xx` included) |
-| SAP S/4HANA | Incomplete node; payload not JSON; every `4xx` on the write except `429`, `401`/`403` included | `5xx`, `429`, network error, token failure; any non-`2xx` on the CSRF token fetch (a rejected login shows up here), or an answer to it with no `X-CSRF-Token`; a request that cannot be built; a refused address |
+| Sitoo | Payload not JSON; a webhook event notification; every `4xx` except `401`, `403` and `429`; a request that cannot be built | `5xx`, `429`, network error; a refused `base_url` or address; a `401`/`403` that says Sitoo is throttling (`Retry-After`, `X-RateLimit-Remaining: 0` or `X-Rate-Limit-Remaining: 0`, `rateLimitExceeded` in a `403`'s body), after the wait it asks for. At once: any other `401`/`403`; a node with no `account_id`, `site_id`, `api_id` or API password |
+| Front Systems | Payload not JSON; every `4xx` except `401`, `403` and `429`; a request that cannot be built | `5xx`, `429`, network error; a refused `base_url` or address; a `401`/`403` that says the API is throttling (`Retry-After`, as API Management's quota sends with its `403`; `X-RateLimit-Remaining: 0`; `rateLimitExceeded` in a `403`'s body), after the wait it asks for. At once: any other `401`/`403` (a wrong or revoked key); a node with no `base_url`, subscription key or API key |
+| Visma | Payload not JSON; every `4xx` except `401`, `403` and `429`; a request that cannot be built | `5xx`, `429`, network error, token failure; a refused URL; a throttling `401`/`403` (as for HTTP), after its wait. At once: any other `401`/`403`; a node with no `base_url`, `scope`, `client_id`, client secret or `resource` |
+| Brightpearl | Payload not JSON; every `4xx` except `401`, `403` and `429`; a request that cannot be built | `5xx` (`503` is Brightpearl's throttle), `429`, network error; a refused base URL; a throttling `401`/`403` (as for HTTP), after its wait. At once: any other `401`/`403`; a node with no `app_ref`, staff token, base URL or `resource` |
+| Business Central | Payload not JSON; every `4xx` except `401`, `403` and `429`; with `dedupe_fields`, a payload that is not a JSON object; a request that cannot be built | `5xx`, `429`, network error, token failure; a refused URL or address; with `dedupe_fields`, any other failed lookup (a `4xx` included); a throttling `401`/`403` (as for HTTP), after its wait. At once: any other `401`/`403`, on the write or the `dedupe_fields` lookup; a node with no `aad_tenant_id`, `client_id`, client secret or `company_id` |
+| SAP S/4HANA | Payload not JSON; every `4xx` on the write except `401`, `403` and `429` | `5xx`, `429`, network error, token failure; any other non-`2xx` on the CSRF token fetch, or an answer to it with no `X-CSRF-Token`; a request that cannot be built; a refused address; a throttling `401`/`403` (as for HTTP), after its wait. At once: any other `401`/`403`, on the CSRF token fetch (a rejected login shows up here) or on the write (a `403` still asking for a CSRF token after the one re-fetch included); an incomplete node |
 
 Filters and converters do not use these rules. A payload they cannot parse is
 acked with an `error` event in the activity feed. Fetching an offloaded
