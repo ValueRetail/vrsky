@@ -1,6 +1,8 @@
 package main
 
 import (
+	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
+
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/messaging"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
@@ -100,3 +105,76 @@ func TestSitooProducer_OneNodePerPipeline(t *testing.T) {
 
 // completeNode is a complete Sitoo destination node writing to url.
 func completeNode(url string) map[string]any { return sitooNode(url, false) }
+
+// With a converter in front of both nodes, the source's raw copy (no
+// _last_processed_by) is acked, as it is with one node: only the converted
+// copy, which the nodes would take, goes to the DLQ. Dead-lettering the raw
+// copy too would let a replay from the DLQ run it through the converter again
+// and write it twice once the pipeline is fixed (#945 review).
+func TestSitooProducer_TwoNodesBehindAConverter(t *testing.T) {
+	t.Setenv(safeurl.EnvAllowPrivate, "true")
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(srv.Close)
+
+	nodes := []map[string]any{
+		{"id": "c1", "type": "consumer", "config": map[string]any{"type": "http"}},
+		{"id": "conv", "type": "converter", "config": map[string]any{}},
+		{"id": "p1", "type": "producer", "config": completeNode(srv.URL)},
+		{"id": "p2", "type": "producer", "config": completeNode(srv.URL)},
+	}
+	edges := []map[string]any{
+		{"source": "c1", "target": "conv"}, {"source": "conv", "target": "p1"}, {"source": "conv", "target": "p2"},
+	}
+	h := harness.NewProducerHarness(t, &sitooProducer{}, harness.Options{
+		Name: "sitoo-producer", DB: graphDB(t, nodes, edges), Backoff: dlBackoff,
+	})
+
+	raw := envelope.New()
+	raw.IntegrationID, raw.TenantID = "conn-sitoo-conv", "tenant-x"
+	raw.Payload = []byte(`{"raw":true}`)
+	h.Publish(t, raw)
+
+	converted := envelope.New()
+	converted.IntegrationID, converted.TenantID = raw.IntegrationID, raw.TenantID
+	converted.Payload = []byte(`{"order":42}`)
+	converted.Metadata = map[string]interface{}{"_last_processed_by": "conv"}
+	h.Publish(t, converted)
+
+	got := h.ExpectDLQOnAttempt(t, 15*time.Second, 1)
+	if got.ID != converted.ID {
+		t.Fatalf("DLQ holds %s, want the converted copy %s (the raw copy is %s)", got.ID, converted.ID, raw.ID)
+	}
+	h.ExpectNoDLQ(t, time.Second) // the raw copy was acked, not dead-lettered
+	if n := requests.Load(); n != 0 {
+		t.Errorf("target received %d requests, want none", n)
+	}
+}
+
+// graphDB serves one connection with the given nodes and edges for every
+// config read.
+func graphDB(t *testing.T, nodes, edges []map[string]any) *sql.DB {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	n, err := json.Marshal(nodes)
+	if err != nil {
+		t.Fatalf("nodes: %v", err)
+	}
+	e, err := json.Marshal(edges)
+	if err != nil {
+		t.Fatalf("edges: %v", err)
+	}
+	mock.MatchExpectationsInOrder(false)
+	for i := 0; i < 8*messaging.MaxDeliveryAttempts; i++ {
+		mock.ExpectQuery("FROM connections WHERE id").
+			WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow(n, e))
+	}
+	return db
+}

@@ -100,6 +100,13 @@ func (p *sitooProducer) Deliver(ctx context.Context, env *envelope.Envelope) err
 	}
 	cfg, rt, err := p.getSitooConfig(ctx, env.IntegrationID, env.TenantID)
 	if err != nil {
+		var sev *severalNodes
+		if errors.As(err, &sev) && !sev.accepts(env) {
+			// None of the Sitoo nodes takes this copy (the source's raw page
+			// with a converter in front): acked as with one node, so a replay
+			// from the DLQ cannot have the converter convert it again (#945).
+			return nil
+		}
 		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
 			return err // not acked: retried or dead-lettered
 		}
@@ -298,7 +305,11 @@ func (p *sitooProducer) getSitooConfig(ctx context.Context, connectionID, tenant
 	// fan-out could write an order twice on redelivery. The DLQ at once,
 	// nothing sent (#945).
 	if err := onenode.Several("sitoo", ids); err != nil {
-		return nil, route{}, sdk.DeadLetter(err)
+		sev := &severalNodes{err: err}
+		for _, m := range mine {
+			sev.routes = append(sev.routes, routeTo(m.ID, nodes, edgesJSON))
+		}
+		return nil, route{}, sdk.DeadLetter(sev)
 	}
 	n := mine[0]
 	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
@@ -320,6 +331,27 @@ func (p *sitooProducer) getSitooConfig(ctx context.Context, connectionID, tenant
 type route struct {
 	predecessorID  string
 	predIsConsumer bool
+}
+
+// severalNodes is getConfig's error for a pipeline with more than one
+// Sitoo node (#945), with each node's route: Deliver dead-letters only a
+// copy one of them would take.
+type severalNodes struct {
+	err    error // wraps onenode.ErrSeveral
+	routes []route
+}
+
+func (e *severalNodes) Error() string { return e.err.Error() }
+func (e *severalNodes) Unwrap() error { return e.err }
+
+// accepts reports whether any of the nodes takes env.
+func (e *severalNodes) accepts(env *envelope.Envelope) bool {
+	for _, r := range e.routes {
+		if r.accepts(env) {
+			return true
+		}
+	}
+	return false
 }
 
 // accepts reports whether env comes from this destination's predecessor. A
