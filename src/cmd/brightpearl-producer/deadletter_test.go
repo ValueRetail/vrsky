@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -124,16 +125,21 @@ func brightpearlNode(url string, incomplete bool) map[string]any {
 // step).
 var dlBackoff = []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond}
 
-// dlDB serves one connection with the given producer node config for every
-// config read (Deliver and ServesConnection, on each attempt).
-func dlDB(t *testing.T, nodeConfig map[string]any) *sql.DB {
+// dlDB serves one connection with the given producer node configs (node ids
+// p1, p2, ...) for every config read (Deliver and ServesConnection, on each
+// attempt).
+func dlDB(t *testing.T, nodeConfigs ...map[string]any) *sql.DB {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	nodes, err := json.Marshal([]map[string]any{{"id": "p1", "type": "producer", "config": nodeConfig}})
+	var list []map[string]any
+	for i, c := range nodeConfigs {
+		list = append(list, map[string]any{"id": fmt.Sprintf("p%d", i+1), "type": "producer", "config": c})
+	}
+	nodes, err := json.Marshal(list)
 	if err != nil {
 		t.Fatalf("nodes: %v", err)
 	}

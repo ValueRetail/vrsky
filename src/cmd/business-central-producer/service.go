@@ -24,6 +24,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
 	"github.com/ValueRetail/vrsky/pkg/oauthcc"
+	"github.com/ValueRetail/vrsky/pkg/onenode"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -106,14 +107,17 @@ func (p *bcProducer) Configure(ctx context.Context, res *sdk.Resources) error {
 // sdk.DeadLetter: the DLQ at once, for a replay once the node is fixed (#734,
 // #827). The token is fetched for each delivery (nothing is cached across
 // them), so a 401 was given to a fresh token and there is nothing to refresh.
+//
+// A pipeline with two Business Central nodes is sdk.DeadLetter as well, and nothing is
+// sent to either (#945).
 func (p *bcProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
 	}
 	cfg, rt, err := p.getConfig(ctx, env.IntegrationID, env.TenantID)
 	if err != nil {
-		if sdk.IsConfigUnavailable(err) {
-			return err // not acked: retried, then the DLQ
+		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
+			return err // not acked: retried or dead-lettered
 		}
 		p.logger.Debug("No Business Central producer config", "connection_id", env.IntegrationID, "error", err)
 		return nil
@@ -393,28 +397,40 @@ func (p *bcProducer) getConfig(ctx context.Context, connectionID, tenantID strin
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, route{}, fmt.Errorf("parse nodes: %w", err)
 	}
-	reader := crypto.NewSQLSecretReader(p.db)
+	// Find our node before resolving secrets: an unreadable secret on another
+	// connector's node is not a reason to hold this message.
+	var mine []node
+	var ids []string
 	for _, n := range nodes {
 		if n.Type != "producer" {
 			continue
 		}
-		// Find our node before resolving secrets: an unreadable secret on
-		// another connector's node is not a reason to hold this message.
 		var nc nodeConfig
 		if err := json.Unmarshal(n.Config, &nc); err != nil || nc.Type != "business_central" || nc.BusinessCentral == nil {
 			continue
 		}
-		resolved, rerr := crypto.ResolveNodeSecrets(ctx, reader, tenantID, n.Config)
-		if rerr != nil {
-			return nil, route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
-		}
-		nc = nodeConfig{}
-		if err := json.Unmarshal(resolved, &nc); err != nil || nc.BusinessCentral == nil {
-			continue
-		}
-		return nc.BusinessCentral, routeTo(n.ID, nodes, edgesJSON), nil
+		mine = append(mine, n)
+		ids = append(ids, n.ID)
 	}
-	return nil, route{}, errors.New("no business_central producer node found")
+	if len(mine) == 0 {
+		return nil, route{}, errors.New("no business_central producer node found")
+	}
+	// One Business Central node per pipeline: a second one would get nothing, and a
+	// fan-out could write twice on redelivery. The DLQ at once, nothing
+	// sent (#945).
+	if err := onenode.Several("business_central", ids); err != nil {
+		return nil, route{}, sdk.DeadLetter(err)
+	}
+	n := mine[0]
+	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
+	if rerr != nil {
+		return nil, route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
+	}
+	var nc nodeConfig
+	if err := json.Unmarshal(resolved, &nc); err != nil || nc.BusinessCentral == nil {
+		return nil, route{}, errors.New("no business_central producer node found")
+	}
+	return nc.BusinessCentral, routeTo(n.ID, nodes, edgesJSON), nil
 }
 
 // route is where the destination node sits in its pipeline: which node's
@@ -472,6 +488,7 @@ func (p *bcProducer) ServesConnection(ctx context.Context, tenantID, connectionI
 		return false
 	}
 	_, _, err := p.getConfig(ctx, connectionID, tenantID)
-	// A failed read answers true so Deliver runs and returns it (#704).
-	return err == nil || sdk.IsConfigUnavailable(err)
+	// A failed read answers true so Deliver runs and returns it (#704), and so
+	// does a second Business Central node, which Deliver dead-letters (#945).
+	return err == nil || sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral)
 }

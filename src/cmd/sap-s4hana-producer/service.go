@@ -23,6 +23,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
 	"github.com/ValueRetail/vrsky/pkg/oauthcc"
+	"github.com/ValueRetail/vrsky/pkg/onenode"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -111,14 +112,17 @@ func (p *sapProducer) Configure(ctx context.Context, res *sdk.Resources) error {
 // #827). With oauth2 the token is fetched for each delivery (nothing is cached
 // across them), so a 401 was given to a fresh token and there is nothing to
 // refresh.
+//
+// A pipeline with two SAP nodes is sdk.DeadLetter as well, and nothing is
+// sent to either (#945).
 func (p *sapProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
 	}
 	cfg, err := p.getConfig(ctx, env.IntegrationID, env.TenantID)
 	if err != nil {
-		if sdk.IsConfigUnavailable(err) {
-			return err // not acked: retried, then the DLQ
+		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
+			return err // not acked: retried or dead-lettered
 		}
 		p.logger.Debug("No SAP S/4HANA producer config", "connection_id", env.IntegrationID, "error", err)
 		return nil
@@ -492,28 +496,40 @@ func (p *sapProducer) getConfig(ctx context.Context, connectionID, tenantID stri
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, fmt.Errorf("parse nodes: %w", err)
 	}
-	reader := crypto.NewSQLSecretReader(p.db)
+	// Find our node before resolving secrets: an unreadable secret on another
+	// connector's node is not a reason to hold this message.
+	var mine []node
+	var ids []string
 	for _, n := range nodes {
 		if n.Type != "producer" {
 			continue
 		}
-		// Find our node before resolving secrets: an unreadable secret on
-		// another connector's node is not a reason to hold this message.
 		var nc nodeConfig
 		if err := json.Unmarshal(n.Config, &nc); err != nil || nc.Type != "sap_s4hana" || nc.SAP == nil {
 			continue
 		}
-		resolved, rerr := crypto.ResolveNodeSecrets(ctx, reader, tenantID, n.Config)
-		if rerr != nil {
-			return nil, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
-		}
-		nc = nodeConfig{}
-		if err := json.Unmarshal(resolved, &nc); err != nil || nc.SAP == nil {
-			continue
-		}
-		return nc.SAP, nil
+		mine = append(mine, n)
+		ids = append(ids, n.ID)
 	}
-	return nil, errors.New("no sap_s4hana producer node found")
+	if len(mine) == 0 {
+		return nil, errors.New("no sap_s4hana producer node found")
+	}
+	// One SAP node per pipeline: a second one would get nothing, and a
+	// fan-out could write twice on redelivery. The DLQ at once, nothing
+	// sent (#945).
+	if err := onenode.Several("sap_s4hana", ids); err != nil {
+		return nil, sdk.DeadLetter(err)
+	}
+	n := mine[0]
+	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
+	if rerr != nil {
+		return nil, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
+	}
+	var nc nodeConfig
+	if err := json.Unmarshal(resolved, &nc); err != nil || nc.SAP == nil {
+		return nil, errors.New("no sap_s4hana producer node found")
+	}
+	return nc.SAP, nil
 }
 
 // ServesConnection reports whether this connection has a SAP destination —
@@ -524,6 +540,7 @@ func (p *sapProducer) ServesConnection(ctx context.Context, tenantID, connection
 		return false
 	}
 	_, err := p.getConfig(ctx, connectionID, tenantID)
-	// A failed read answers true so Deliver runs and returns it (#704).
-	return err == nil || sdk.IsConfigUnavailable(err)
+	// A failed read answers true so Deliver runs and returns it (#704), and so
+	// does a second SAP node, which Deliver dead-letters (#945).
+	return err == nil || sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral)
 }
