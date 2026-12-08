@@ -76,13 +76,17 @@ type ReportConfig struct {
 
 // reportConflicts counts Retailhero's 409 answers to a report: it holds other
 // content under the same store and seq, which means Bifrost's report log was
-// lost or replaced (#968). The alert RetailheroReportConflict
+// lost or replaced (#968). It counts answers, not reports: the same report
+// sent again (a retry next to another node, a DLQ replay) and answered 409
+// counts again. The alert RetailheroReportConflict
 // (infrastructure/prometheus-rules.yml) fires on any increase. connector is
-// the worker's name, as on vrsky_messages_dropped_total; the store and seq
-// are in the DLQ header, not in labels.
+// the worker's name, as on vrsky_messages_dropped_total; in production the
+// scrape's own connector label (the pod's app label) takes that name and
+// this one becomes exported_connector. The store and seq are in the DLQ
+// header, not in labels.
 var reportConflicts = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "vrsky_retailhero_report_conflicts_total",
-	Help: "Bifrost catalogue reports Retailhero answered 409: it holds other content under the same store and seq (a lost or replaced Bifrost report log). Each such report is in the DLQ.",
+	Help: "409 answers from Retailhero to Bifrost catalogue reports: it holds other content under the same store and seq (a lost or replaced Bifrost report log). Counts answers, not reports: a report sent again and refused again counts again. Each refused report is in the DLQ.",
 }, []string{"connector"})
 
 // reportNode is a report destination node with its place in the pipeline.

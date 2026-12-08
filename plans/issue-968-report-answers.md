@@ -120,15 +120,25 @@ number, not whether it fires.
 `vrsky_retailhero_report_conflicts_total{connector}`, registered with
 `promauto` next to the producer like `vrsky_bc_producer_skipped_existing_total`.
 `connector` is the worker name (`bifrost-catalogue-producer`), as on
-`vrsky_messages_dropped_total`. No tenant, connection or store label: the
-DLQ header names the store and seq, and the DLQ entry its connection. The
-series is created at 0 when the worker starts, so `increase()` sees the
-first 409 instead of a series that starts at 1.
+`vrsky_messages_dropped_total`. In production the `vrsky-connectors`
+PodMonitor sets the target label `connector` from the pod's app label
+(`vrsky-bifrost-catalogue-producer`) without `honorLabels`, so the
+metric's own label is stored as `exported_connector`. The alert groups by
+the scrape's `connector`, and the promtool tests use both labels as
+production stores them. No tenant, connection or store label: the DLQ
+header names the store and seq, and the DLQ entry its connection. It counts
+409 answers, not reports. The series is created at 0 when the worker
+starts, so `increase()` sees a 409 that comes after the first scrape.
 
 ### The alert
 
 `RetailheroReportConflict`, severity `warning`, fires when the counter grew
-in the last 30 minutes. It sits in its own group, `catalogue-reports`, not a
+in the last 30 minutes, or when a series shows up already above 0 and had
+no sample 30 minutes earlier. The second branch is for 409s handled before
+a series' first scrape (a burst right after a pod start, a rollout or a
+cluster start): `increase()` has no earlier sample to compare with and
+misses them (review of #969). A series that has sat at a non-zero value for
+over 30 minutes is in the `offset` and drops out, so the alert resolves. It sits in its own group, `catalogue-reports`, not a
 `vrsky-*` group, for the same reason as `backup`: `smoke-alerts.sh` fails a
 deploy on any firing `vrsky-*` alert above `info`, and a lost Bifrost log is
 neither caused nor fixed by a deploy. It still goes to Teams through

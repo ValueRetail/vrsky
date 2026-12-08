@@ -283,6 +283,8 @@ other node. The first node has already moved its lane past the report, so
 on each retry it sends it again and gets the same answer. Once the other node has the report, the
 message goes to the DLQ with the first node's reason. If the other node never
 gets it, the message goes there after the fifth attempt with both reasons.
+The DLQ's last-error header is capped at 512 bytes, so the second node's
+reason may be cut short there; the worker's log has the whole text.
 
 A message that is not a report (not a JSON object, no usable `seq`), or a node
 with a setting missing, is retried and kept in the DLQ too: a report is never
