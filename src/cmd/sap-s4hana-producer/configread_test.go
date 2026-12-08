@@ -18,7 +18,7 @@ func TestConfigRead_FailureIsNotAcked(t *testing.T) {
 			p.db = db
 			return p
 		},
-		Columns:          []string{"nodes"},
+		Columns:          []string{"nodes", "edges"},
 		OwnNode:          `{"type":"sap_s4hana","sap_s4hana":{"password_secret_id":"00000000-0000-0000-0000-000000000001"}}`,
 		OwnNodeHasSecret: true,
 		PlaceholderField: "sap_s4hana.entity_set",

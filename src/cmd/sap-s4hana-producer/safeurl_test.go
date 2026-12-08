@@ -137,8 +137,8 @@ func deliverWith(t *testing.T, p *sapProducer, block string) error {
 		p.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	nodes := `[{"id":"p1","type":"producer","config":{"type":"sap_s4hana","sap_s4hana":{` + block + `}}}]`
-	mock.ExpectQuery("SELECT nodes FROM connections").WithArgs(sfConn, sfTenant).
-		WillReturnRows(sqlmock.NewRows([]string{"nodes"}).AddRow([]byte(nodes)))
+	mock.ExpectQuery("SELECT nodes, edges FROM connections").WithArgs(sfConn, sfTenant).
+		WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(`[]`)))
 	env := envelope.New()
 	env.TenantID, env.IntegrationID = sfTenant, sfConn
 	env.Payload = []byte(`{"SalesOrderType":"OR"}`)

@@ -23,6 +23,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/oauthcc"
 	"github.com/ValueRetail/vrsky/pkg/onenode"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
@@ -116,8 +117,8 @@ func (p *bcProducer) Deliver(ctx context.Context, env *envelope.Envelope) error 
 	}
 	cfg, rt, err := p.getConfig(ctx, env.IntegrationID, env.TenantID)
 	if err != nil {
-		var sev *severalNodes
-		if errors.As(err, &sev) && !sev.accepts(env) {
+		var sev *noderoute.SeveralNodes
+		if errors.As(err, &sev) && !sev.Accepts(env) {
 			// None of the Business Central nodes takes this copy (the source's raw page
 			// with a converter in front): acked as with one node, so a replay
 			// from the DLQ cannot have the converter convert it again (#945).
@@ -129,7 +130,7 @@ func (p *bcProducer) Deliver(ctx context.Context, env *envelope.Envelope) error 
 		p.logger.Debug("No Business Central producer config", "connection_id", env.IntegrationID, "error", err)
 		return nil
 	}
-	if !rt.accepts(env) {
+	if !rt.Accepts(env) {
 		// Not from this node's predecessor: the source's raw page in a
 		// pipeline with a converter in front. The converted copy follows.
 		return nil
@@ -391,18 +392,18 @@ func (cfg *BCProducerConfig) checkURLs(allowPrivate bool) error {
 // getConfig loads the connection, resolves *_secret_id references, and extracts
 // its Business Central producer node config.
 // lint:tenant-ok — lookup is scoped by (id, tenant_id).
-func (p *bcProducer) getConfig(ctx context.Context, connectionID, tenantID string) (*BCProducerConfig, route, error) {
+func (p *bcProducer) getConfig(ctx context.Context, connectionID, tenantID string) (*BCProducerConfig, noderoute.Route, error) {
 	var nodesJSON json.RawMessage
 	var edgesJSON []byte
 	if err := p.db.QueryRowContext(ctx,
 		`SELECT nodes, edges FROM connections WHERE id = $1 AND tenant_id = $2`,
 		connectionID, tenantID,
 	).Scan(&nodesJSON, &edgesJSON); err != nil {
-		return nil, route{}, sdk.ConfigReadError(err)
+		return nil, noderoute.Route{}, sdk.ConfigReadError(err)
 	}
 	var nodes []node
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
-		return nil, route{}, fmt.Errorf("parse nodes: %w", err)
+		return nil, noderoute.Route{}, fmt.Errorf("parse nodes: %w", err)
 	}
 	// Find our node before resolving secrets: an unreadable secret on another
 	// connector's node is not a reason to hold this message.
@@ -420,96 +421,28 @@ func (p *bcProducer) getConfig(ctx context.Context, connectionID, tenantID strin
 		ids = append(ids, n.ID)
 	}
 	if len(mine) == 0 {
-		return nil, route{}, errors.New("no business_central producer node found")
+		return nil, noderoute.Route{}, errors.New("no business_central producer node found")
 	}
 	// One Business Central node per pipeline: a second one would get nothing, and a
 	// fan-out could write twice on redelivery. The DLQ at once, nothing
 	// sent (#945).
 	if err := onenode.Several("business_central", ids); err != nil {
-		sev := &severalNodes{err: err}
+		sev := &noderoute.SeveralNodes{Err: err}
 		for _, m := range mine {
-			sev.routes = append(sev.routes, routeTo(m.ID, nodes, edgesJSON))
+			sev.Routes = append(sev.Routes, noderoute.To(m.ID, nodesJSON, edgesJSON))
 		}
-		return nil, route{}, sdk.DeadLetter(sev)
+		return nil, noderoute.Route{}, sdk.DeadLetter(sev)
 	}
 	n := mine[0]
 	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
 	if rerr != nil {
-		return nil, route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
+		return nil, noderoute.Route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
 	}
 	var nc nodeConfig
 	if err := json.Unmarshal(resolved, &nc); err != nil || nc.BusinessCentral == nil {
-		return nil, route{}, errors.New("no business_central producer node found")
+		return nil, noderoute.Route{}, errors.New("no business_central producer node found")
 	}
-	return nc.BusinessCentral, routeTo(n.ID, nodes, edgesJSON), nil
-}
-
-// route is where the destination node sits in its pipeline: which node's
-// output it takes. Every node of a pipeline publishes on the same subject, so
-// with a converter in front of this destination it receives the source's raw
-// page as well as the converter's result, and must take only the latter
-// (#435). Same rule as the other producers (kafka, http, db, ...).
-type route struct {
-	predecessorID  string
-	predIsConsumer bool
-}
-
-// severalNodes is getConfig's error for a pipeline with more than one
-// Business Central node (#945), with each node's route: Deliver dead-letters only a
-// copy one of them would take.
-type severalNodes struct {
-	err    error // wraps onenode.ErrSeveral
-	routes []route
-}
-
-func (e *severalNodes) Error() string { return e.err.Error() }
-func (e *severalNodes) Unwrap() error { return e.err }
-
-// accepts reports whether any of the nodes takes env.
-func (e *severalNodes) accepts(env *envelope.Envelope) bool {
-	for _, r := range e.routes {
-		if r.accepts(env) {
-			return true
-		}
-	}
-	return false
-}
-
-// accepts reports whether env comes from this destination's predecessor. A
-// node with no incoming edge accepts everything, as before.
-func (r route) accepts(env *envelope.Envelope) bool {
-	last, _ := env.Metadata["_last_processed_by"].(string)
-	if r.predIsConsumer {
-		return last == ""
-	}
-	if r.predecessorID != "" {
-		return last == r.predecessorID
-	}
-	return true
-}
-
-// routeTo finds the node feeding nodeID through edgesJSON (connections.edges).
-func routeTo(nodeID string, nodes []node, edgesJSON []byte) route {
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if len(edgesJSON) > 0 {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
-	for _, e := range edges {
-		if e.Target != nodeID {
-			continue
-		}
-		r := route{predecessorID: e.Source}
-		for _, m := range nodes {
-			if m.ID == e.Source && m.Type == "consumer" {
-				r.predIsConsumer = true
-			}
-		}
-		return r
-	}
-	return route{}
+	return nc.BusinessCentral, noderoute.To(n.ID, nodesJSON, edgesJSON), nil
 }
 
 // ServesConnection reports whether this connection has a Business Central destination —

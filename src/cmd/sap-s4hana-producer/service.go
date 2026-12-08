@@ -22,6 +22,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/httpthrottle"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/oauthcc"
 	"github.com/ValueRetail/vrsky/pkg/onenode"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
@@ -119,12 +120,26 @@ func (p *sapProducer) Deliver(ctx context.Context, env *envelope.Envelope) error
 	if env.IntegrationID == "" {
 		return nil
 	}
-	cfg, err := p.getConfig(ctx, env.IntegrationID, env.TenantID)
+	cfg, rt, err := p.getConfig(ctx, env.IntegrationID, env.TenantID)
 	if err != nil {
+		var sev *noderoute.SeveralNodes
+		if errors.As(err, &sev) && !sev.Accepts(env) {
+			// None of the SAP nodes takes this copy (the source's raw
+			// page with a converter in front): acked as with one node, so a
+			// replay from the DLQ cannot have the converter convert it again
+			// (#945, #965).
+			return nil
+		}
 		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
 			return err // not acked: retried or dead-lettered
 		}
 		p.logger.Debug("No SAP S/4HANA producer config", "connection_id", env.IntegrationID, "error", err)
+		return nil
+	}
+	if !rt.Accepts(env) {
+		// Not from this node's predecessor: the source's raw page in a
+		// pipeline with a converter or filter in front. The copy this
+		// node takes follows (#965).
 		return nil
 	}
 	if err := cfg.validate(); err != nil {
@@ -484,17 +499,18 @@ func (cfg *SAPProducerConfig) validate() error {
 // getConfig loads the connection, resolves *_secret_id references, and extracts
 // its SAP S/4HANA producer node config.
 // lint:tenant-ok — lookup is scoped by (id, tenant_id).
-func (p *sapProducer) getConfig(ctx context.Context, connectionID, tenantID string) (*SAPProducerConfig, error) {
+func (p *sapProducer) getConfig(ctx context.Context, connectionID, tenantID string) (*SAPProducerConfig, noderoute.Route, error) {
 	var nodesJSON json.RawMessage
+	var edgesJSON []byte
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT nodes FROM connections WHERE id = $1 AND tenant_id = $2`,
+		`SELECT nodes, edges FROM connections WHERE id = $1 AND tenant_id = $2`,
 		connectionID, tenantID,
-	).Scan(&nodesJSON); err != nil {
-		return nil, sdk.ConfigReadError(err)
+	).Scan(&nodesJSON, &edgesJSON); err != nil {
+		return nil, noderoute.Route{}, sdk.ConfigReadError(err)
 	}
 	var nodes []node
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
-		return nil, fmt.Errorf("parse nodes: %w", err)
+		return nil, noderoute.Route{}, fmt.Errorf("parse nodes: %w", err)
 	}
 	// Find our node before resolving secrets: an unreadable secret on another
 	// connector's node is not a reason to hold this message.
@@ -512,24 +528,28 @@ func (p *sapProducer) getConfig(ctx context.Context, connectionID, tenantID stri
 		ids = append(ids, n.ID)
 	}
 	if len(mine) == 0 {
-		return nil, errors.New("no sap_s4hana producer node found")
+		return nil, noderoute.Route{}, errors.New("no sap_s4hana producer node found")
 	}
 	// One SAP node per pipeline: a second one would get nothing, and a
 	// fan-out could write twice on redelivery. The DLQ at once, nothing
 	// sent (#945).
 	if err := onenode.Several("sap_s4hana", ids); err != nil {
-		return nil, sdk.DeadLetter(err)
+		sev := &noderoute.SeveralNodes{Err: err}
+		for _, m := range mine {
+			sev.Routes = append(sev.Routes, noderoute.To(m.ID, nodesJSON, edgesJSON))
+		}
+		return nil, noderoute.Route{}, sdk.DeadLetter(sev)
 	}
 	n := mine[0]
 	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
 	if rerr != nil {
-		return nil, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
+		return nil, noderoute.Route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
 	}
 	var nc nodeConfig
 	if err := json.Unmarshal(resolved, &nc); err != nil || nc.SAP == nil {
-		return nil, errors.New("no sap_s4hana producer node found")
+		return nil, noderoute.Route{}, errors.New("no sap_s4hana producer node found")
 	}
-	return nc.SAP, nil
+	return nc.SAP, noderoute.To(n.ID, nodesJSON, edgesJSON), nil
 }
 
 // ServesConnection reports whether this connection has a SAP destination —
@@ -539,7 +559,7 @@ func (p *sapProducer) ServesConnection(ctx context.Context, tenantID, connection
 	if connectionID == "" {
 		return false
 	}
-	_, err := p.getConfig(ctx, connectionID, tenantID)
+	_, _, err := p.getConfig(ctx, connectionID, tenantID)
 	// A failed read answers true so Deliver runs and returns it (#704), and so
 	// does a second SAP node, which Deliver dead-letters (#945).
 	return err == nil || sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral)

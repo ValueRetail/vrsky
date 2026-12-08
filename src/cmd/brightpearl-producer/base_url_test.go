@@ -73,8 +73,8 @@ func deliverWith(t *testing.T, p *brightpearlProducer, location string) error {
 	t.Cleanup(func() { _ = db.Close() })
 	nodes := `[{"id":"dst","type":"producer","config":{"type":"brightpearl","brightpearl":{` +
 		location + `,"app_ref":"app","staff_token":"tok","resource":"/order-service/order"}}}]`
-	mock.ExpectQuery("SELECT nodes FROM connections").WithArgs("conn-1", "tenant-1").
-		WillReturnRows(sqlmock.NewRows([]string{"nodes"}).AddRow([]byte(nodes)))
+	mock.ExpectQuery("SELECT nodes, edges FROM connections").WithArgs("conn-1", "tenant-1").
+		WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges"}).AddRow([]byte(nodes), []byte(`[]`)))
 	p.db = db
 	return p.Deliver(context.Background(), &envelope.Envelope{
 		TenantID: "tenant-1", IntegrationID: "conn-1", Payload: []byte(`{"orderTypeCode":"SO"}`),
