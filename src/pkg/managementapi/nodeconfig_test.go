@@ -2285,8 +2285,9 @@ func TestInClusterScriptsUseOnlyRuntimeTools(t *testing.T) {
 }
 
 // drift runs infrastructure/azure/drift.sh on a running and a registry
-// listing and returns its lines.
-func drift(t *testing.T, running, latest string) []string {
+// listing and returns its lines. required is the DRIFT_REQUIRED value; nil
+// leaves it unset, so the script uses its default core list.
+func drift(t *testing.T, running, latest string, required *string) []string {
 	t.Helper()
 	dir := t.TempDir()
 	r := filepath.Join(dir, "running.txt")
@@ -2297,7 +2298,18 @@ func drift(t *testing.T, running, latest string) []string {
 	if err := os.WriteFile(l, []byte(latest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("bash", filepath.Join("..", "..", "..", "infrastructure", "azure", "drift.sh"), r, l).CombinedOutput()
+	cmd := exec.Command("bash", filepath.Join("..", "..", "..", "infrastructure", "azure", "drift.sh"), r, l)
+	env := []string{}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "DRIFT_REQUIRED=") {
+			env = append(env, kv)
+		}
+	}
+	if required != nil {
+		env = append(env, "DRIFT_REQUIRED="+*required)
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("drift.sh: %v\n%s", err, out)
 	}
@@ -2313,7 +2325,8 @@ func drift(t *testing.T, running, latest string) []string {
 // The drift check compares what every container runs with the registry's
 // :latest and reports exactly the pairs that differ (plans/digest-drift.md):
 // a service behind, a connector behind, the old pod of a rollout next to the
-// new one, and an image the registry no longer has. Equal is silence.
+// new one, and an image the registry no longer has. Equal is silence. These
+// cases test the pair comparison alone, so nothing is required to run.
 func TestDriftDetection(t *testing.T) {
 	const a, b, c = "sha256:" + "a000000000000000000000000000000000000000000000000000000000000000",
 		"sha256:" + "b000000000000000000000000000000000000000000000000000000000000000",
@@ -2334,11 +2347,191 @@ func TestDriftDetection(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := drift(t, tc.running, latest)
+			none := ""
+			got := drift(t, tc.running, latest, &none)
 			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
 				t.Errorf("drift.sh\n got %q\nwant %q", got, tc.want)
 			}
 		})
+	}
+	t.Run("missing core", driftMissingCore)
+}
+
+// A core service the check cannot see is not at main (#946). Run 48016194362
+// listed 34 connectors and no core pod, and drift.sh passed it, because it
+// only judged names present in running.txt. With DRIFT_REQUIRED unset the
+// five core services must each have a running digest; one that has none is
+// reported with a one-token marker, so the Compare step still reads the name
+// first and classes it as core.
+func driftMissingCore(t *testing.T) {
+	const a, b, c, d, e, f = "sha256:" + "a000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "b000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "c000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "d000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "e000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "f000000000000000000000000000000000000000000000000000000000000000"
+	latest := "management-api " + a + "\nui " + b + "\ndata-filter " + c + "\ndata-converter " + d + "\nalert-responder " + e + "\nsitoo-consumer " + f + "\n"
+	allCore := "management-api " + a + "\nui " + b + "\ndata-filter " + c + "\ndata-converter " + d + "\nalert-responder " + e + "\n"
+	withoutAPI := strings.Replace(allCore, "management-api "+a+"\n", "", 1)
+	only := func(s string) *string { return &s }
+	cases := []struct {
+		name     string
+		running  string
+		required *string
+		want     []string
+	}{
+		{"all core and a connector at main", allCore + "sitoo-consumer " + f + "\n", nil, nil},
+		{"management-api not running", withoutAPI + "sitoo-consumer " + f + "\n", nil,
+			[]string{"management-api absent:not-running " + a}},
+		// Run 48016194362: connectors only, every core pod dropped.
+		{"connectors only", "sitoo-consumer " + f + "\n", nil, []string{
+			"alert-responder absent:not-running " + e,
+			"data-converter absent:not-running " + d,
+			"data-filter absent:not-running " + c,
+			"management-api absent:not-running " + a,
+			"ui absent:not-running " + b,
+		}},
+		{"core behind is reported once, not as missing", strings.Replace(allCore, "management-api "+a, "management-api "+f, 1), nil,
+			[]string{"management-api " + f + " " + a}},
+		{"required but not in the registry", "", only("ghost-api"), []string{"ghost-api absent:not-running (not in registry)"}},
+		{"explicit list replaces the default", "", only("ui"), []string{"ui absent:not-running " + b}},
+		{"empty list requires nothing", "", only(""), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := drift(t, tc.running, latest, tc.required)
+			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Errorf("drift.sh\n got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// drift.sh's default required list is the Compare step's core list: a name in
+// one and not the other would either never be required or be required and
+// then dispatched as a connector.
+func TestDriftRequiredMatchesCompareCore(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "..", "infrastructure", "azure", "drift.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`required=\$\{DRIFT_REQUIRED-([a-z -]+)\}`).FindSubmatch(script)
+	if m == nil {
+		t.Fatal("drift.sh has no `required=${DRIFT_REQUIRED-…}` default")
+	}
+	wf, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "workflows", "drift-check.yml")) //nolint:gosec // fixed path inside the repo
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := regexp.MustCompile(`case " ([a-z -]+) " in`).FindSubmatch(wf)
+	if c == nil {
+		t.Fatal("drift-check.yml's Compare step has no core `case` list")
+	}
+	if got, want := strings.Fields(string(m[1])), strings.Fields(string(c[1])); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("drift.sh requires %v, the Compare step treats %v as core", got, want)
+	}
+}
+
+// running-digests.sh against a stub kubectl that prints pods shaped like
+// production (#946): a core pod set by digest whose status image is a bare
+// config ID, a connector on :latest, a non-VRSky sidecar, and a pod that is
+// not Running. The core service must come out under its repository name with
+// the digest from status.imageID. An imageID without `@sha256:` (bare or
+// empty) takes the spec's pinned digest, or drops the line when the spec is
+// a tag; it never prints "null", which would look like drift on every run.
+func TestRunningDigests(t *testing.T) {
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Skip("jq not on PATH; the in-cluster runtime has it, this machine does not")
+	}
+	bash := "/bin/bash"
+	if _, err := os.Stat(bash); err != nil {
+		t.Skip("/bin/bash not available")
+	}
+	const (
+		apiDigest  = "sha256:" + "1111111111111111111111111111111111111111111111111111111111111111"
+		connDigest = "sha256:" + "2222222222222222222222222222222222222222222222222222222222222222"
+		sideDigest = "sha256:" + "3333333333333333333333333333333333333333333333333333333333333333"
+		uiDigest   = "sha256:" + "4444444444444444444444444444444444444444444444444444444444444444"
+		pendDigest = "sha256:" + "5555555555555555555555555555555555555555555555555555555555555555"
+		convDigest = "sha256:" + "6666666666666666666666666666666666666666666666666666666666666666"
+		// Config-style IDs: what a runtime may put in status.image or
+		// imageID, never equal to the manifest digest the registry lists.
+		apiConfig  = "sha256:" + "c111111111111111111111111111111111111111111111111111111111111111"
+		convConfig = "sha256:" + "c666666666666666666666666666666666666666666666666666666666666666"
+		bcConfig   = "sha256:" + "c777777777777777777777777777777777777777777777777777777777777777"
+		acr        = "vrskyprodacr.azurecr.io/vrsky/"
+	)
+	platform := `{"items":[
+  {"spec":{"containers":[{"name":"management-api","image":"` + acr + `management-api@` + apiDigest + `"},
+                         {"name":"linkerd-proxy","image":"cr.l5d.io/linkerd/proxy:stable"}]},
+   "status":{"phase":"Running","containerStatuses":[
+     {"name":"linkerd-proxy","image":"cr.l5d.io/linkerd/proxy:stable","imageID":"cr.l5d.io/linkerd/proxy@` + sideDigest + `"},
+     {"name":"management-api","image":"` + apiConfig + `","imageID":"` + acr + `management-api@` + apiDigest + `"}]}},
+  {"spec":{"containers":[{"name":"data-converter","image":"` + acr + `data-converter@` + convDigest + `"}]},
+   "status":{"phase":"Running","containerStatuses":[
+     {"name":"data-converter","image":"` + convConfig + `","imageID":"` + convConfig + `"}]}},
+  {"spec":{"containers":[{"name":"bc-producer","image":"` + acr + `bc-producer:latest"}]},
+   "status":{"phase":"Running","containerStatuses":[
+     {"name":"bc-producer","image":"` + bcConfig + `","imageID":"` + bcConfig + `"}]}},
+  {"spec":{"containers":[{"name":"shopify-consumer","image":"` + acr + `shopify-consumer:latest"}]},
+   "status":{"phase":"Running","containerStatuses":[
+     {"name":"shopify-consumer","image":"` + acr + `shopify-consumer:latest","imageID":""}]}},
+  {"spec":{"containers":[{"name":"sitoo-consumer","image":"` + acr + `sitoo-consumer:latest"}]},
+   "status":{"phase":"Running","containerStatuses":[
+     {"name":"sitoo-consumer","image":"` + acr + `sitoo-consumer:latest","imageID":"` + acr + `sitoo-consumer@` + connDigest + `"}]}},
+  {"spec":{"containers":[{"name":"data-filter","image":"` + acr + `data-filter@` + pendDigest + `"}]},
+   "status":{"phase":"Pending","containerStatuses":[
+     {"name":"data-filter","image":"` + pendDigest + `","imageID":""}]}}
+]}`
+	// No spec entry for the status name: the status image is the fallback.
+	ui := `{"items":[
+  {"spec":{"containers":[]},
+   "status":{"phase":"Running","containerStatuses":[
+     {"name":"ui","image":"` + acr + `ui@` + uiDigest + `","imageID":"` + acr + `ui@` + uiDigest + `"}]}}
+]}`
+	dir := t.TempDir()
+	for name, body := range map[string]string{"vrsky-platform.json": platform, "vrsky-ui.json": ui} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// kubectl get pods -n <ns> -o json
+	stub := "#!/bin/sh\n[ \"$1 $2 $3\" = \"get pods -n\" ] || { echo \"stub kubectl: unexpected $*\" >&2; exit 99; }\ncat \"$STUB_DIR/$4.json\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(stub), 0o755); err != nil { //nolint:gosec // the stub must be executable
+		t.Fatal(err)
+	}
+	// The stub first, then wherever jq lives (/opt/homebrew/bin on a Mac).
+	env := []string{"PATH=" + dir + ":" + filepath.Dir(jq) + ":/usr/bin:/bin", "HOME=" + dir, "KUBECONFIG=/dev/null", "STUB_DIR=" + dir}
+	probe := exec.Command("/bin/sh", "-c", "command -v kubectl")
+	probe.Env = env
+	if got, err := probe.Output(); err != nil || strings.TrimSpace(string(got)) != filepath.Join(dir, "kubectl") {
+		t.Fatalf("kubectl resolves to %q (%v), not the stub; refusing to run the script", got, err)
+	}
+	cmd := exec.Command(bash, filepath.Join("..", "..", "..", "infrastructure", "azure", "running-digests.sh"))
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("running-digests.sh: %v\n%s", err, out)
+	}
+	want := "data-converter " + convDigest + "\nmanagement-api " + apiDigest + "\nsitoo-consumer " + connDigest + "\nui " + uiDigest + "\n"
+	if string(out) != want {
+		t.Errorf("running-digests.sh\n got %q\nwant %q", out, want)
+	}
+
+	// The whole check on that listing, as on 2026-12-08: the registry has a
+	// newer management-api, the rest is at main. management-api is behind,
+	// and the core services with no running pod are not at main either.
+	const newer = "sha256:" + "9999999999999999999999999999999999999999999999999999999999999999"
+	latest := "management-api " + newer + "\nsitoo-consumer " + connDigest + "\nui " + uiDigest + "\ndata-filter " + pendDigest + "\ndata-converter " + convDigest + "\n"
+	got := drift(t, string(out), latest, nil)
+	wantDrift := []string{
+		"alert-responder absent:not-running (not in registry)",
+		"data-filter absent:not-running " + pendDigest,
+		"management-api " + apiDigest + " " + newer,
+	}
+	if strings.Join(got, "|") != strings.Join(wantDrift, "|") {
+		t.Errorf("drift.sh on running-digests.sh output\n got %q\nwant %q", got, wantDrift)
 	}
 }
 
