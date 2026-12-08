@@ -134,8 +134,11 @@ deploy on any firing `vrsky-*` alert above `info`, and a lost Bifrost log is
 neither caused nor fixed by a deploy. It still goes to Teams through
 Alertmanager as a platform alert (no `tenant_id`).
 
-The rules reach Prometheus only when `install-monitoring.sh` is run (it
-puts `prometheus-rules.yml` in a `PrometheusRule`), not on merge.
+A change to `prometheus-rules.yml` makes the deploy job run
+`install-monitoring.sh` (`affected.sh` maps it to `monitoring`), so the rule
+reaches Prometheus with the merge's deploy, or the Production check's
+roll-forward if the cluster is parked. Nothing else in the monitoring
+install changes.
 
 ### Retailhero's reason
 
