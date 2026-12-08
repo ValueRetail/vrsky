@@ -46,6 +46,8 @@ What VRsky needs from Bifrost is posted on #898 and Bifrost#1238.
 2. 200 and 201 ack the message. 409 and other 4xx are retried and end in the
    DLQ with a text that names the store, the seq and Retailhero's code, and
    are logged at error. 5xx, 429 and network errors are retried, then DLQ.
+   (Changed by #968: 409, 400 and 403 go to the DLQ on the first attempt;
+   see "Answer handling" below and `plans/issue-968-report-answers.md`.)
    No URL, token or response address in any text.
 3. Ordered lane per (connection, node, store): a report whose predecessor has
    not been delivered (or given up on) is held, not sent. One report per lane
@@ -123,9 +125,10 @@ POST, so two pods in a rolling update cannot both have the lane):
 - A new lane takes the first report as its start: L = s − 1.
 - s ≤ L (redelivery, DLQ replay): sent again; the answer decides ack or
   retry; L does not move.
-- s = L + 1 (the head): sent. 2xx: L = s. 409 or another refusal: L = s (it
-  will never go), and the error goes back so the message reaches the DLQ;
-  its retries take the s ≤ L path. 401/403, 429, 5xx, network: L stays,
+- s = L + 1 (the head): sent. 2xx: L = s. 409, 400, 403 or another
+  refusal: L = s (it will never go), and the error goes back so the message
+  reaches the DLQ (409, 400 and 403 on this attempt, since #968); any
+  retries take the s ≤ L path. 401, 429, 5xx, network: L stays,
   `blocked_since` is set, the error goes back.
 - s > L + 1 (a gap): held with a retriable "waits for report L + 1" while the
   gap is younger than `gapWait`, 2 minutes. The gap's clock starts when the
@@ -175,17 +178,26 @@ below.
 
 ### Answer handling
 
+Since #968 (Retailhero's merged contract, `plans/issue-968-report-answers.md`):
+
 | Retailhero | Result | Lane |
 |---|---|---|
 | 200, 201 | ack | L = s (head or gap) |
-| 409 | retried, DLQ; error log "…already has seq N with other content" | L = s |
-| 401, 403 | retried, DLQ; "check the node's token" | stays |
+| 409 `intent-conflict` | DLQ on the first attempt (`sdk.DeadLetter`); error log; `vrsky_retailhero_report_conflicts_total`, alert `RetailheroReportConflict` | L = s |
+| 400 `request-invalid`, `body-too-large` | DLQ on the first attempt | L = s |
+| 403 `action-not-granted` | DLQ on the first attempt; the reason names the `pos-publication.report` grant and the store | L = s |
+| 401 | retried, DLQ; "check the node's token" | stays |
 | 429 | retried after Retry-After | stays |
-| other 4xx | retried, DLQ; Retailhero's code | L = s |
+| other 4xx (not in the contract) | retried, DLQ; Retailhero's code | L = s |
 | 408, 425, 5xx, network, 3xx | retried, DLQ | stays |
 
-Retailhero's reason is its JSON `code` or `error`, or the body, with control
-characters dropped, the token cut out, capped at 300 characters.
+Before #968, 409, 400 and the other 4xx were retried and then dead-lettered,
+and 401/403 held the lane.
+
+Retailhero's reason is its D48 `issue.code`, with `issue.fieldPaths` and
+`correlationId`, or else its JSON `error`, `code` or `message`, or the body,
+with control characters dropped, the token cut out, capped at 300
+characters.
 
 ### What VRsky needs from Bifrost (posted on #898 and Bifrost#1238)
 
@@ -252,7 +264,8 @@ characters dropped, the token cut out, capped at 300 characters.
 - A report payload that is not an object with a `seq` goes to the DLQ, not
   dropped.
 - 401/403 do not move the lane (the credential is wrong, not the report);
-  every other 4xx does.
+  every other 4xx does. (#968: a 403 moves it too, since it means a missing
+  grant or an unserved store, which every later report would also get.)
 - `gapWait` = 2 minutes (above).
 - 408 and 425 are "not yet" (the lane waits), not refusals.
 - Bifrost's own error text is still read from `error` only; Retailhero's
