@@ -16,6 +16,10 @@ Scraped from every worker's `/metrics` (port 8080) and the management API
   being delivered and not kept: `reason` is `permanent` (`sdk.Permanent`) or
   `unparseable_envelope`. No alert yet; a dropped message has no replay
 - `vrsky_message_processing_seconds` — processing latency histogram
+- `vrsky_retailhero_report_conflicts_total{connector}` — Bifrost catalogue
+  reports Retailhero answered 409 (a lost or replaced Bifrost report log).
+  `RetailheroReportConflict` fires on any increase; what to do is on the
+  [Bifrost catalogue page](../connectors/bifrost-catalogue.md#when-retailhero-answers-409)
 - `vrsky_mgmtapi_http_request_duration_seconds`, `..._requests_total` — API SLIs
 - `vrsky_tls_cert_expiry_timestamp_seconds{path}` — cert-expiry gauge
 - `webhook_signature_failures_total`, `webhook_client_cert_failures_total` — auth rejections

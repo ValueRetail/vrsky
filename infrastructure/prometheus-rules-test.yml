@@ -1334,3 +1334,44 @@ tests:
       - eval_time: 400m
         alertname: MgmtBackupCronJobAbsent
         exp_alerts: []
+
+  # RetailheroReportConflict (#968): one 409 fires it, at once and for the
+  # 30-minute window. A worker restart (the counter back to 0, a new pod's
+  # series at 0) does not.
+  - name: retailhero-report-conflict
+    interval: 1m
+    input_series:
+      # Pod a: restarted at minute 5 (2 -> 0 is a reset, not a conflict),
+      # then gone.
+      - series: 'vrsky_retailhero_report_conflicts_total{connector="bifrost-catalogue-producer",pod="a"}'
+        values: '2x5 0x5'
+      # Pod b: started at minute 10 at 0, one 409 at minute 30.
+      - series: 'vrsky_retailhero_report_conflicts_total{connector="bifrost-catalogue-producer",pod="b"}'
+        values: '_x10 0x20 1x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RetailheroReportConflict
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: RetailheroReportConflict
+        exp_alerts:
+          - exp_labels:
+              alertname: RetailheroReportConflict
+              severity: warning
+              connector: bifrost-catalogue-producer
+            exp_annotations:
+              summary: "Retailhero refused a Bifrost catalogue report with 409"
+              description: "Retailhero already holds other content under a report's store and seq: Bifrost's report log was lost or replaced. The report is in the DLQ, and its last error names the store and seq. Compare it with Retailhero's record and agree with Bifrost what the new log means before retrying anything (docs/connectors/bifrost-catalogue.md)."
+      - eval_time: 55m
+        alertname: RetailheroReportConflict
+        exp_alerts:
+          - exp_labels:
+              alertname: RetailheroReportConflict
+              severity: warning
+              connector: bifrost-catalogue-producer
+            exp_annotations:
+              summary: "Retailhero refused a Bifrost catalogue report with 409"
+              description: "Retailhero already holds other content under a report's store and seq: Bifrost's report log was lost or replaced. The report is in the DLQ, and its last error names the store and seq. Compare it with Retailhero's record and agree with Bifrost what the new log means before retrying anything (docs/connectors/bifrost-catalogue.md)."
+      - eval_time: 65m
+        alertname: RetailheroReportConflict
+        exp_alerts: []
