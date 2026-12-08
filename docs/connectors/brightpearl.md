@@ -89,10 +89,17 @@ A producer node writes each message to a Brightpearl resource (`POST`/`PUT`/`PAT
 ```
 
 Delivery failures are classified for correct retry behaviour: `2xx` acks; `429`
-and `503`/`5xx`/network errors retry, and after the last attempt the message
-goes to the DLQ. `4xx` (including `401`/`403`), an incomplete node config and
-a payload that is not JSON are permanent: the message is logged and dropped,
-not dead-lettered. A base URL
+and `503`/`5xx`/network errors retry (Brightpearl throttles with `503`), and
+after the last attempt the message goes to the DLQ. A `401`/`403` (the app
+ref or staff token is refused) and an incomplete node config (no `app_ref`,
+staff token, base URL or `resource`) go to the DLQ on the first attempt, with
+the error in `X-Vrsky-Last-Error` (#827). Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A `401`/`403` that says the API is throttling (a `Retry-After` header,
+`X-RateLimit-Remaining: 0`, or `rateLimitExceeded` in a `403`'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Other `4xx` answers and a payload that is not JSON are permanent: the message
+is logged and dropped, not dead-lettered. A base URL
 the connector refuses (below) is retried like a network error, so those
 messages end in the DLQ and can be retried from there once the node is fixed.
 

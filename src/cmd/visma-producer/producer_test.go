@@ -68,15 +68,17 @@ func TestWrite_Classification(t *testing.T) {
 	tok := tokenServer()
 	defer tok.Close()
 	cases := []struct {
-		status    int
-		permanent bool
-		wantErr   bool
+		status     int
+		permanent  bool
+		wantErr    bool
+		deadLetter bool // sdk.DeadLetter: the DLQ at once (#827)
 	}{
-		{http.StatusCreated, false, false},
-		{http.StatusBadRequest, true, true},
-		{http.StatusUnauthorized, true, true},
-		{http.StatusInternalServerError, false, true},
-		{http.StatusServiceUnavailable, false, true},
+		{http.StatusCreated, false, false, false},
+		{http.StatusBadRequest, true, true, false},
+		{http.StatusUnauthorized, false, true, true}, // 401: the node's credential, kept for a replay (#827)
+		{http.StatusForbidden, false, true, true},    // 403: the same (#827)
+		{http.StatusInternalServerError, false, true, false},
+		{http.StatusServiceUnavailable, false, true, false},
 	}
 	for _, tc := range cases {
 		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +94,9 @@ func TestWrite_Classification(t *testing.T) {
 		}
 		if tc.wantErr && sdk.IsPermanent(err) != tc.permanent {
 			t.Errorf("status %d: IsPermanent=%v want %v", tc.status, sdk.IsPermanent(err), tc.permanent)
+		}
+		if tc.wantErr && sdk.IsDeadLetter(err) != tc.deadLetter {
+			t.Errorf("status %d: IsDeadLetter=%v, want %v (%v)", tc.status, sdk.IsDeadLetter(err), tc.deadLetter, err)
 		}
 	}
 }

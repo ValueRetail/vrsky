@@ -73,15 +73,17 @@ func TestWrite_Classification(t *testing.T) {
 	defer tok.Close()
 
 	cases := []struct {
-		status    int
-		permanent bool
-		wantErr   bool
+		status     int
+		permanent  bool
+		wantErr    bool
+		deadLetter bool // sdk.DeadLetter: the DLQ at once (#827)
 	}{
-		{http.StatusCreated, false, false},
-		{http.StatusBadRequest, true, true},
-		{http.StatusUnauthorized, true, true},
-		{http.StatusInternalServerError, false, true},
-		{http.StatusServiceUnavailable, false, true},
+		{http.StatusCreated, false, false, false},
+		{http.StatusBadRequest, true, true, false},
+		{http.StatusUnauthorized, false, true, true}, // 401: the node's credential, kept for a replay (#827)
+		{http.StatusForbidden, false, true, true},    // 403: the same (#827)
+		{http.StatusInternalServerError, false, true, false},
+		{http.StatusServiceUnavailable, false, true, false},
 	}
 	for _, tc := range cases {
 		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +99,9 @@ func TestWrite_Classification(t *testing.T) {
 		}
 		if tc.wantErr && sdk.IsPermanent(err) != tc.permanent {
 			t.Errorf("status %d: IsPermanent=%v want %v", tc.status, sdk.IsPermanent(err), tc.permanent)
+		}
+		if tc.wantErr && sdk.IsDeadLetter(err) != tc.deadLetter {
+			t.Errorf("status %d: IsDeadLetter=%v, want %v (%v)", tc.status, sdk.IsDeadLetter(err), tc.deadLetter, err)
 		}
 	}
 }
@@ -188,12 +193,13 @@ func TestDedupeFields_LookupFailureRetriesWithoutPosting(t *testing.T) {
 	defer tok.Close()
 	for _, tc := range []struct {
 		status      int
-		permanent   bool
+		deadLetter  bool // the DLQ at once (#827); before, a 401/403 was dropped
 		rateLimited bool
 	}{
 		{http.StatusInternalServerError, false, false},
 		{http.StatusTooManyRequests, false, true},
 		{http.StatusUnauthorized, true, false},
+		{http.StatusForbidden, true, false},
 	} {
 		bc := newBCFake(t)
 		status := tc.status
@@ -204,8 +210,11 @@ func TestDedupeFields_LookupFailureRetriesWithoutPosting(t *testing.T) {
 		if err == nil {
 			t.Fatalf("lookup %d: no error", tc.status)
 		}
-		if sdk.IsPermanent(err) != tc.permanent {
-			t.Errorf("lookup %d: IsPermanent=%v, want %v (%v)", tc.status, sdk.IsPermanent(err), tc.permanent, err)
+		if sdk.IsPermanent(err) {
+			t.Errorf("lookup %d: IsPermanent, want the message kept (%v)", tc.status, err)
+		}
+		if sdk.IsDeadLetter(err) != tc.deadLetter {
+			t.Errorf("lookup %d: IsDeadLetter=%v, want %v (%v)", tc.status, sdk.IsDeadLetter(err), tc.deadLetter, err)
 		}
 		if _, ok := sdk.RetryAfter(err); ok != tc.rateLimited {
 			t.Errorf("lookup %d: rate-limited=%v, want %v", tc.status, ok, tc.rateLimited)

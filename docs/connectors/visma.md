@@ -101,10 +101,18 @@ A producer node writes each message to a Visma resource (`POST`/`PUT`/`PATCH`).
 
 Delivery failures are classified for correct retry behaviour: `2xx` acks; `429`
 and `503`/`5xx`/network errors retry, and go to the DLQ once the retries are
-used up. Other `4xx` answers, `401`/`403` included, an incomplete node config
-and a payload that is not JSON are permanent: the message is logged and
-dropped, not retried and not dead-lettered. A failure to get a token is
-retried.
+used up. A failure to get a token is retried too. A `401`/`403` (the client,
+its scope or the company is refused) and an incomplete node config (no
+`base_url`, `scope`, `client_id`, client secret or `resource`) go to the DLQ
+on the first attempt, with the error in `X-Vrsky-Last-Error` (#827). The token
+is fetched for every delivery, so a `401` was given to a fresh token and is
+not retried with another. Fix the node, wait 5 minutes (workers keep a connection's config that
+long), then retry the messages from the DLQ.
+A `401`/`403` that says the API is throttling (a `Retry-After` header,
+`X-RateLimit-Remaining: 0`, or `rateLimitExceeded` in a `403`'s body) is
+retried after the wait it asks for, then goes to the DLQ.
+Other `4xx` answers and a payload that is not JSON are permanent: the message
+is logged and dropped, not retried and not dead-lettered.
 
 ## Notes & roadmap
 
