@@ -2040,13 +2040,23 @@ Last updated 2026-10-28.
     `httpthrottle.Credential`, and `TestThrottled` would keep it honest.
     Found in #827. Now issue #944.
 
-268. **The vendor destinations write to the first node only.** Sitoo, Front
+268. ~~**The vendor destinations write to the first node only.**~~ (#945) Sitoo, Front
     Systems, Visma, Brightpearl, Business Central and SAP take the first
     producer node of their type on a connection (`getConfig` returns at the
     first match) and never see a second one, where the HTTP, Kafka and other
     destinations fan out. A pipeline with two Sitoo destinations silently
     writes to one. Either fan out like the others (joining errors, as #825
     did) or refuse a second node at start. Found in #827. Now issue #945.
+
+269. **The builder hides why a start was refused.** `startDeployed`
+    (`ui/src/services/deployPipeline.ts`) reports a refused start with
+    `getErrorMessage`, which is the API's top-level `message`. For a
+    `NodeConfigError` that is "pipeline is not fully configured"; the actual
+    reasons are in `details.errors` and never reach the toast. Every start
+    check in `ValidateNodeConfigs` and `checkRemoteAgentNodes` is affected.
+    Show the list (or its first entries) in the "saved, not started" toast.
+    #945 worked around it for its own rule with a builder-side check. Found
+    in #945.
 
 ## Human
 

@@ -148,6 +148,21 @@ retried like a network error and then goes to the DLQ with its payload, so it
 can be replayed once the node is fixed. Its error says the address was refused
 but not which address a name resolved to.
 
+### One SAP S/4HANA destination per pipeline
+
+A pipeline can have one SAP S/4HANA destination node. The SAP S/4HANA API creates
+records and mostly does not tell a repeat from a new one, so VRSky does not
+fan a message out to two SAP S/4HANA nodes: a retry after one of them failed
+could write it twice to the other (#945). To write to two SAP S/4HANA systems or
+resources, build a pipeline for each. Before #945 the second node silently
+got nothing.
+
+The builder flags a second SAP S/4HANA output on Deploy, and starting a pipeline
+with two is refused with the reason (`NodeConfigError`). A pipeline already
+running with two sends each message to the DLQ on its first attempt, with
+nothing written to either node and the reason in `X-Vrsky-Last-Error`.
+Remove the extra node, then retry the messages from the DLQ.
+
 ## Which addresses it will call
 
 Every request carries the node's SAP credential (the communication user's

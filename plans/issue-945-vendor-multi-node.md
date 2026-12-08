@@ -49,9 +49,9 @@ Why:
    message, not `details.errors`, so without this the user would read
    "pipeline is not fully configured" and nothing else.)
 3. In each producer, on delivery. A connection can be running with two such
-   nodes already: started before this change, restored by a worker restart
-   (`pkg/sdk/restore.go` does not go through the API), or edited while
-   running. There the producer returns `sdk.DeadLetter` with the reason: the
+   nodes already: started before this change and kept running since (the
+   API refuses to update a running connection, and a worker restart restores
+   it through `pkg/sdk/restore.go`, not through the API's start check). There the producer returns `sdk.DeadLetter` with the reason: the
    message goes to the DLQ on its first attempt, nothing is written to any
    node, and it can be replayed once the pipeline has one node of the kind.
    `ServesConnection` answers true for such a connection, so the dispatch

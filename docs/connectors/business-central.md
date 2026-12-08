@@ -259,6 +259,21 @@ same way, except that a `4xx` other than `401`/`403` from the lookup is retried
 and then dead-lettered, where the same answer to the write itself is dropped.
 A payload that is not a JSON object cannot be looked up and is dropped.
 
+### One Business Central destination per pipeline
+
+A pipeline can have one Business Central destination node. The Business Central API creates
+records and mostly does not tell a repeat from a new one, so VRSky does not
+fan a message out to two Business Central nodes: a retry after one of them failed
+could write it twice to the other (#945). To write to two Business Central systems or
+resources, build a pipeline for each. Before #945 the second node silently
+got nothing.
+
+The builder flags a second Business Central output on Deploy, and starting a pipeline
+with two is refused with the reason (`NodeConfigError`). A pipeline already
+running with two sends each message to the DLQ on its first attempt, with
+nothing written to either node and the reason in `X-Vrsky-Last-Error`.
+Remove the extra node, then retry the messages from the DLQ.
+
 ## Templates: Sitoo ⇄ Business Central (beta)
 
 Two onboarding templates connect Business Central to Sitoo POS through a

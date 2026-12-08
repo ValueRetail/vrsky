@@ -114,6 +114,21 @@ retried after the wait it asks for, then goes to the DLQ.
 Other `4xx` answers and a payload that is not JSON are permanent: the message
 is logged and dropped, not retried and not dead-lettered.
 
+### One Visma destination per pipeline
+
+A pipeline can have one Visma destination node. The Visma API creates
+records and mostly does not tell a repeat from a new one, so VRSky does not
+fan a message out to two Visma nodes: a retry after one of them failed
+could write it twice to the other (#945). To write to two Visma systems or
+resources, build a pipeline for each. Before #945 the second node silently
+got nothing.
+
+The builder flags a second Visma output on Deploy, and starting a pipeline
+with two is refused with the reason (`NodeConfigError`). A pipeline already
+running with two sends each message to the DLQ on its first attempt, with
+nothing written to either node and the reason in `X-Vrsky-Last-Error`.
+Remove the extra node, then retry the messages from the DLQ.
+
 ## Notes & roadmap
 
 - **Per-service paging** — Visma's paging differs across services (Financials

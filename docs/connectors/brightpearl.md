@@ -103,6 +103,21 @@ is logged and dropped, not dead-lettered. A base URL
 the connector refuses (below) is retried like a network error, so those
 messages end in the DLQ and can be retried from there once the node is fixed.
 
+### One Brightpearl destination per pipeline
+
+A pipeline can have one Brightpearl destination node. The Brightpearl API creates
+records and mostly does not tell a repeat from a new one, so VRSky does not
+fan a message out to two Brightpearl nodes: a retry after one of them failed
+could write it twice to the other (#945). To write to two Brightpearl systems or
+resources, build a pipeline for each. Before #945 the second node silently
+got nothing.
+
+The builder flags a second Brightpearl output on Deploy, and starting a pipeline
+with two is refused with the reason (`NodeConfigError`). A pipeline already
+running with two sends each message to the DLQ on its first attempt, with
+nothing written to either node and the reason in `X-Vrsky-Last-Error`.
+Remove the extra node, then retry the messages from the DLQ.
+
 ## The base URL
 
 Every request carries the node's staff token, and the URL it goes to comes
