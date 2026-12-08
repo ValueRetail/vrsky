@@ -14,11 +14,13 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
 
-// retailheroStub stands in for Retailhero's report intake as agreed for #898
-// (ValueRetail/Retailhero#3946): POST {"storeId", "report"} with the tenant
-// workload bearer. It records a report per (store, seq): the first one is
-// 201, the same content again is 200 (a repeat), other content under the same
-// seq is 409. A body it can't read is 400.
+// retailheroStub stands in for Retailhero's report intake as merged
+// (ValueRetail/Retailhero#4134, contract "Reports (#3946)"): POST
+// {"storeId", "report"} with the tenant workload bearer. It records a report
+// per (store, seq): the first one is 201, the same content again is 200 (a
+// repeat), other content under the same seq is 409 intent-conflict. A body it
+// can't read is 400 request-invalid. Refusals are D48 error.response bodies
+// (d48Error).
 type retailheroStub struct {
 	t   *testing.T
 	srv *httptest.Server
@@ -28,7 +30,7 @@ type retailheroStub struct {
 	arrivals []string          // "<store>/<seq> <status>", in arrival order
 	bodies   []string          // raw request bodies, in arrival order
 	auth     []string          // Authorization headers
-	faults   []int             // status to answer instead, one per call, in order
+	faults   []stubFault       // answers instead of the real one, one per call, in order
 	drop     []bool            // after recording, close the connection without an answer
 }
 
@@ -41,11 +43,38 @@ func newRetailheroStub(t *testing.T) *retailheroStub {
 
 func (s *retailheroStub) URL() string { return s.srv.URL + "/api/v1/pos-publication/catalogue-reports" }
 
-// failNext makes the next calls answer these statuses without recording.
+// stubFault is an answer the stub gives instead of the real one.
+type stubFault struct {
+	status int
+	body   string
+}
+
+// failNext makes the next calls answer these statuses without recording, with
+// the body {"code":"fault-<status>"}.
 func (s *retailheroStub) failNext(statuses ...int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.faults = append(s.faults, statuses...)
+	for _, st := range statuses {
+		s.faults = append(s.faults, stubFault{status: st, body: fmt.Sprintf(`{"code":"fault-%d"}`, st)})
+	}
+}
+
+// failNextWith makes the next call answer status with body, without recording.
+func (s *retailheroStub) failNextWith(status int, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.faults = append(s.faults, stubFault{status: status, body: body})
+}
+
+// d48Error is a refusal as Retailhero's intake sends it: a D48 error.response
+// (contracts/api/pos-publication-reports/v1.schema.json in Retailhero).
+func d48Error(status int, code, nextAction string, fieldPaths ...string) string {
+	if fieldPaths == nil {
+		fieldPaths = []string{}
+	}
+	fp, _ := json.Marshal(fieldPaths)
+	return fmt.Sprintf(`{"contractVersion":"pos-publication-reports.v1","messageType":"error.response","httpStatus":%d,"issue":{"code":%q,"fieldPaths":%s},"correlationId":"corr-%d","nextAction":%q}`,
+		status, code, fp, status, nextAction)
 }
 
 // loseNextAnswer records the next report and then drops the connection, as a
@@ -67,13 +96,13 @@ func (s *retailheroStub) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(s.faults) > 0 {
-		st := s.faults[0]
+		f := s.faults[0]
 		s.faults = s.faults[1:]
-		s.arrivals = append(s.arrivals, fmt.Sprintf("fault %d", st))
+		s.arrivals = append(s.arrivals, fmt.Sprintf("fault %d", f.status))
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(st)
-		_, _ = fmt.Fprintf(w, `{"code":"fault-%d"}`, st)
+		w.WriteHeader(f.status)
+		_, _ = io.WriteString(w, f.body)
 		return
 	}
 	var in struct {
@@ -85,7 +114,9 @@ func (s *retailheroStub) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.Unmarshal(body, &in) != nil || in.StoreID == "" || json.Unmarshal(in.Report, &seq) != nil || seq.Seq == nil {
 		s.mu.Unlock()
-		http.Error(w, `{"code":"invalid-shape"}`, http.StatusBadRequest)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, d48Error(http.StatusBadRequest, "request-invalid", "review-input", "/report/seq"))
 		return
 	}
 	key := fmt.Sprintf("%s/%d", in.StoreID, *seq.Seq)
@@ -119,7 +150,7 @@ func (s *retailheroStub) handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if status == http.StatusConflict {
-		_, _ = io.WriteString(w, `{"code":"report-conflict","nextAction":"review-input"}`)
+		_, _ = io.WriteString(w, d48Error(http.StatusConflict, "intent-conflict", "recover-original"))
 		return
 	}
 	_, _ = io.WriteString(w, `{"recorded":true}`)

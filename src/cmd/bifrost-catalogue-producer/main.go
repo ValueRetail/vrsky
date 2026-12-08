@@ -17,8 +17,11 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
+// workerName is the worker's durable and its connector label on metrics.
+const workerName = "bifrost-catalogue-producer"
+
 func main() {
-	if err := sdk.RunProducer(context.Background(), "bifrost-catalogue-producer", &catalogueProducer{}); err != nil {
+	if err := sdk.RunProducer(context.Background(), workerName, &catalogueProducer{}); err != nil {
 		slog.Error("bifrost-catalogue-producer exited", "error", err)
 		os.Exit(1)
 	}
