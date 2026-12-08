@@ -734,7 +734,9 @@ func TestRunner_HeldReportsOverTheDelayedSlotsAreDeadLetteredAtOnce(t *testing.T
 var slowBackoff = []time.Duration{time.Second, time.Second, time.Second, time.Second}
 
 // conflictsCounted is the 409 counter's value now.
-func conflictsCounted() float64 { return testutil.ToFloat64(reportConflicts.WithLabelValues(workerName)) }
+func conflictsCounted() float64 {
+	return testutil.ToFloat64(reportConflicts.WithLabelValues(workerName))
+}
 
 // Through the runner, per Retailhero answer: where the message ends, on which
 // attempt, how often Retailhero was called, and where the lane stands. The
