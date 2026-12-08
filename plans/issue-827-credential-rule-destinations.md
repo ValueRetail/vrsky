@@ -38,7 +38,7 @@ HTTP, Kafka, RabbitMQ, SFTP, cloud storage and Salesforce.
 | Visma | DeadLetter | #939's. Visma.net throttles with `429` | DeadLetter |
 | Brightpearl | DeadLetter | #939's. Brightpearl throttles with `503` (already `RateLimited`) | DeadLetter |
 | Business Central | DeadLetter, on the write and on the `dedupe_fields` lookup | #939's. BC throttles with `429`/`503` | DeadLetter |
-| SAP S/4HANA | DeadLetter, on the write and on the CSRF token fetch (a wrong password shows up there first; before, it was retried as "csrf fetch 401" and then dead-lettered after 5 attempts). A `403` on the write is now included (before, only `401` was named; a `403` fell in the other-4xx branch). A `403` with `X-CSRF-Token: Required` is still re-fetched once; if the write still gets it, that is the session setup (a gateway that drops the cookie), so DeadLetter too | #939's | DeadLetter |
+| SAP S/4HANA | DeadLetter, on the write and on the CSRF token fetch (a wrong password shows up there first; before, it was retried as "csrf fetch 401" and then dead-lettered after 5 attempts). A `403` on the write is now included (before, only `401` was named; a `403` fell in the other-4xx branch). A `403` with `X-CSRF-Token: Required` is still re-fetched once; if the write still gets it, it is retried, then the DLQ (review round 2: the fetch with the same credential just worked, and the usual cause is app servers without session affinity, which a new session on the retry gets past) | #939's | DeadLetter |
 
 The throttle check is shared in a new `pkg/httpthrottle` (same rules and
 wait as `src/cmd/http-producer/throttle.go`). The HTTP producer keeps its own

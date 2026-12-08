@@ -127,9 +127,12 @@ and `503`/`5xx`/network errors retry with backoff and go to the DLQ once the
 retries are used up. A `401`/`403` and an incomplete node config go to the DLQ
 on the first attempt, with the error in `X-Vrsky-Last-Error` (#827). That
 covers the CSRF token fetch, where a rejected login shows up first
-(`csrf fetch auth 401`), and the write, including a `403` that still asks for
-a CSRF token after the one re-fetch (the session setup, such as a gateway that
-drops the cookie). With `oauth2` the token is fetched for every delivery, so
+(`csrf fetch auth 401`), and the write. A `403` that still asks for a CSRF
+token after the one re-fetch is different: the fetch with the same credential
+just worked, so it is retried, then goes to the DLQ. The usual cause is SAP
+app servers behind a web dispatcher or load balancer without session affinity,
+so the fetch and the write land on different servers; a retry opens a new
+session. If those messages keep reaching the DLQ, check the affinity. With `oauth2` the token is fetched for every delivery, so
 a `401` was given to a fresh token and is not retried with another.
 Fix the node, wait 5 minutes (workers keep a connection's config that
 long), then retry the messages from the DLQ.
