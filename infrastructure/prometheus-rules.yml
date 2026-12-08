@@ -408,3 +408,43 @@ groups:
         annotations:
           summary: "Management-DB backup CronJob is missing"
           description: "The vrsky-backup-config Secret exists in vrsky-database but the vrsky-mgmt-backup CronJob does not, so no backups are being taken. Run Catch up, which re-applies it, and read its backup step's log, which says whether the CronJob came back active or suspended (docs/operator/backup.md)."
+
+  # Not a vrsky-* group on purpose, like backup: a deploy neither causes nor
+  # fixes a refused report, so it must not fail the smoke check. It reaches
+  # Teams through Alertmanager as a platform alert (no tenant_id).
+  - name: catalogue-reports
+    rules:
+      # Retailhero answered 409 intent-conflict to a Bifrost catalogue report
+      # (#968): it holds other content under the same store and seq, so
+      # Bifrost's report log was lost or replaced. The report is already in
+      # the DLQ (sdk.DeadLetter on the first attempt); its X-Vrsky-Last-Error
+      # names the store and the seq. No "for": one conflict is enough, and the
+      # 30-minute window keeps it firing long enough for Alertmanager to send
+      # it once.
+      #
+      # Two branches. increase() sees a 409 on a series that was already
+      # scraped (the worker creates it at 0 when it starts). It cannot see
+      # 409s handled before a series' first scrape -- a burst right after a
+      # pod start, a rollout or a cluster start -- since the first sample is
+      # already above 0 and increase() has nothing before it. The second
+      # branch catches those: a series above 0 that had no sample 30 minutes
+      # ago. A series that has sat at a non-zero value for longer than that is
+      # in the offset and drops out, so the alert resolves.
+      #
+      # connector is the scrape's label (the pod's app label,
+      # vrsky-bifrost-catalogue-producer, from the vrsky-connectors
+      # PodMonitor); the metric's own connector label is exported_connector.
+      - alert: RetailheroReportConflict
+        expr: |
+          sum by (connector) (increase(vrsky_retailhero_report_conflicts_total[30m])) > 0
+          or
+          sum by (connector) (
+            vrsky_retailhero_report_conflicts_total
+              unless
+            vrsky_retailhero_report_conflicts_total offset 30m
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Retailhero refused a Bifrost catalogue report with 409"
+          description: "Retailhero already holds other content under a report's store and seq: Bifrost's report log was lost or replaced. The report is in the DLQ, and its last error names the store and seq. Compare it with Retailhero's record and agree with Bifrost what the new log means before retrying anything (docs/connectors/bifrost-catalogue.md)."

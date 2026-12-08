@@ -2096,6 +2096,23 @@ Last updated 2026-10-28.
     so check first that each producer has a test for the route before moving
     it. Found in #965.
 
+273. **Decide whether a 401 to a catalogue report goes to the DLQ at once.**
+    Retailhero's merged contract ("Reports (#3946)") calls 401
+    `authentication-required` permanent, like 403. #968 kept 401 as #904
+    built it (retried for the whole window, the lane waits), as the issue
+    asked. A 401 for a token being rotated clears on a retry; one for a
+    revoked token holds the store's reports for about 2.5 minutes each.
+    Switching it is one case in `postReport`
+    (`src/cmd/bifrost-catalogue-producer/report.go`) plus the docs table.
+    Found in #968.
+
+274. **`reportSourceStub.publish` gives every call the same envelope ids.**
+    It numbers ids `report-1`, `report-2`, … from each call's first line, so
+    a second `publish` in the same test reuses `report-1` and JetStream's
+    duplicate window drops the message without a sound
+    (`src/cmd/bifrost-catalogue-producer/report_stub_test.go`). #968's test
+    works around it. Number the ids by seq, or take a prefix. Found in #968.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

@@ -14,6 +14,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+
 	"github.com/ValueRetail/vrsky/pkg/connectorurl"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
@@ -71,6 +74,21 @@ type ReportConfig struct {
 	StoreID string `json:"store_id"`
 }
 
+// reportConflicts counts Retailhero's 409 answers to a report: it holds other
+// content under the same store and seq, which means Bifrost's report log was
+// lost or replaced (#968). It counts answers, not reports: the same report
+// sent again (a retry next to another node, a DLQ replay) and answered 409
+// counts again. The alert RetailheroReportConflict
+// (infrastructure/prometheus-rules.yml) fires on any increase. connector is
+// the worker's name, as on vrsky_messages_dropped_total; in production the
+// scrape's own connector label (the pod's app label) takes that name and
+// this one becomes exported_connector. The store and seq are in the DLQ
+// header, not in labels.
+var reportConflicts = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "vrsky_retailhero_report_conflicts_total",
+	Help: "409 answers from Retailhero to Bifrost catalogue reports: it holds other content under the same store and seq (a lost or replaced Bifrost report log). Counts answers, not reports: a report sent again and refused again counts again. Each refused report is in the DLQ.",
+}, []string{"connector"})
+
 // reportNode is a report destination node with its place in the pipeline.
 type reportNode struct {
 	id         string
@@ -86,9 +104,11 @@ type reportOutcome int
 const (
 	// reportDelivered: recorded, or a repeat of what Retailhero has.
 	reportDelivered reportOutcome = iota
-	// reportRefused: this report will never be taken (409, other 4xx).
+	// reportRefused: this report will never be taken (409, 400, 403, other
+	// 4xx). The lane moves on.
 	reportRefused
-	// reportNotYet: worth trying again (5xx, network, 429, 401/403).
+	// reportNotYet: worth trying again (5xx, network, 429, 401, 408, 425).
+	// The lane waits.
 	reportNotYet
 )
 
@@ -190,9 +210,14 @@ func (p *catalogueProducer) deliverReports(ctx context.Context, env *envelope.En
 	if len(failed) == 0 {
 		return nil
 	}
-	// Every failure here is retried and then dead-lettered: Retailhero's
-	// refusals too, so they stay visible in the DLQ instead of being dropped.
-	// A 429's wait survives the wrapping (the SDK reads the whole tree).
+	// Every failure here ends in the DLQ, never dropped. Retailhero's final
+	// answers (409, 400, 403) are sdk.DeadLetter and go there on this
+	// attempt, but only when every node's error asks for it
+	// (messaging.IsDeadLetterNow reads each branch of the join): a node that
+	// is merely retried keeps the message on the retries, and the refusing
+	// node, whose lane has passed the seq, sends it again as a repeat and asks
+	// again. The rest is retried first. A 429's wait survives the wrapping
+	// (the SDK reads the whole tree).
 	return sdk.Retriable(errors.Join(failed...))
 }
 
@@ -203,7 +228,8 @@ func (p *catalogueProducer) deliverReports(ctx context.Context, env *envelope.En
 //   - a new lane starts at this report (L = seq-1);
 //   - seq <= L: a redelivery or a replay, sent again (Retailhero answers a
 //     repeat with 200); L stays;
-//   - seq = L+1: sent; delivered or refused for good moves L to seq;
+//   - seq = L+1: sent; delivered or refused for good (409, 400, 403, other
+//     4xx) moves L to seq;
 //   - seq > L+1: the report before it is not done. It is held (retried
 //     without being sent) until the lane has waited gapWait, then sent.
 func (p *catalogueProducer) deliverReport(ctx context.Context, env *envelope.Envelope, n reportNode, line []byte, seq uint64) error {
@@ -280,25 +306,62 @@ func (p *catalogueProducer) postReport(ctx context.Context, n reportNode, body [
 	}
 	defer func() { _ = resp.Body.Close() }()
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, maxReportAnswerBytes))
-	reason := cleanReason(answer, n.cfg.Token, "error", "code", "message")
+	reason := retailheroReason(answer, n.cfg.Token)
 
+	// Retailhero's contract ("Reports (#3946)" in its
+	// docs/contracts/pos-publication-bifrost-catalogue.md): 409, 400 and 403
+	// are final, so they go to the DLQ on this attempt (sdk.DeadLetter) and
+	// the lane moves on; see plans/issue-968-report-answers.md.
 	switch status := resp.StatusCode; {
 	case status == http.StatusOK || status == http.StatusCreated:
 		return reportDelivered, nil
 	case status == http.StatusConflict:
-		return reportRefused, fmt.Errorf("%s: Retailhero answered 409, it already has this seq for the store with other content (%s)", what, reason)
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return reportNotYet, fmt.Errorf("%s: Retailhero answered %d (%s); check the node's token, then retry the message from the DLQ", what, status, reason)
+		reportConflicts.WithLabelValues(workerName).Inc()
+		return reportRefused, sdk.DeadLetter(fmt.Errorf("%s: Retailhero answered 409, it holds other content under this store and seq: Bifrost's report log was lost or replaced. Compare the line with Retailhero's record before any retry (%s)", what, reason))
+	case status == http.StatusBadRequest:
+		return reportRefused, sdk.DeadLetter(fmt.Errorf("%s: Retailhero refused the line as invalid with 400 (%s)", what, reason))
+	case status == http.StatusForbidden:
+		return reportRefused, sdk.DeadLetter(fmt.Errorf("%s: Retailhero answered 403 (%s): the node's credential has no pos-publication.report grant, or no active Bifrost catalogue target serves store %s for it. Fix that in Retailhero, then retry the message from the DLQ", what, reason, store))
+	case status == http.StatusUnauthorized:
+		return reportNotYet, fmt.Errorf("%s: Retailhero answered 401 (%s); check the node's token, then retry the message from the DLQ", what, reason)
 	case status == http.StatusTooManyRequests:
 		return reportNotYet, sdk.RateLimited(fmt.Errorf("%s: Retailhero answered 429 (%s)", what, reason), retryAfter(resp.Header))
 	case status == http.StatusRequestTimeout || status == http.StatusTooEarly:
 		// Not about the report: worth the same report again.
 		return reportNotYet, fmt.Errorf("%s: Retailhero answered %d (%s)", what, status, reason)
 	case status >= 400 && status < 500:
+		// Not in Retailhero's contract: a wrong url or a proxy in front.
+		// Retried, then the DLQ, as before #968.
 		return reportRefused, fmt.Errorf("%s: Retailhero refused it with %d (%s)", what, status, reason)
 	default:
 		return reportNotYet, fmt.Errorf("%s: Retailhero answered %d (%s)", what, status, reason)
 	}
+}
+
+// retailheroReason is Retailhero's explanation for an answer. Its refusals
+// are D48 error.response bodies: the code is issue.code, a 400 names the
+// offending members as JSON pointers in issue.fieldPaths, and correlationId
+// is what Retailhero can look the request up by. Any other body is read by
+// cleanReason. Cleaned and capped the same way either way.
+func retailheroReason(body []byte, token string) string {
+	var r struct {
+		Issue struct {
+			Code       string   `json:"code"`
+			FieldPaths []string `json:"fieldPaths"`
+		} `json:"issue"`
+		CorrelationID string `json:"correlationId"`
+	}
+	if json.Unmarshal(body, &r) != nil || strings.TrimSpace(r.Issue.Code) == "" {
+		return cleanReason(body, token, "error", "code", "message")
+	}
+	text := r.Issue.Code
+	if len(r.Issue.FieldPaths) > 0 {
+		text += " at " + strings.Join(r.Issue.FieldPaths, ", ")
+	}
+	if r.CorrelationID != "" {
+		text += "; correlation id " + r.CorrelationID
+	}
+	return tidyReason(text, token)
 }
 
 // cleanReason is the other side's own explanation for an answer: the first
@@ -318,6 +381,13 @@ func cleanReason(body []byte, token string, keys ...string) string {
 			}
 		}
 	}
+	return tidyReason(text, token)
+}
+
+// tidyReason makes a reason fit for the activity feed and the DLQ header:
+// the token cut out, control characters dropped, whitespace folded, the
+// length capped (maxReasonRunes).
+func tidyReason(text, token string) string {
 	if token != "" {
 		text = strings.ReplaceAll(text, token, "[redacted]")
 	}

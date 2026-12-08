@@ -130,6 +130,8 @@ func (p *catalogueProducer) Configure(ctx context.Context, res *sdk.Resources) e
 	if p.gapWait <= 0 {
 		p.gapWait = defaultGapWait
 	}
+	// At 0 from the start, so the alert's increase() sees the first 409.
+	reportConflicts.WithLabelValues(workerName)
 	p.logger.Info("bifrost-catalogue-producer configured")
 	return nil
 }

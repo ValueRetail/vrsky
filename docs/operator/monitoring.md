@@ -16,6 +16,16 @@ Scraped from every worker's `/metrics` (port 8080) and the management API
   being delivered and not kept: `reason` is `permanent` (`sdk.Permanent`) or
   `unparseable_envelope`. No alert yet; a dropped message has no replay
 - `vrsky_message_processing_seconds` — processing latency histogram
+- `vrsky_retailhero_report_conflicts_total{connector,exported_connector}` —
+  409 answers Retailhero gave to Bifrost catalogue reports (a lost or
+  replaced Bifrost report log). It counts answers, so a report sent again
+  and refused again counts twice. `connector` is the pod's app label
+  (`vrsky-bifrost-catalogue-producer`) from the `vrsky-connectors`
+  PodMonitor; the worker's own label, `bifrost-catalogue-producer`, comes
+  out as `exported_connector`. `RetailheroReportConflict` fires on any
+  increase, and on a new series that is already above 0 (409s handled
+  before the pod's first scrape); what to do is on the
+  [Bifrost catalogue page](../connectors/bifrost-catalogue.md#when-retailhero-answers-409)
 - `vrsky_mgmtapi_http_request_duration_seconds`, `..._requests_total` — API SLIs
 - `vrsky_tls_cert_expiry_timestamp_seconds{path}` — cert-expiry gauge
 - `webhook_signature_failures_total`, `webhook_client_cert_failures_total` — auth rejections

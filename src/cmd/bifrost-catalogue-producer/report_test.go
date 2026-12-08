@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
@@ -126,18 +127,23 @@ func TestReportBody_CarriesTheLineVerbatim(t *testing.T) {
 // lane.
 func TestDeliverReport_Answers(t *testing.T) {
 	tests := []struct {
-		name      string
-		status    int // 0: the stub's own answer (201)
-		wantErr   []string
-		wantLane  uint64 // after report 1
-		wantDelay bool
+		name           string
+		status         int // 0: the stub's own answer (201)
+		wantErr        []string
+		wantLane       uint64 // after report 1
+		wantDelay      bool
+		wantDeadLetter bool // to the DLQ on this attempt (#968)
 	}{
 		{name: "recorded", wantLane: 1},
-		{name: "409 conflict", status: 409, wantErr: []string{"report 1 of store S-1", "409", "fault-409"}, wantLane: 1},
-		{name: "400 refused", status: 400, wantErr: []string{"refused it with 400", "fault-400"}, wantLane: 1},
+		{name: "409 conflict", status: 409, wantErr: []string{"report 1 of store S-1", "409", "fault-409", "report log was lost or replaced"}, wantLane: 1, wantDeadLetter: true},
+		{name: "400 invalid", status: 400, wantErr: []string{"report 1 of store S-1", "invalid with 400", "fault-400"}, wantLane: 1, wantDeadLetter: true},
 		{name: "422 refused", status: 422, wantErr: []string{"refused it with 422"}, wantLane: 1},
+		{name: "404 refused", status: 404, wantErr: []string{"refused it with 404"}, wantLane: 1},
 		{name: "401 token", status: 401, wantErr: []string{"401", "check the node's token"}, wantLane: 0},
-		{name: "403 token", status: 403, wantErr: []string{"403", "check the node's token"}, wantLane: 0},
+		// #904 held the lane on a 403. Retailhero's final contract makes it a
+		// missing grant or a store this target doesn't serve: final, and the
+		// same for every later report of the store, so the lane moves on.
+		{name: "403 not granted", status: 403, wantErr: []string{"report 1 of store S-1", "403", "pos-publication.report", "serves store S-1"}, wantLane: 1, wantDeadLetter: true},
 		{name: "429 throttled", status: 429, wantErr: []string{"429"}, wantLane: 0, wantDelay: true},
 		{name: "503 down", status: 503, wantErr: []string{"answered 503"}, wantLane: 0},
 		{name: "500", status: 500, wantErr: []string{"answered 500"}, wantLane: 0},
@@ -172,6 +178,9 @@ func TestDeliverReport_Answers(t *testing.T) {
 				hasNoSecretOrAddress(t, err.Error(), rh.URL())
 				if _, ok := sdk.RetryAfter(err); ok != tc.wantDelay {
 					t.Errorf("retry delay present = %v, want %v", ok, tc.wantDelay)
+				}
+				if got := sdk.IsDeadLetter(err); got != tc.wantDeadLetter {
+					t.Errorf("dead-lettered at once = %v, want %v: %v", got, tc.wantDeadLetter, err)
 				}
 			}
 			if got := lanes.get(testLane); got.Seq != tc.wantLane || got.StoreID != "S-1" {
@@ -303,6 +312,16 @@ func TestReportLane(t *testing.T) {
 			{seq: 2, faults: []int{409}, wantErr: "409", wantLane: 2, wantSent: true},
 			{seq: 3, wantLane: 3, wantSent: true},
 		}, 2},
+		{"a 403 moves the lane on: every later report of the store would get it too", []step{
+			{seq: 1, wantLane: 1, wantSent: true},
+			{seq: 2, faults: []int{403}, wantErr: "pos-publication.report", wantLane: 2, wantSent: true},
+			{seq: 3, faults: []int{403}, wantErr: "pos-publication.report", wantLane: 3, wantSent: true},
+			{seq: 2, wantLane: 3, wantSent: true}, // replayed once the grant is fixed
+		}, 2},
+		{"a 400 moves the lane on", []step{
+			{seq: 1, faults: []int{400}, wantErr: "invalid with 400", wantLane: 1, wantSent: true},
+			{seq: 2, wantLane: 2, wantSent: true},
+		}, 1},
 		{"a token error holds the lane", []step{
 			{seq: 1, faults: []int{401}, wantErr: "401", wantLane: 0, wantSent: true},
 			{seq: 2, wantErr: "waits for report 1", wantLane: 0},
@@ -464,12 +483,50 @@ func TestCleanReason(t *testing.T) {
 	}
 }
 
+// Retailhero's refusals are D48 error.response bodies: the code, the JSON
+// pointers of a 400 and the correlation id make the reason. Anything else
+// falls back to cleanReason.
+func TestRetailheroReason(t *testing.T) {
+	long := strings.Repeat("/report/refused/1/error, ", 30)
+	tests := []struct {
+		name, body, want string
+	}{
+		{"409", d48Error(409, "intent-conflict", "recover-original"), "intent-conflict; correlation id corr-409"},
+		{"400 with pointers", d48Error(400, "request-invalid", "review-input", "/report/kind", "/report/refused/3/error"),
+			"request-invalid at /report/kind, /report/refused/3/error; correlation id corr-400"},
+		{"403", d48Error(403, "action-not-granted", "authenticate"), "action-not-granted; correlation id corr-403"},
+		{"no correlation id", `{"issue":{"code":"body-too-large"}}`, "body-too-large"},
+		{"not D48", `{"code":"fault-503"}`, "fault-503"},
+		{"issue without a code", `{"issue":{"fieldPaths":["/x"]},"message":"m"}`, "m"},
+		{"plain text", "gateway timeout\n", "gateway timeout"},
+		{"token echoed", `{"issue":{"code":"x ` + stubToken + `"}}`, "x [redacted]"},
+		{"control characters", "{\"issue\":{\"code\":\"a\\u0000b\\nc\"}}", "a b c"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := retailheroReason([]byte(tc.body), stubToken); got != tc.want {
+				t.Errorf("retailheroReason(%s) = %q, want %q", tc.body, got, tc.want)
+			}
+		})
+	}
+	got := retailheroReason([]byte(`{"issue":{"code":"request-invalid","fieldPaths":["`+strings.TrimSuffix(strings.ReplaceAll(long, ", ", `","`), `","`)+`"]}}`), stubToken)
+	if n := len([]rune(got)); n > maxReasonRunes+1 || !strings.HasSuffix(got, "…") {
+		t.Errorf("long reason is %d runes, want capped at %d: %q", n, maxReasonRunes, got)
+	}
+}
+
 // --- Through the SDK runner, on embedded JetStream ---------------------------
 
 // runReports starts the producer under the real runner with one report node
 // pointing at rh. The lane is in memory; the Postgres lane has its own test.
 // backoff replaces the redelivery schedule (fastBackoff when not given).
 func runReports(t *testing.T, rh *retailheroStub, store string, backoff ...time.Duration) (*harness.ProducerHarness, chan string, *memLanes) {
+	t.Helper()
+	return runReportNodes(t, `[{"id":"r1","type":"producer","config":`+reportNodeJSON(rh.URL(), store)+`}]`, backoff...)
+}
+
+// runReportNodes is runReports for a connection holding these nodes.
+func runReportNodes(t *testing.T, nodes string, backoff ...time.Duration) (*harness.ProducerHarness, chan string, *memLanes) {
 	t.Helper()
 	const connID = "report-conn"
 	t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "true")
@@ -479,7 +536,6 @@ func runReports(t *testing.T, rh *retailheroStub, store string, backoff ...time.
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	mock.MatchExpectationsInOrder(false)
-	nodes := `[{"id":"r1","type":"producer","config":` + reportNodeJSON(rh.URL(), store) + `}]`
 	ct := secretCiphertext(t)
 	for i := 0; i < 200; i++ { // ServesConnection and Deliver read on every attempt
 		mock.ExpectQuery("FROM connections WHERE id").
@@ -571,16 +627,17 @@ func TestRunner_RetailheroOutageEndsInTheDLQ(t *testing.T) {
 	harness.Eventually(t, 10*time.Second, "replay recorded", func() bool { return len(rh.recorded()) == 1 })
 }
 
-// A 409 is permanent for Retailhero but not dropped here: it ends in the DLQ
-// with Retailhero's code, and the lane goes on to the next report.
+// A 409 is final for Retailhero and not dropped here: it goes to the DLQ on
+// its first attempt (#968) with Retailhero's code, and the lane goes on to the
+// next report.
 func TestRunner_ConflictIsDeadLetteredAndVisible(t *testing.T) {
 	rh := newRetailheroStub(t)
 	h, lastErr, _ := runReports(t, rh, "S-1")
 	(&reportSourceStub{lines: []string{tillLoadedLine(1, "v1"), tillLoadedLine(1, "v-other"), tillLoadedLine(2, "v2")}}).publish(t, h)
-	h.ExpectDLQ(t, 15*time.Second)
+	h.ExpectDLQOnAttempt(t, 15*time.Second, 1)
 	select {
 	case e := <-lastErr:
-		if !strings.Contains(e, "409") || !strings.Contains(e, "report-conflict") || !strings.Contains(e, "report 1 of store S-1") {
+		if !strings.Contains(e, "409") || !strings.Contains(e, "intent-conflict") || !strings.Contains(e, "report 1 of store S-1") {
 			t.Errorf("X-Vrsky-Last-Error = %q", e)
 		}
 	case <-time.After(2 * time.Second):
@@ -666,5 +723,248 @@ func TestRunner_HeldReportsOverTheDelayedSlotsAreDeadLetteredAtOnce(t *testing.T
 	}
 	if strings.Join(order, ",") != strings.Join(want, ",") {
 		t.Errorf("records arrived as %v, want %v", order, want)
+	}
+}
+
+// --- Retailhero's final answers (#968) ---------------------------------------
+
+// slowBackoff is a redelivery schedule under which a retried message needs
+// over 4 s to reach the DLQ, so a DLQ copy within 2 s on attempt 1 can only
+// be a DeadLetter.
+var slowBackoff = []time.Duration{time.Second, time.Second, time.Second, time.Second}
+
+// conflictsCounted is the 409 counter's value now.
+func conflictsCounted() float64 {
+	return testutil.ToFloat64(reportConflicts.WithLabelValues(workerName))
+}
+
+// Through the runner, per Retailhero answer: where the message ends, on which
+// attempt, how often Retailhero was called, and where the lane stands. The
+// fake Retailhero answers in the contract's own shape (d48Error).
+func TestRunner_Answers(t *testing.T) {
+	type fault struct {
+		status int
+		body   string
+	}
+	d48 := func(status int, code, next string, paths ...string) fault {
+		return fault{status, d48Error(status, code, next, paths...)}
+	}
+	times := func(n int, f fault) []fault {
+		out := make([]fault, n)
+		for i := range out {
+			out[i] = f
+		}
+		return out
+	}
+	tests := []struct {
+		name       string
+		faults     []fault
+		backoff    []time.Duration
+		dlqAttempt int      // 0: acked, never dead-lettered
+		wantErr    []string // in X-Vrsky-Last-Error
+		wantCalls  int
+		recorded   bool // Retailhero holds the report
+		wantLane   uint64
+		conflicts  float64 // added to vrsky_retailhero_report_conflicts_total
+	}{
+		{name: "201 recorded", wantCalls: 1, recorded: true, wantLane: 1},
+		{name: "200 repeat", faults: []fault{{200, `{"repeated":true}`}}, wantCalls: 1, wantLane: 1},
+		{name: "409 intent-conflict", faults: []fault{d48(409, "intent-conflict", "recover-original")}, backoff: slowBackoff,
+			dlqAttempt: 1, wantCalls: 1, wantLane: 1, conflicts: 1,
+			wantErr: []string{"report 1 of store S-1", "409", "intent-conflict", "corr-409", "report log was lost or replaced"}},
+		{name: "400 request-invalid", faults: []fault{d48(400, "request-invalid", "review-input", "/report/kind")}, backoff: slowBackoff,
+			dlqAttempt: 1, wantCalls: 1, wantLane: 1,
+			wantErr: []string{"report 1 of store S-1", "400", "request-invalid at /report/kind", "corr-400"}},
+		{name: "400 body-too-large", faults: []fault{d48(400, "body-too-large", "review-input")}, backoff: slowBackoff,
+			dlqAttempt: 1, wantCalls: 1, wantLane: 1, wantErr: []string{"report 1 of store S-1", "body-too-large"}},
+		{name: "403 action-not-granted", faults: []fault{d48(403, "action-not-granted", "authenticate")}, backoff: slowBackoff,
+			dlqAttempt: 1, wantCalls: 1, wantLane: 1,
+			wantErr: []string{"report 1 of store S-1", "403", "action-not-granted", "pos-publication.report", "serves store S-1"}},
+		{name: "401 throughout, as before", faults: times(5, d48(401, "authentication-required", "authenticate")),
+			dlqAttempt: 5, wantCalls: 5, wantLane: 0, wantErr: []string{"report 1 of store S-1", "401", "check the node's token"}},
+		{name: "503 then recorded", faults: []fault{d48(503, "owner-unavailable", "wait")}, wantCalls: 2, recorded: true, wantLane: 1},
+		{name: "500 then recorded", faults: []fault{{500, `{"code":"boom"}`}}, wantCalls: 2, recorded: true, wantLane: 1},
+		{name: "502 then recorded", faults: []fault{{502, "bad gateway"}}, wantCalls: 2, recorded: true, wantLane: 1},
+		{name: "429 then recorded", faults: []fault{{429, `{"code":"slow-down"}`}}, wantCalls: 2, recorded: true, wantLane: 1},
+		{name: "408 then recorded", faults: []fault{{408, ""}}, wantCalls: 2, recorded: true, wantLane: 1},
+		{name: "503 throughout", faults: times(5, d48(503, "admission-limited", "wait")),
+			dlqAttempt: 5, wantCalls: 5, wantLane: 0, wantErr: []string{"report 1 of store S-1", "503", "admission-limited"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rh := newRetailheroStub(t)
+			for _, f := range tc.faults {
+				rh.failNextWith(f.status, f.body)
+			}
+			before := conflictsCounted()
+			h, lastErr, lanes := runReports(t, rh, "S-1", tc.backoff...)
+			line := tillLoadedLine(1, "v1")
+			(&reportSourceStub{lines: []string{line}}).publish(t, h)
+			lane := laneKey{"tenant-x", "report-conn", "r1"}
+
+			if tc.dlqAttempt == 0 {
+				harness.Eventually(t, 10*time.Second, "report acked", func() bool {
+					return len(rh.requestBodies()) == tc.wantCalls && lanes.get(lane).Seq == tc.wantLane
+				})
+				h.ExpectNoDLQ(t, 300*time.Millisecond)
+			} else {
+				wait := 10 * time.Second
+				if tc.dlqAttempt == 1 {
+					wait = 2 * time.Second // well under the 4 s a retried message needs
+				}
+				got := h.ExpectDLQOnAttempt(t, wait, tc.dlqAttempt)
+				if strings.TrimSpace(string(got.Payload)) != line {
+					t.Errorf("DLQ payload = %q, want the report line", got.Payload)
+				}
+				select {
+				case e := <-lastErr:
+					for _, w := range tc.wantErr {
+						if !strings.Contains(e, w) {
+							t.Errorf("X-Vrsky-Last-Error = %q, want %q in it", e, w)
+						}
+					}
+					hasNoSecretOrAddress(t, e, rh.URL())
+				case <-time.After(2 * time.Second):
+					t.Error("no X-Vrsky-Last-Error")
+				}
+			}
+			if n := len(rh.requestBodies()); n != tc.wantCalls {
+				t.Errorf("Retailhero got %d calls, want %d: %v", n, tc.wantCalls, rh.arrivalLog())
+			}
+			if got := rh.recorded()["S-1/1"] != ""; got != tc.recorded {
+				t.Errorf("recorded = %v, want %v: %v", got, tc.recorded, rh.arrivalLog())
+			}
+			if got := lanes.get(lane).Seq; got != tc.wantLane {
+				t.Errorf("lane at %d, want %d", got, tc.wantLane)
+			}
+			if got := conflictsCounted() - before; got != tc.conflicts {
+				t.Errorf("conflicts counted %v, want %v", got, tc.conflicts)
+			}
+		})
+	}
+}
+
+// A report Retailhero refuses for good doesn't stop the store's next one: it
+// goes to the DLQ on its first attempt and the next seq is sent at once,
+// without the 2-minute gap wait a held lane would take.
+func TestRunner_RefusedReportDoesNotStopTheNext(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"409", 409, "intent-conflict"},
+		{"400", 400, "request-invalid"},
+		{"403", 403, "action-not-granted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rh := newRetailheroStub(t)
+			h, lastErr, lanes := runReports(t, rh, "S-1", slowBackoff...)
+			lane := laneKey{"tenant-x", "report-conn", "r1"}
+			(&reportSourceStub{lines: []string{tillLoadedLine(1, "v1")}}).publish(t, h)
+			harness.Eventually(t, 5*time.Second, "report 1 recorded", func() bool { return lanes.get(lane).Seq == 1 })
+
+			rh.failNextWith(tc.status, d48Error(tc.status, tc.code, "review-input"))
+			for i, l := range []string{tillLoadedLine(2, "v2"), committedLine(3, 43)} {
+				env := envelope.New()
+				env.ID = fmt.Sprintf("line-%d", i+2) // the publish above used report-1
+				env.Payload = []byte(l + "\n")
+				h.Publish(t, env)
+			}
+			got := h.ExpectDLQOnAttempt(t, 2*time.Second, 1)
+			if _, seq, err := parseReport(got.Payload); err != nil || seq != 2 {
+				t.Fatalf("dead-lettered seq %d (%v), want 2", seq, err)
+			}
+			if e := <-lastErr; !strings.Contains(e, "report 2 of store S-1") || !strings.Contains(e, tc.code) {
+				t.Errorf("X-Vrsky-Last-Error = %q", e)
+			}
+			harness.Eventually(t, 2*time.Second, "report 3 recorded", func() bool { return rh.recorded()["S-1/3"] != "" })
+			h.ExpectNoDLQ(t, 300*time.Millisecond)
+			if got := lanes.get(lane); got.Seq != 3 || got.BlockedSince != 0 {
+				t.Errorf("lane = %+v, want at 3, not waiting", got)
+			}
+			want := []string{"S-1/1 201", fmt.Sprintf("fault %d", tc.status), "S-1/3 201"}
+			if got := rh.arrivalLog(); strings.Join(got, ",") != strings.Join(want, ",") {
+				t.Errorf("arrivals = %v, want %v", got, want)
+			}
+
+			// Replayed from the DLQ once the cause is fixed, report 2 is sent
+			// again (the lane has passed it) and recorded.
+			got.ID = "replay-2"
+			h.Publish(t, got)
+			harness.Eventually(t, 5*time.Second, "report 2 recorded", func() bool { return rh.recorded()["S-1/2"] != "" })
+			h.ExpectNoDLQ(t, 300*time.Millisecond)
+		})
+	}
+}
+
+// Two report nodes on one message: one refuses it for good (409), the other
+// is only retried (503). The join asks for the DLQ now only if every branch
+// does, so the message is retried for the second node; the refusing node
+// sends its report again as a repeat (its lane has passed it) and refuses
+// again. Once the second node has it, the message goes to the DLQ with the
+// 409 alone. If the second node never gets it, the message goes there on the
+// last attempt with both reasons. Either way the second node records it
+// once, and the 409 is never lost.
+func TestRunner_DeadLetterNextToARetriedNode(t *testing.T) {
+	step := 300 * time.Millisecond
+	for _, tc := range []struct {
+		name       string
+		bFaults    int // 503s from node B's Retailhero before it records
+		dlqAttempt int
+		bRecorded  bool
+		wantErr    []string
+		notErr     []string
+	}{
+		{name: "the other node recovers", bFaults: 1, dlqAttempt: 2, bRecorded: true,
+			wantErr: []string{"node r1", "report 1 of store S-A", "409"}, notErr: []string{"503", "node r2"}},
+		{name: "the other node never recovers", bFaults: 5, dlqAttempt: 5,
+			wantErr: []string{"node r1", "409", "node r2", "report 1 of store S-B", "503"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rhA, rhB := newRetailheroStub(t), newRetailheroStub(t)
+			for range 5 {
+				rhA.failNextWith(409, d48Error(409, "intent-conflict", "recover-original"))
+			}
+			for range tc.bFaults {
+				rhB.failNextWith(503, d48Error(503, "owner-unavailable", "wait"))
+			}
+			nodes := `[{"id":"r1","type":"producer","config":` + reportNodeJSON(rhA.URL(), "S-A") + `},` +
+				`{"id":"r2","type":"producer","config":` + reportNodeJSON(rhB.URL(), "S-B") + `}]`
+			h, lastErr, lanes := runReportNodes(t, nodes, step, step, step, step)
+			(&reportSourceStub{lines: []string{tillLoadedLine(1, "v1")}}).publish(t, h)
+
+			h.ExpectDLQOnAttempt(t, 10*time.Second, tc.dlqAttempt)
+			select {
+			case e := <-lastErr:
+				for _, w := range tc.wantErr {
+					if !strings.Contains(e, w) {
+						t.Errorf("X-Vrsky-Last-Error = %q, want %q in it", e, w)
+					}
+				}
+				for _, w := range tc.notErr {
+					if strings.Contains(e, w) {
+						t.Errorf("X-Vrsky-Last-Error = %q, want no %q in it", e, w)
+					}
+				}
+			case <-time.After(2 * time.Second):
+				t.Error("no X-Vrsky-Last-Error")
+			}
+			h.ExpectNoDLQ(t, 2*step)
+
+			if n := len(rhA.requestBodies()); n != tc.dlqAttempt {
+				t.Errorf("node A's Retailhero got %d calls, want one per attempt (%d): %v", n, tc.dlqAttempt, rhA.arrivalLog())
+			}
+			if len(rhA.recorded()) != 0 {
+				t.Errorf("node A's Retailhero recorded %v", rhA.recorded())
+			}
+			if got := lanes.get(laneKey{"tenant-x", "report-conn", "r1"}).Seq; got != 1 {
+				t.Errorf("node A's lane at %d, want 1 (moved on past the 409)", got)
+			}
+			log := strings.Join(rhB.arrivalLog(), ",")
+			if n := strings.Count(log, "S-B/1 201"); (n == 1) != tc.bRecorded || n > 1 {
+				t.Errorf("node B recorded the report %d times: %v", n, log)
+			}
+		})
 	}
 }

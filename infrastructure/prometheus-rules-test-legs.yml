@@ -31,6 +31,9 @@
   - connection-in-error
   - remote-agent-offline
   - connector-unavailable
+  - retailhero-report-conflict
+  - retailhero-report-conflict-first-sample
+  - retailhero-report-conflict-steady
   - node-cpu-requests-high
   - backup-a-two-failures
   - backup-a-suspended
