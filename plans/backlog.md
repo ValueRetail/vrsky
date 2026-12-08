@@ -2071,8 +2071,8 @@ Last updated 2026-10-28.
     Docker Postgres). Go through `testdb` or skip on an empty URL. Found in
     #945.
 
-271. **Four vendor destinations write the raw copy as well as the converted
-    one.** Visma, Front Systems, Brightpearl and SAP S/4HANA have no route
+271. ~~**Four vendor destinations write the raw copy as well as the converted
+    one.**~~ (#965) Visma, Front Systems, Brightpearl and SAP S/4HANA have no route
     check: `Deliver` (`src/cmd/visma-producer/service.go`,
     `front-systems-producer`, `brightpearl-producer`, `sap-s4hana-producer`)
     never reads `_last_processed_by`. Every node publishes on
@@ -2084,6 +2084,17 @@ Last updated 2026-10-28.
     (981ea6e6) counted two writes per message on each of the four. Sitoo and
     Business Central have the `route` check (#435); give these four the
     same, with a harness test per producer. Found in the review of #945.
+    Now issue #965.
+
+272. **Nine destinations still carry their own copy of the route rule.** The
+    HTTP, database and file destinations (`main.go`) and the Kafka,
+    RabbitMQ, SFTP, cloud-storage, Salesforce and Bifrost catalogue ones
+    (`service.go`) each work out the predecessor from `connections.edges`
+    and compare `_last_processed_by` inline. #965 moved the six vendor
+    destinations onto `src/pkg/noderoute`; moving these too would leave one
+    rule to fix if it ever changes. A refactor with no behaviour change,
+    so check first that each producer has a test for the route before moving
+    it. Found in #965.
 
 ## Human
 

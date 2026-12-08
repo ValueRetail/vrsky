@@ -79,6 +79,9 @@ a one-element array so downstream steps always see a list.
 ## As a destination (producer)
 
 A producer node writes each message to a Visma resource (`POST`/`PUT`/`PATCH`).
+The producer writes only what its predecessor in the pipeline sends: with a
+converter or filter in front, the source's raw copy (which every node sees)
+is skipped and the converted one is written (#965).
 
 - `base_url` / `scope` / `client_id` / `client_secret_secret_id` — as above.
 - `resource` — the write target, e.g. `SalesOrders`.
@@ -127,14 +130,13 @@ The builder flags a second Visma output on Deploy, and starting a pipeline
 with two is refused with the reason (`NodeConfigError`). A pipeline already
 running with two sends each message to the DLQ on its first attempt, with
 nothing written to either node and the reason in `X-Vrsky-Last-Error`.
-With a converter or filter in front of the Visma nodes, the DLQ also holds
-the source's raw copy of each message, because this destination does not yet
-tell the raw copy from the converted one (backlog 271). Retry only the
-messages whose envelope names the converter or filter in `_last_processed_by`
-and discard the rest: a retried raw copy goes through the converter again and
-reaches Visma twice.
-Stop the pipeline, remove the extra node, start it again, then retry the
-messages from the DLQ.
+With a converter or filter in front of the Visma nodes, only the copy they
+would take goes to the DLQ. The source's raw copy is acked as usual, unless
+one of the nodes takes the source directly: then the raw copy is in the DLQ
+too. Stop the pipeline, remove the extra node, start it again, then retry the
+messages from the DLQ. If the node you kept sits behind the converter or
+filter, retry only the copies whose `_last_processed_by` names that converter
+or filter; a retried raw copy goes through it again and would write twice.
 
 A retry from the DLQ is published to the whole pipeline again, not to the
 Visma node alone. If the pipeline has other destinations as well (an HTTP
