@@ -50,9 +50,12 @@ func TestSAPProducer_CredentialAndConfigErrors(t *testing.T) {
 		// A wrong password shows up on the CSRF token fetch, before any write.
 		{name: "401 on the CSRF fetch", fetch: http.StatusUnauthorized, dlqAttempt: 1, lastErr: "csrf fetch auth 401", writes: 0},
 		{name: "403 on the CSRF fetch", fetch: http.StatusForbidden, dlqAttempt: 1, lastErr: "csrf fetch auth 403", writes: 0},
-		// Still asking for a CSRF token after the one re-fetch: the session
-		// setup, kept for a replay like a credential.
-		{name: "403 CSRF Required twice", status: http.StatusForbidden, header: [2]string{"X-CSRF-Token", "Required"}, dlqAttempt: 1, lastErr: "sap s/4hana auth 403", writes: 2},
+		// Still asking for a CSRF token after the one re-fetch, though the
+		// fetch just worked: a session that did not stick (no affinity in
+		// front of the SAP servers), not the credential. Retried, two writes
+		// per attempt, then the DLQ (review of #827).
+		{name: "403 CSRF Required after the re-fetch", status: http.StatusForbidden, header: [2]string{"X-CSRF-Token", "Required"},
+			dlqAttempt: messaging.MaxDeliveryAttempts, lastErr: "CSRF token still required after a re-fetch", writes: 2 * messaging.MaxDeliveryAttempts},
 		{name: "400 is dropped", status: http.StatusBadRequest, writes: 1, dropped: 1},
 		{name: "422 is dropped", status: http.StatusUnprocessableEntity, writes: 1, dropped: 1},
 		{name: "incomplete node", incomplete: true, dlqAttempt: 1, lastErr: "config incomplete", writes: 0},

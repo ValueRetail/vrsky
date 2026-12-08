@@ -33,6 +33,8 @@ func TestBusinessCentralProducer_CredentialAndConfigErrors(t *testing.T) {
 		status     int       // the target's answer to the write
 		header     [2]string // one header on that answer, if any
 		incomplete bool      // the node lacks a company_id
+		lookup     int       // with dedupe_fields: the answer to the existence lookup; 0: no dedupe_fields
+		lookups    int32     // existence lookups the target receives
 		dlqAttempt int       // the attempt the DLQ copy is made on; 0: none (dropped)
 		lastErr    string    // in X-Vrsky-Last-Error
 		writes     int32     // write requests the target receives
@@ -46,6 +48,10 @@ func TestBusinessCentralProducer_CredentialAndConfigErrors(t *testing.T) {
 			dlqAttempt: messaging.MaxDeliveryAttempts, lastErr: "throttling", writes: messaging.MaxDeliveryAttempts},
 		{name: "403 rateLimitExceeded in the body", status: http.StatusForbidden, header: [2]string{"X-Body", `{"reason":"rateLimitExceeded"}`},
 			dlqAttempt: messaging.MaxDeliveryAttempts, lastErr: "throttling", writes: messaging.MaxDeliveryAttempts},
+		// The dedupe_fields lookup before a POST follows the write: a 401/403
+		// there goes to the DLQ at once, and nothing is posted (#827).
+		{name: "401 on the dedupe lookup", lookup: http.StatusUnauthorized, dlqAttempt: 1, lastErr: "business central dedupe lookup auth 401", writes: 0, lookups: 1},
+		{name: "403 on the dedupe lookup", lookup: http.StatusForbidden, dlqAttempt: 1, lastErr: "business central dedupe lookup auth 403", writes: 0, lookups: 1},
 		{name: "400 is dropped", status: http.StatusBadRequest, writes: 1, dropped: 1},
 		{name: "422 is dropped", status: http.StatusUnprocessableEntity, writes: 1, dropped: 1},
 		{name: "incomplete node", incomplete: true, dlqAttempt: 1, lastErr: "config incomplete", writes: 0},
@@ -53,11 +59,17 @@ func TestBusinessCentralProducer_CredentialAndConfigErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(safeurl.EnvAllowPrivate, "true") // the fake target is on 127.0.0.1
-			var writes atomic.Int32
+			var writes, lookups atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/token" {
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
+					return
+				}
+				if r.Method == http.MethodGet {
+					lookups.Add(1)
+					w.WriteHeader(tc.lookup)
+					_, _ = w.Write([]byte(`{"error":"refused"}`))
 					return
 				}
 				writes.Add(1)
@@ -75,7 +87,7 @@ func TestBusinessCentralProducer_CredentialAndConfigErrors(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			h := harness.NewProducerHarness(t, &bcProducer{}, harness.Options{
-				Name: name, DB: dlDB(t, bcNode(srv.URL, tc.incomplete)), Backoff: dlBackoff,
+				Name: name, DB: dlDB(t, bcNode(srv.URL, tc.incomplete, tc.lookup != 0)), Backoff: dlBackoff,
 			})
 			lastErr := dlLastError(t, h.NATS())
 			droppedBefore := dlDropped(t, name)
@@ -111,19 +123,26 @@ func TestBusinessCentralProducer_CredentialAndConfigErrors(t *testing.T) {
 			if n := writes.Load(); n != tc.writes {
 				t.Errorf("target received %d writes, want %d", n, tc.writes)
 			}
+			if n := lookups.Load(); n != tc.lookups {
+				t.Errorf("target received %d existence lookups, want %d", n, tc.lookups)
+			}
 		})
 	}
 }
 
 // bcNode is a Business Central destination node writing to url, with its
-// token endpoint on the same server.
-func bcNode(url string, incomplete bool) map[string]any {
+// token endpoint on the same server. With dedupe, a POST first looks up the
+// payload's "order" field.
+func bcNode(url string, incomplete, dedupe bool) map[string]any {
 	b := map[string]any{
 		"aad_tenant_id": "t1", "company_id": "GUID", "client_id": "cid", "client_secret": "sec", "entity": "items",
 		"api_base_url": url, "token_url": url + "/token",
 	}
 	if incomplete {
 		delete(b, "company_id")
+	}
+	if dedupe {
+		b["dedupe_fields"] = []string{"order"}
 	}
 	return map[string]any{"type": "business_central", "business_central": b}
 }

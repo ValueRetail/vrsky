@@ -244,9 +244,15 @@ func (p *sapProducer) write(ctx context.Context, hc *http.Client, cfg *SAPProduc
 		return nil
 	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode == http.StatusServiceUnavailable:
 		return sdk.RateLimited(fmt.Errorf("sap s/4hana %d: %s", resp.StatusCode, snippet(body)), 5*time.Second)
+	case resp.StatusCode == http.StatusForbidden && strings.EqualFold(resp.Header.Get("X-CSRF-Token"), "Required"):
+		// Still asking for a CSRF token after the re-fetch above, though the
+		// fetch with the same credential just worked: not the credential. The
+		// usual cause is app servers behind a web dispatcher or load balancer
+		// without session affinity, where the fetch and the write land on
+		// different servers. A retry opens a new session and usually gets
+		// through, so it is retried, then the DLQ (review of #827).
+		return sdk.Retriable(errors.New("sap s/4hana 403: CSRF token still required after a re-fetch; check session affinity in front of the SAP servers if this keeps happening"))
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		// A 403 still asking for a CSRF token after the re-fetch above is the
-		// session setup (a gateway that drops the cookie), not the message.
 		return credentialErr("sap s/4hana", resp, body, snippet(body))
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		return sdk.Permanent(fmt.Errorf("sap s/4hana %d: %s", resp.StatusCode, snippet(body)))
@@ -268,10 +274,10 @@ func credentialErr(what string, resp *http.Response, body []byte, detail string)
 }
 
 // requestErr marks a failed request Retriable. An error already marked
-// DeadLetter or RateLimited keeps that mark: Retriable does not override it. A dial refusal names the address
-// a host name resolved to, which is internal detail and would reach the tenant
-// through the message's last error (the DLQ view): it is logged in full and
-// returned without the address (#678).
+// DeadLetter or RateLimited keeps that mark: Retriable does not override it.
+// A dial refusal names the address a host name resolved to, which is internal
+// detail and would reach the tenant through the message's last error (the DLQ
+// view): it is logged in full and returned without the address (#678).
 func (p *sapProducer) requestErr(step string, err error) error {
 	if errors.Is(err, safeurl.ErrBlockedAddress) {
 		if p.logger != nil {
