@@ -1,0 +1,207 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/nats-io/nats.go"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
+	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
+)
+
+// A 401/403 and an incomplete node are about the node's credential or config,
+// not the message: they go to the DLQ on the first attempt, for a replay once
+// the node is fixed (#734, #827). A 401/403 that says the target is throttling
+// is retried after its wait and reaches the DLQ only when the attempts run out.
+// Any other 4xx is the message itself: acked, not in the DLQ, and counted in
+// vrsky_messages_dropped_total.
+func TestSAPProducer_CredentialAndConfigErrors(t *testing.T) {
+	const name = "sap-s4hana-producer"
+	cases := []struct {
+		name       string
+		status     int       // the target's answer to the write
+		header     [2]string // one header on that answer, if any
+		incomplete bool      // the node lacks an entity_set
+		fetch      int       // the answer to the CSRF token fetch; 0: 200 with a token
+		dlqAttempt int       // the attempt the DLQ copy is made on; 0: none (dropped)
+		lastErr    string    // in X-Vrsky-Last-Error
+		writes     int32     // write requests the target receives
+		dropped    float64
+	}{
+		{name: "401", status: http.StatusUnauthorized, dlqAttempt: 1, lastErr: "sap s/4hana auth 401", writes: 1},
+		{name: "403", status: http.StatusForbidden, dlqAttempt: 1, lastErr: "sap s/4hana auth 403", writes: 1},
+		{name: "403 with Retry-After", status: http.StatusForbidden, header: [2]string{"Retry-After", "1"},
+			dlqAttempt: messaging.MaxDeliveryAttempts, lastErr: "throttling", writes: messaging.MaxDeliveryAttempts},
+		{name: "401 with X-RateLimit-Remaining 0", status: http.StatusUnauthorized, header: [2]string{"X-RateLimit-Remaining", "0"},
+			dlqAttempt: messaging.MaxDeliveryAttempts, lastErr: "throttling", writes: messaging.MaxDeliveryAttempts},
+		{name: "403 rateLimitExceeded in the body", status: http.StatusForbidden, header: [2]string{"X-Body", `{"reason":"rateLimitExceeded"}`},
+			dlqAttempt: messaging.MaxDeliveryAttempts, lastErr: "throttling", writes: messaging.MaxDeliveryAttempts},
+		// A wrong password shows up on the CSRF token fetch, before any write.
+		{name: "401 on the CSRF fetch", fetch: http.StatusUnauthorized, dlqAttempt: 1, lastErr: "csrf fetch auth 401", writes: 0},
+		{name: "403 on the CSRF fetch", fetch: http.StatusForbidden, dlqAttempt: 1, lastErr: "csrf fetch auth 403", writes: 0},
+		// Still asking for a CSRF token after the one re-fetch: the session
+		// setup, kept for a replay like a credential.
+		{name: "403 CSRF Required twice", status: http.StatusForbidden, header: [2]string{"X-CSRF-Token", "Required"}, dlqAttempt: 1, lastErr: "sap s/4hana auth 403", writes: 2},
+		{name: "400 is dropped", status: http.StatusBadRequest, writes: 1, dropped: 1},
+		{name: "422 is dropped", status: http.StatusUnprocessableEntity, writes: 1, dropped: 1},
+		{name: "incomplete node", incomplete: true, dlqAttempt: 1, lastErr: "config incomplete", writes: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(safeurl.EnvAllowPrivate, "true") // the fake target is on 127.0.0.1
+			var writes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					if tc.fetch != 0 {
+						w.WriteHeader(tc.fetch)
+						return
+					}
+					w.Header().Set("X-CSRF-Token", "csrf")
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				writes.Add(1)
+				body := `{"error":"refused"}`
+				switch tc.header[0] {
+				case "":
+				case "X-Body":
+					body = tc.header[1]
+				default:
+					w.Header().Set(tc.header[0], tc.header[1])
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(srv.Close)
+
+			h := harness.NewProducerHarness(t, &sapProducer{}, harness.Options{
+				Name: name, DB: dlDB(t, sapNode(srv.URL, tc.incomplete)), Backoff: dlBackoff,
+			})
+			lastErr := dlLastError(t, h.NATS())
+			droppedBefore := dlDropped(t, name)
+
+			env := envelope.New()
+			env.IntegrationID = "conn-sap-s4hana-dlq"
+			env.TenantID = "tenant-x"
+			env.Payload = []byte(`{"order":42}`)
+			h.Publish(t, env)
+
+			if tc.dlqAttempt == 0 {
+				harness.Eventually(t, 5*time.Second, "drop counted", func() bool {
+					return dlDropped(t, name)-droppedBefore == tc.dropped
+				})
+				h.ExpectNoDLQ(t, time.Second)
+			} else {
+				got := h.ExpectDLQOnAttempt(t, 15*time.Second, tc.dlqAttempt)
+				if got.ID != env.ID || string(got.Payload) != `{"order":42}` {
+					t.Fatalf("DLQ holds %s %q, want %s with its payload", got.ID, got.Payload, env.ID)
+				}
+				select {
+				case e := <-lastErr:
+					if !strings.Contains(e, tc.lastErr) {
+						t.Errorf("X-Vrsky-Last-Error = %q, want it to contain %q", e, tc.lastErr)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("no X-Vrsky-Last-Error on the DLQ copy")
+				}
+				if d := dlDropped(t, name) - droppedBefore; d != 0 {
+					t.Errorf("vrsky_messages_dropped_total went up by %v for a kept message", d)
+				}
+			}
+			if n := writes.Load(); n != tc.writes {
+				t.Errorf("target received %d writes, want %d", n, tc.writes)
+			}
+		})
+	}
+}
+
+// sapNode is an SAP destination node with basic auth writing to url.
+func sapNode(url string, incomplete bool) map[string]any {
+	s := map[string]any{"api_base_url": url, "entity_set": "A_SalesOrder", "username": "u", "password": "p"}
+	if incomplete {
+		delete(s, "entity_set")
+	}
+	return map[string]any{"type": "sap_s4hana", "sap_s4hana": s}
+}
+
+// dlBackoff gives the five attempts before the DLQ in well under a second. It
+// also caps a throttling answer's wait (the SDK keeps it under the largest
+// step).
+var dlBackoff = []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond}
+
+// dlDB serves one connection with the given producer node config for every
+// config read (Deliver and ServesConnection, on each attempt).
+func dlDB(t *testing.T, nodeConfig map[string]any) *sql.DB {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	nodes, err := json.Marshal([]map[string]any{{"id": "p1", "type": "producer", "config": nodeConfig}})
+	if err != nil {
+		t.Fatalf("nodes: %v", err)
+	}
+	mock.MatchExpectationsInOrder(false)
+	for i := 0; i < 4*messaging.MaxDeliveryAttempts; i++ {
+		mock.ExpectQuery("FROM connections WHERE id").
+			WillReturnRows(sqlmock.NewRows([]string{"nodes"}).AddRow(nodes))
+	}
+	return db
+}
+
+// dlLastError collects X-Vrsky-Last-Error of every dead-lettered message.
+func dlLastError(t *testing.T, nc *nats.Conn) chan string {
+	t.Helper()
+	ch := make(chan string, 4)
+	sub, err := nc.Subscribe("vrsky.dlq.>", func(m *nats.Msg) {
+		select {
+		case ch <- m.Header.Get("X-Vrsky-Last-Error"):
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("subscribe dlq: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	return ch
+}
+
+// dlDropped reads vrsky_messages_dropped_total{connector, reason="permanent"}
+// from the default registry, which is what a worker serves on /metrics.
+func dlDropped(t *testing.T, connector string) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Errorf("gather: %v", err)
+		return 0
+	}
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "vrsky_messages_dropped_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			var conn, permanent bool
+			for _, l := range m.GetLabel() {
+				conn = conn || (l.GetName() == "connector" && l.GetValue() == connector)
+				permanent = permanent || (l.GetName() == "reason" && l.GetValue() == "permanent")
+			}
+			if conn && permanent {
+				sum += m.GetCounter().GetValue()
+			}
+		}
+	}
+	return sum
+}
