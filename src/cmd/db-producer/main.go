@@ -19,6 +19,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/pgdsn"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
@@ -91,10 +92,11 @@ var errConnectAborted = errors.New("connecting to the target database was aborte
 
 // TargetConnection is one database destination node of a connection.
 type TargetConnection struct {
-	NodeID         string
-	Config         TargetDBConfig
-	PredecessorID  string // direct predecessor node ID
-	PredIsConsumer bool   // if true, process when _last_processed_by is empty
+	NodeID string
+	Config TargetDBConfig
+	// Route is which copies the node takes: those from any of its incoming
+	// edges (pkg/noderoute, #435, #967).
+	Route noderoute.Route
 
 	// ConfigErr is set for a node that cannot be written to as configured
 	// (no host, a config that does not parse). Deliver logs it at Error and
@@ -334,21 +336,11 @@ func (p *dbProducer) Deliver(ctx context.Context, env *envelope.Envelope) error 
 	}
 
 	// Predecessor-based routing.
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
 	var routed []*TargetConnection
 	for _, tc := range tcs {
-		if tc.PredIsConsumer && lastProcessedBy != "" {
-			continue
+		if tc.Route.Accepts(env) {
+			routed = append(routed, tc)
 		}
-		if !tc.PredIsConsumer && tc.PredecessorID != "" && lastProcessedBy != tc.PredecessorID {
-			continue
-		}
-		routed = append(routed, tc)
 	}
 	if len(routed) == 0 {
 		return nil
@@ -629,13 +621,7 @@ func (p *dbProducer) getTargetConnections(ctx context.Context, connectionID, ten
 		return nil, fmt.Errorf("failed to parse nodes: %w", err)
 	}
 
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if edgesJSON != nil {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
 	reader := crypto.NewSQLSecretReader(p.db)
 	var tcs []*TargetConnection
@@ -687,22 +673,7 @@ func (p *dbProducer) getTargetConnections(ctx context.Context, connectionID, ten
 			Database: cfg.Database, SSLMode: cfg.SSLMode, ConnectTimeout: targetConnectTimeout,
 		})
 
-		var predID string
-		var predIsConsumer bool
-		for _, e := range edges {
-			if e.Target == node.ID {
-				predID = e.Source
-				for _, n := range nodes {
-					if n.ID == predID && n.Type == "consumer" {
-						predIsConsumer = true
-						break
-					}
-				}
-				break
-			}
-		}
-
-		tc.PredecessorID, tc.PredIsConsumer = predID, predIsConsumer
+		tc.Route = graph.To(node.ID)
 		tcs = append(tcs, tc)
 	}
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
@@ -47,9 +48,8 @@ type RabbitMQConfig struct {
 }
 
 type rabbitTarget struct {
-	cfg            RabbitMQConfig
-	predecessorID  string
-	predIsConsumer bool
+	cfg   RabbitMQConfig
+	route noderoute.Route // which copies the node takes (pkg/noderoute, #967)
 }
 
 type node struct {
@@ -97,21 +97,11 @@ func (p *rabbitProducer) Deliver(ctx context.Context, env *envelope.Envelope) er
 		return nil
 	}
 
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
 	// Every node's error, not the first only: the message goes to the DLQ at
 	// once only if each of them is sdk.DeadLetter (#825).
 	var failed []error
 	for _, t := range targets {
-		if t.predIsConsumer && lastProcessedBy != "" {
-			continue
-		}
-		if !t.predIsConsumer && t.predecessorID != "" && lastProcessedBy != t.predecessorID {
+		if !t.route.Accepts(env) {
 			continue
 		}
 		if err := p.produce(ctx, &t.cfg, env.Payload, env.ContentType); err != nil {
@@ -164,13 +154,7 @@ func (p *rabbitProducer) getTargets(ctx context.Context, connID, tenantID string
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, fmt.Errorf("parse nodes: %w", err)
 	}
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if edgesJSON != nil {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
 	reader := crypto.NewSQLSecretReader(p.db)
 	var targets []*rabbitTarget
@@ -198,21 +182,7 @@ func (p *rabbitProducer) getTargets(ctx context.Context, connID, tenantID string
 		if err := json.Unmarshal(resolved, &nc); err != nil || nc.RabbitMQ == nil {
 			continue
 		}
-		var predID string
-		var predIsConsumer bool
-		for _, e := range edges {
-			if e.Target == n.ID {
-				predID = e.Source
-				for _, m := range nodes {
-					if m.ID == predID && m.Type == "consumer" {
-						predIsConsumer = true
-						break
-					}
-				}
-				break
-			}
-		}
-		targets = append(targets, &rabbitTarget{cfg: *nc.RabbitMQ, predecessorID: predID, predIsConsumer: predIsConsumer})
+		targets = append(targets, &rabbitTarget{cfg: *nc.RabbitMQ, route: graph.To(n.ID)})
 	}
 	if len(targets) == 0 {
 		return nil, errors.New("no rabbitmq producer node found")

@@ -1047,7 +1047,7 @@ func TestParseRemoteNodes_ResolvesPredecessorsAndDefaults(t *testing.T) {
 	if ins[0].After != agentproto.AfterMove {
 		t.Errorf("after defaults to %q, want move", ins[0].After)
 	}
-	if outs[0].PredecessorID != "f" || outs[0].PredIsConsumer {
+	if outs[0].Route.String() != "f" {
 		t.Errorf("output predecessor = %+v", outs[0])
 	}
 	if !eligible(outs[0], "f") || eligible(outs[0], "") {

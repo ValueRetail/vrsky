@@ -23,6 +23,7 @@ import (
 	_ "github.com/lib/pq"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/oauthtoken"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -80,10 +81,9 @@ type SalesforceProducerConfig struct {
 }
 
 type sfTarget struct {
-	nodeID         string
-	cfg            SalesforceProducerConfig
-	predecessorID  string
-	predIsConsumer bool
+	nodeID string
+	cfg    SalesforceProducerConfig
+	route  noderoute.Route // which copies the node takes (pkg/noderoute, #967)
 }
 
 // errBadPayload marks an envelope whose payload isn't JSON (poison message).
@@ -192,20 +192,10 @@ func (p *salesforceProducer) Deliver(ctx context.Context, env *envelope.Envelope
 		return nil
 	}
 
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
 	var res writeResult
 	var errs []error
 	for _, t := range targets {
-		if t.predIsConsumer && lastProcessedBy != "" {
-			continue
-		}
-		if !t.predIsConsumer && t.predecessorID != "" && lastProcessedBy != t.predecessorID {
+		if !t.route.Accepts(env) {
 			continue
 		}
 		if err := p.writeRecords(ctx, env, t, records, &res); err != nil {
@@ -725,13 +715,7 @@ func (p *salesforceProducer) getTargets(ctx context.Context, connID, tenantID st
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, fmt.Errorf("parse nodes: %w", err)
 	}
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if edgesJSON != nil {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
 	var targets []*sfTarget
 	for _, n := range nodes {
@@ -751,21 +735,7 @@ func (p *salesforceProducer) getTargets(ctx context.Context, connID, tenantID st
 		if nc.Type != "salesforce" || nc.Salesforce == nil {
 			continue
 		}
-		var predID string
-		var predIsConsumer bool
-		for _, e := range edges {
-			if e.Target == n.ID {
-				predID = e.Source
-				for _, m := range nodes {
-					if m.ID == predID && m.Type == "consumer" {
-						predIsConsumer = true
-						break
-					}
-				}
-				break
-			}
-		}
-		targets = append(targets, &sfTarget{nodeID: n.ID, cfg: *nc.Salesforce, predecessorID: predID, predIsConsumer: predIsConsumer})
+		targets = append(targets, &sfTarget{nodeID: n.ID, cfg: *nc.Salesforce, route: graph.To(n.ID)})
 	}
 	if len(targets) == 0 {
 		return nil, errors.New("no salesforce producer node found")

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
@@ -133,7 +134,7 @@ func TestDeliverStream_UpstreamErrorIsRetriable(t *testing.T) {
 // No matching endpoint is not an error — this binary just isn't the producer.
 func TestDeliverStream_NoEligibleConfigIsNoOp(t *testing.T) {
 	p := newStreamingProducer(t, []*HTTPConfig{
-		{URL: "http://a.invalid", Method: "POST", PredecessorID: "other-node"},
+		{URL: "http://a.invalid", Method: "POST", Route: noderoute.After("other-node")},
 	})
 	if err := p.DeliverStream(context.Background(), streamEnv(1), bytes.NewReader([]byte("x"))); err != nil {
 		t.Fatalf("expected a no-op, got %v", err)

@@ -23,6 +23,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
 
@@ -174,7 +175,7 @@ func startConverter(t *testing.T, cfg *ConverterNodeConfig) (*ConverterService, 
 	nc, js, cleanup := harness.StartEmbeddedJetStream(t)
 	t.Cleanup(cleanup)
 
-	s := newTestConverterService(newMemStore(), &ConverterEntry{NodeID: tmplNodeID, Config: cfg, PredIsConsumer: true})
+	s := newTestConverterService(newMemStore(), &ConverterEntry{NodeID: tmplNodeID, Config: cfg, Route: noderoute.Source()})
 	s.nc = nc
 	s.pub = messaging.NewPublisher(js)
 	if err := s.Start(context.Background()); err != nil {
@@ -435,7 +436,7 @@ func TestSplitRecords_OneElementArrayPublishesOneObject(t *testing.T) {
 // path declines split_records with an error, like the formats it can't stream.
 func TestSplitRecords_StreamingPathDeclines(t *testing.T) {
 	store := newMemStore()
-	s := newTestConverterService(store, &ConverterEntry{NodeID: tmplNodeID, Config: sitooToBCConfig(t), PredIsConsumer: true})
+	s := newTestConverterService(store, &ConverterEntry{NodeID: tmplNodeID, Config: sitooToBCConfig(t), Route: noderoute.Source()})
 	s.rehydrateMax = 100 // the fixture page is far bigger → streaming path
 
 	msg := refEnvelopeMsg(t, store, sitooPagePayload(t))

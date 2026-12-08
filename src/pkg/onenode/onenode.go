@@ -12,6 +12,10 @@
 // kinds is refused instead: at start by the management API, in the builder,
 // and on delivery by the destination (the message goes to the DLQ untouched).
 //
+// For the same reason such a node must be fed through one branch (#967): a
+// node with two incoming edges, or a converter or filter above it with two,
+// would write a record once per branch. Merged and MergedReason say so.
+//
 // The package does not import pkg/sdk, so the management API can use it
 // without the SDK's metrics; a destination wraps Several's error in
 // sdk.DeadLetter.
@@ -36,6 +40,15 @@ var names = map[string]string{
 
 // ErrSeveral is what Several's error wraps.
 var ErrSeveral = errors.New("more than one destination node of this kind")
+
+// ErrMerged is what Merged's error wraps.
+var ErrMerged = errors.New("destination node fed through more than one branch")
+
+// Refused reports whether err is a refusal of the pipeline's shape (Several
+// or Merged), which the destination dead-letters instead of acking.
+func Refused(err error) bool {
+	return errors.Is(err, ErrSeveral) || errors.Is(err, ErrMerged)
+}
 
 // Only reports whether a producer node of kind is limited to one per pipeline.
 func Only(kind string) bool {
@@ -72,4 +85,32 @@ func Several(kind string, nodeIDs []string) error {
 	}
 	return fmt.Errorf("%w: %s; nothing was sent to any of them, retry the message from the DLQ once the pipeline has one node",
 		ErrSeveral, Reason(kind, nodeIDs))
+}
+
+// MergedReason is the tenant-facing text for a node of kind fed through more
+// than one branch. merges are the nodes that take from more than one place
+// (the node itself and any converter or filter above it), feeders each one's
+// incoming nodes. It names nodes, nothing from their settings.
+func MergedReason(kind, nodeID string, merges []string, feeders map[string][]string) string {
+	name := names[kind]
+	if name == "" {
+		name = kind
+	}
+	parts := make([]string, 0, len(merges))
+	for _, m := range merges {
+		parts = append(parts, fmt.Sprintf("%s takes from %s", m, strings.Join(feeders[m], ", ")))
+	}
+	return fmt.Sprintf("the %s destination node %s is fed through more than one branch (%s); it can be fed through one, or it writes a record once per branch. Keep one branch, or give each branch a pipeline of its own",
+		name, nodeID, strings.Join(parts, "; "))
+}
+
+// Merged returns nil when merges is empty, and otherwise an error that wraps
+// ErrMerged and carries MergedReason. A destination returns it wrapped in
+// sdk.DeadLetter and sends nothing.
+func Merged(kind, nodeID string, merges []string, feeders map[string][]string) error {
+	if len(merges) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s; nothing was sent, retry the message from the DLQ once the node is fed through one branch",
+		ErrMerged, MergedReason(kind, nodeID, merges, feeders))
 }

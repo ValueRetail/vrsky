@@ -19,6 +19,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/connectorurl"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -93,7 +94,7 @@ var reportConflicts = promauto.NewCounterVec(prometheus.CounterOpts{
 type reportNode struct {
 	id         string
 	cfg        *ReportConfig
-	rt         route
+	rt         noderoute.Route
 	plainToken bool
 	badBlock   error
 }

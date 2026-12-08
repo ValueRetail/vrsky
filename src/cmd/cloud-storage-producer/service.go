@@ -21,6 +21,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -61,9 +62,8 @@ type cloudConfig struct {
 }
 
 type cloudTarget struct {
-	cfg            cloudConfig
-	predecessorID  string
-	predIsConsumer bool
+	cfg   cloudConfig
+	route noderoute.Route // which copies the node takes (pkg/noderoute, #967)
 }
 
 type node struct {
@@ -202,19 +202,9 @@ func (p *cloudProducer) eligibleTargets(ctx context.Context, env *envelope.Envel
 		return nil, nil
 	}
 
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
 	out := make([]*cloudTarget, 0, len(targets))
 	for _, t := range targets {
-		if t.predIsConsumer && lastProcessedBy != "" {
-			continue
-		}
-		if !t.predIsConsumer && t.predecessorID != "" && lastProcessedBy != t.predecessorID {
+		if !t.route.Accepts(env) {
 			continue
 		}
 		out = append(out, t)
@@ -375,13 +365,7 @@ func (p *cloudProducer) getTargets(ctx context.Context, connID, tenantID string)
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, fmt.Errorf("parse nodes: %w", err)
 	}
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if edgesJSON != nil {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
 	reader := crypto.NewSQLSecretReader(p.db)
 	var targets []*cloudTarget
@@ -409,21 +393,7 @@ func (p *cloudProducer) getTargets(ctx context.Context, connID, tenantID string)
 		if err := json.Unmarshal(resolved, &nc); err != nil || nc.Cloud == nil {
 			continue
 		}
-		var predID string
-		var predIsConsumer bool
-		for _, e := range edges {
-			if e.Target == n.ID {
-				predID = e.Source
-				for _, m := range nodes {
-					if m.ID == predID && m.Type == "consumer" {
-						predIsConsumer = true
-						break
-					}
-				}
-				break
-			}
-		}
-		targets = append(targets, &cloudTarget{cfg: *nc.Cloud, predecessorID: predID, predIsConsumer: predIsConsumer})
+		targets = append(targets, &cloudTarget{cfg: *nc.Cloud, route: graph.To(n.ID)})
 	}
 	if len(targets) == 0 {
 		return nil, errors.New("no cloud-storage producer node found")

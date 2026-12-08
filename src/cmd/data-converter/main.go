@@ -24,6 +24,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/configread"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 )
 
@@ -97,10 +98,11 @@ type ConverterNodeConfig struct {
 
 // ConverterEntry represents one converter node in the pipeline with its routing info
 type ConverterEntry struct {
-	NodeID         string
-	Config         *ConverterNodeConfig
-	PredecessorID  string // node that must have processed before us
-	PredIsConsumer bool   // if true, process when _last_processed_by is empty
+	NodeID string
+	Config *ConverterNodeConfig
+	// Route is which copies the node takes: those from any of its incoming
+	// edges (pkg/noderoute, #435, #967).
+	Route noderoute.Route
 }
 
 // ConverterPipelineInfo holds all converter entries for a connection
@@ -325,24 +327,13 @@ func (s *ConverterService) handleMessage(ctx context.Context, msg *nats.Msg) err
 		return nil
 	}
 
-	// Find which converter entry should handle this message based on predecessor
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
-	// Process ALL matching entries (not just the first) for branching pipelines
+	// Process ALL entries whose route takes this copy (not just the first),
+	// for branching pipelines
 	var matched []*ConverterEntry
 	for _, entry := range info.Entries {
-		if entry.PredIsConsumer && lastProcessedBy != "" {
-			continue
+		if entry.Route.Accepts(&env) {
+			matched = append(matched, entry)
 		}
-		if !entry.PredIsConsumer && entry.PredecessorID != "" && lastProcessedBy != entry.PredecessorID {
-			continue
-		}
-		matched = append(matched, entry)
 	}
 
 	// A record without a required field fails the whole message before any
@@ -1145,21 +1136,9 @@ func (s *ConverterService) getPipelineInfo(ctx context.Context, connectionID str
 		return nil, fmt.Errorf("failed to parse nodes: %w", err)
 	}
 
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if edgesJSON != nil {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
-	// Build node type lookup
-	nodeTypes := make(map[string]string)
-	for _, n := range nodes {
-		nodeTypes[n.ID] = n.Type
-	}
-
-	// For each converter node, find its predecessor (incoming edge source)
+	// For each converter node, the copies it takes (its incoming edges)
 	var entries []*ConverterEntry
 	for _, node := range nodes {
 		if node.Type != "converter" {
@@ -1170,22 +1149,10 @@ func (s *ConverterService) getPipelineInfo(ctx context.Context, connectionID str
 			continue
 		}
 
-		// Find incoming edge to this converter
-		var predID string
-		var predIsConsumer bool
-		for _, e := range edges {
-			if e.Target == node.ID {
-				predID = e.Source
-				predIsConsumer = nodeTypes[e.Source] == "consumer"
-				break
-			}
-		}
-
 		entries = append(entries, &ConverterEntry{
-			NodeID:         node.ID,
-			Config:         &cfg,
-			PredecessorID:  predID,
-			PredIsConsumer: predIsConsumer,
+			NodeID: node.ID,
+			Config: &cfg,
+			Route:  graph.To(node.ID),
 		})
 	}
 

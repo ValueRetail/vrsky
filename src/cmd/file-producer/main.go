@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 	"github.com/ValueRetail/vrsky/pkg/tenantpath"
 )
@@ -85,12 +86,13 @@ func (p *fileProducer) Stop(ctx context.Context) error {
 
 // ConnectionConfig holds the file output configuration for one producer node.
 type ConnectionConfig struct {
-	ID             string
-	TenantID       string
-	OutputPath     string
-	FilePattern    string
-	PredecessorID  string
-	PredIsConsumer bool
+	ID          string
+	TenantID    string
+	OutputPath  string
+	FilePattern string
+	// Route is which copies the node takes: those from any of its incoming
+	// edges (pkg/noderoute, #435, #967).
+	Route noderoute.Route
 	// FolderName groups a connection's output under a per-connection subfolder.
 	FolderName string
 }
@@ -177,15 +179,8 @@ func (p *fileProducer) Deliver(ctx context.Context, env *envelope.Envelope) erro
 		return sdk.ConfigUnavailable(fmt.Errorf("get connection config: %w", err))
 	}
 
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
 	var transient error
-	for _, config := range p.eligibleConfigs(configs, lastProcessedBy) {
+	for _, config := range p.eligibleConfigs(configs, env) {
 		outputPath, perr := p.resolveOutputPath(config)
 		if perr != nil {
 			p.logger.Error("dropping: output path is outside the workspace's own files",
@@ -254,13 +249,7 @@ func (p *fileProducer) getConnectionConfigs(ctx context.Context, connectionID st
 		return nil, nil
 	}
 
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if edgesJSON != nil {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
 	var configs []*ConnectionConfig
 	for _, node := range nodes {
@@ -281,21 +270,6 @@ func (p *fileProducer) getConnectionConfigs(ctx context.Context, connectionID st
 			continue
 		}
 
-		var predID string
-		var predIsConsumer bool
-		for _, e := range edges {
-			if e.Target == node.ID {
-				predID = e.Source
-				for _, n := range nodes {
-					if n.ID == predID && n.Type == "consumer" {
-						predIsConsumer = true
-						break
-					}
-				}
-				break
-			}
-		}
-
 		path := nodeConfig.File.Path
 		if path == "" {
 			path = p.defaultOutputDir
@@ -306,13 +280,12 @@ func (p *fileProducer) getConnectionConfigs(ctx context.Context, connectionID st
 		}
 
 		configs = append(configs, &ConnectionConfig{
-			ID:             connectionID,
-			TenantID:       tenantID,
-			OutputPath:     expandHomePath(path),
-			FilePattern:    nodeConfig.File.FilePattern,
-			PredecessorID:  predID,
-			PredIsConsumer: predIsConsumer,
-			FolderName:     folderName,
+			ID:          connectionID,
+			TenantID:    tenantID,
+			OutputPath:  expandHomePath(path),
+			FilePattern: nodeConfig.File.FilePattern,
+			Route:       graph.To(node.ID),
+			FolderName:  folderName,
 		})
 	}
 
@@ -349,14 +322,7 @@ func (p *fileProducer) DeliverStream(ctx context.Context, env *envelope.Envelope
 		return sdk.ConfigUnavailable(fmt.Errorf("get connection config: %w", err))
 	}
 
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
-	eligible := p.eligibleConfigs(configs, lastProcessedBy)
+	eligible := p.eligibleConfigs(configs, env)
 	if len(eligible) == 0 {
 		return nil
 	}
@@ -414,16 +380,13 @@ func (p *fileProducer) resolveOutputPath(config *ConnectionConfig) (string, erro
 	return resolved, nil
 }
 
-func (p *fileProducer) eligibleConfigs(configs []*ConnectionConfig, lastProcessedBy string) []*ConnectionConfig {
+// eligibleConfigs drops the nodes whose route doesn't take this envelope.
+func (p *fileProducer) eligibleConfigs(configs []*ConnectionConfig, env *envelope.Envelope) []*ConnectionConfig {
 	out := make([]*ConnectionConfig, 0, len(configs))
 	for _, config := range configs {
-		if config.PredIsConsumer && lastProcessedBy != "" {
-			continue
+		if config.Route.Accepts(env) {
+			out = append(out, config)
 		}
-		if !config.PredIsConsumer && config.PredecessorID != "" && lastProcessedBy != config.PredecessorID {
-			continue
-		}
-		out = append(out, config)
 	}
 	return out
 }

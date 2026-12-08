@@ -110,7 +110,8 @@ func (p *bcProducer) Configure(ctx context.Context, res *sdk.Resources) error {
 // them), so a 401 was given to a fresh token and there is nothing to refresh.
 //
 // A pipeline with two Business Central nodes is sdk.DeadLetter as well, and nothing is
-// sent to either (#945).
+// sent to either (#945). So is a Business Central node fed through more than one
+// branch (#967).
 func (p *bcProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -124,7 +125,7 @@ func (p *bcProducer) Deliver(ctx context.Context, env *envelope.Envelope) error 
 			// from the DLQ cannot have the converter convert it again (#945).
 			return nil
 		}
-		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
+		if sdk.IsConfigUnavailable(err) || onenode.Refused(err) {
 			return err // not acked: retried or dead-lettered
 		}
 		p.logger.Debug("No Business Central producer config", "connection_id", env.IntegrationID, "error", err)
@@ -434,6 +435,12 @@ func (p *bcProducer) getConfig(ctx context.Context, connectionID, tenantID strin
 		return nil, noderoute.Route{}, sdk.DeadLetter(sev)
 	}
 	n := mine[0]
+	// One branch into the node: fed through two, it would write a record
+	// once per branch. The DLQ at once, nothing sent (#967).
+	g := noderoute.Parse(nodesJSON, edgesJSON)
+	if err := noderoute.Merged("business_central", n.ID, g); err != nil {
+		return nil, noderoute.Route{}, sdk.DeadLetter(err)
+	}
 	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
 	if rerr != nil {
 		return nil, noderoute.Route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
@@ -442,7 +449,7 @@ func (p *bcProducer) getConfig(ctx context.Context, connectionID, tenantID strin
 	if err := json.Unmarshal(resolved, &nc); err != nil || nc.BusinessCentral == nil {
 		return nil, noderoute.Route{}, errors.New("no business_central producer node found")
 	}
-	return nc.BusinessCentral, noderoute.To(n.ID, nodesJSON, edgesJSON), nil
+	return nc.BusinessCentral, g.To(n.ID), nil
 }
 
 // ServesConnection reports whether this connection has a Business Central destination —
@@ -454,6 +461,7 @@ func (p *bcProducer) ServesConnection(ctx context.Context, tenantID, connectionI
 	}
 	_, _, err := p.getConfig(ctx, connectionID, tenantID)
 	// A failed read answers true so Deliver runs and returns it (#704), and so
-	// does a second Business Central node, which Deliver dead-letters (#945).
-	return err == nil || sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral)
+	// does a second Business Central node or a node fed through two
+	// branches, which Deliver dead-letters (#945, #967).
+	return err == nil || sdk.IsConfigUnavailable(err) || onenode.Refused(err)
 }

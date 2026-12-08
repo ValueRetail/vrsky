@@ -16,6 +16,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/claimcheck"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
@@ -134,7 +135,7 @@ func TestFilter_OffloadedEnvelopeWithoutStoreNAKs(t *testing.T) {
 // unreachable) must still NAK so the message retries or DLQs, never acks empty.
 func TestFilter_OverCapMissingObjectNAKs(t *testing.T) {
 	store := newMemStore()
-	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "a", Operator: "equals", Value: "b"}}}, PredIsConsumer: true}
+	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "a", Operator: "equals", Value: "b"}}}, Route: noderoute.Source()}
 	s := newTestFilterService(store, entry)
 	s.rehydrateMax = 100
 
@@ -159,9 +160,9 @@ func TestFilter_RehydratesOffloadedInputAndRepublishes(t *testing.T) {
 
 	store := newMemStore()
 	entry := &FilterEntry{
-		NodeID:         "f1",
-		Config:         &FilterNodeConfig{Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
-		PredIsConsumer: true,
+		NodeID: "f1",
+		Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
+		Route:  noderoute.Source(),
 	}
 	s := newTestFilterService(store, entry)
 	s.nc = nc
@@ -217,7 +218,7 @@ func TestFilter_OffloadsLargeOutput(t *testing.T) {
 	defer cleanup()
 
 	store := newMemStore()
-	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{}, PredIsConsumer: true} // pass-through
+	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{}, Route: noderoute.Source()} // pass-through
 	s := newTestFilterService(store, entry)
 	s.nc = nc
 	s.pub = messaging.NewPublisher(js)
@@ -305,9 +306,9 @@ func startStreamingFilter(t *testing.T, store objectstore.ObjectStore, entry *Fi
 func TestFilter_StreamsOverCapArray(t *testing.T) {
 	store := newMemStore()
 	entry := &FilterEntry{
-		NodeID:         "f1",
-		Config:         &FilterNodeConfig{Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
-		PredIsConsumer: true,
+		NodeID: "f1",
+		Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
+		Route:  noderoute.Source(),
 	}
 	_, _, js, out, done := startStreamingFilter(t, store, entry)
 	defer done()
@@ -343,7 +344,7 @@ func TestFilter_StreamsOverCapArray(t *testing.T) {
 // A large streamed result is re-offloaded via the spool (output over inlineMax).
 func TestFilter_StreamedLargeOutputSpills(t *testing.T) {
 	store := newMemStore()
-	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{}, PredIsConsumer: true} // pass-through
+	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{}, Route: noderoute.Source()} // pass-through
 	s, _, js, out, done := startStreamingFilter(t, store, entry)
 	defer done()
 	s.inlineMax = 64 // output must spill
@@ -375,7 +376,7 @@ func TestFilter_StreamedLargeOutputSpills(t *testing.T) {
 // node NAKs instead of streaming wrong results or buffering into an OOM.
 func TestFilter_StreamingDeclinesFlatten(t *testing.T) {
 	store := newMemStore()
-	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{FlattenPath: "items"}, PredIsConsumer: true}
+	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{FlattenPath: "items"}, Route: noderoute.Source()}
 	s := newTestFilterService(store, entry)
 	s.rehydrateMax = 100
 
@@ -388,7 +389,7 @@ func TestFilter_StreamingDeclinesFlatten(t *testing.T) {
 // A single JSON object has no records to stream — over the cap it NAKs.
 func TestFilter_StreamingDeclinesSingleObject(t *testing.T) {
 	store := newMemStore()
-	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "a", Operator: "equals", Value: "b"}}}, PredIsConsumer: true}
+	entry := &FilterEntry{NodeID: "f1", Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "a", Operator: "equals", Value: "b"}}}, Route: noderoute.Source()}
 	s := newTestFilterService(store, entry)
 	s.rehydrateMax = 100
 
@@ -403,9 +404,9 @@ func TestFilter_StreamingDeclinesSingleObject(t *testing.T) {
 func TestFilter_StreamedAllDroppedPublishesNothing(t *testing.T) {
 	store := newMemStore()
 	entry := &FilterEntry{
-		NodeID:         "f1",
-		Config:         &FilterNodeConfig{Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "never"}}},
-		PredIsConsumer: true,
+		NodeID: "f1",
+		Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "never"}}},
+		Route:  noderoute.Source(),
 	}
 	s := newTestFilterService(store, entry)
 	s.rehydrateMax = 100
@@ -429,9 +430,9 @@ func TestFilter_CSVInputRulesApplyJSONOut(t *testing.T) {
 	defer cleanup()
 
 	entry := &FilterEntry{
-		NodeID:         "f1",
-		Config:         &FilterNodeConfig{Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
-		PredIsConsumer: true,
+		NodeID: "f1",
+		Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
+		Route:  noderoute.Source(),
 	}
 	s := newTestFilterService(newMemStore(), entry)
 	s.nc = nc
@@ -489,9 +490,9 @@ func TestFilter_CSVInputRulesApplyJSONOut(t *testing.T) {
 func TestFilter_StreamsOverCapCSV(t *testing.T) {
 	store := newMemStore()
 	entry := &FilterEntry{
-		NodeID:         "f1",
-		Config:         &FilterNodeConfig{InputFormat: "csv", Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
-		PredIsConsumer: true,
+		NodeID: "f1",
+		Config: &FilterNodeConfig{InputFormat: "csv", Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
+		Route:  noderoute.Source(),
 	}
 	_, _, js, out, done := startStreamingFilter(t, store, entry)
 	defer done()
@@ -562,9 +563,9 @@ func TestFilter_OutputContentTypeIsJSONForNonJSONInput(t *testing.T) {
 
 			store := newMemStore()
 			entry := &FilterEntry{
-				NodeID:         "f1",
-				Config:         &FilterNodeConfig{InputFormat: "csv", Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
-				PredIsConsumer: true,
+				NodeID: "f1",
+				Config: &FilterNodeConfig{InputFormat: "csv", Rules: []FilterRule{{Field: "keep", Operator: "equals", Value: "yes"}}},
+				Route:  noderoute.Source(),
 			}
 			s := newTestFilterService(store, entry)
 			s.nc = nc

@@ -25,6 +25,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/configread"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 )
 
@@ -79,10 +80,11 @@ type FilterNodeConfig struct {
 }
 
 type FilterEntry struct {
-	NodeID         string
-	Config         *FilterNodeConfig
-	PredecessorID  string
-	PredIsConsumer bool
+	NodeID string
+	Config *FilterNodeConfig
+	// Route is which copies the node takes: those from any of its incoming
+	// edges (pkg/noderoute, #435, #967).
+	Route noderoute.Route
 }
 
 type PipelineInfo struct {
@@ -302,20 +304,9 @@ func (s *FilterService) handleMessage(ctx context.Context, msg *nats.Msg) error 
 		return nil
 	}
 
-	// Find which filter entry should handle this message based on predecessor
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
-	// Process ALL matching entries for branching pipelines
+	// Process ALL entries whose route takes this copy, for branching pipelines
 	for _, entry := range info.Entries {
-		if entry.PredIsConsumer && lastProcessedBy != "" {
-			continue
-		}
-		if !entry.PredIsConsumer && entry.PredecessorID != "" && lastProcessedBy != entry.PredecessorID {
+		if !entry.Route.Accepts(&env) {
 			continue
 		}
 
@@ -806,18 +797,7 @@ func (s *FilterService) getPipelineInfo(ctx context.Context, connectionID string
 		return nil, err
 	}
 
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if edgesJSON != nil {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
-
-	nodeTypes := make(map[string]string)
-	for _, n := range nodes {
-		nodeTypes[n.ID] = n.Type
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
 	var entries []*FilterEntry
 	for _, node := range nodes {
@@ -829,21 +809,10 @@ func (s *FilterService) getPipelineInfo(ctx context.Context, connectionID string
 			continue
 		}
 
-		var predID string
-		var predIsConsumer bool
-		for _, e := range edges {
-			if e.Target == node.ID {
-				predID = e.Source
-				predIsConsumer = nodeTypes[e.Source] == "consumer"
-				break
-			}
-		}
-
 		entries = append(entries, &FilterEntry{
-			NodeID:         node.ID,
-			Config:         &cfg,
-			PredecessorID:  predID,
-			PredIsConsumer: predIsConsumer,
+			NodeID: node.ID,
+			Config: &cfg,
+			Route:  graph.To(node.ID),
 		})
 	}
 
