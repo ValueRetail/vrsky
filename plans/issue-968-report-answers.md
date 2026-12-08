@@ -136,8 +136,9 @@ Alertmanager as a platform alert (no `tenant_id`).
 
 A change to `prometheus-rules.yml` makes the deploy job run
 `install-monitoring.sh` (`affected.sh` maps it to `monitoring`), so the rule
-reaches Prometheus with the merge's deploy, or the Production check's
-roll-forward if the cluster is parked. Nothing else in the monitoring
+reaches Prometheus with the merge's deploy, or with the Catch up the
+Production check dispatches if the cluster was parked (Catch up applies
+the monitoring too). Nothing else in the monitoring
 install changes.
 
 ### Retailhero's reason
