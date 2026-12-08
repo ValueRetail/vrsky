@@ -3169,8 +3169,11 @@ and Salesforce destinations skip the nodes that took it). The Salesforce
 destination still retries a <code>401</code>/<code>403</code>: Salesforce answers <code>403</code> when the
 org's API limit is used up, and that passes. The Sitoo, Front Systems, Visma,
 Brightpearl, Business Central and SAP destinations follow the same rule since</p>
-<h1 id="827-each-writes-to-one-node-so-there-is-no-sibling-to-wait-for-visma">827; each writes to one node, so there is no sibling to wait for. Visma,<a class="headerlink" href="#827-each-writes-to-one-node-so-there-is-no-sibling-to-wait-for-visma" title="Permanent link">&para;</a></h1>
-<p>Business Central and SAP with OAuth2 fetch a new token for every delivery, so
+<h1 id="827-each-writes-to-one-node-so-there-is-no-sibling-to-wait-for-a">827; each writes to one node, so there is no sibling to wait for. A<a class="headerlink" href="#827-each-writes-to-one-node-so-there-is-no-sibling-to-wait-for-a" title="Permanent link">&para;</a></h1>
+<p>pipeline can have one node of each of these kinds (#945): a start with two is
+refused, and one already running with two sends every message to the DLQ at
+once, with nothing written to either. Visma,
+Business Central and SAP with OAuth2 fetch a new token for every delivery, so
 a <code>401</code> there was given to a fresh token and goes to the DLQ without a
 refresh.</p>
 <p>Which kind an error gets differs per destination:</p>
@@ -3228,32 +3231,32 @@ of that column is retried first.</p>
 <tr>
 <td>Sitoo</td>
 <td>Payload not JSON; a webhook event notification; every <code>4xx</code> except <code>401</code>, <code>403</code> and <code>429</code>; a request that cannot be built</td>
-<td><code>5xx</code>, <code>429</code>, network error; a refused <code>base_url</code> or address; a <code>401</code>/<code>403</code> that says Sitoo is throttling (<code>Retry-After</code>, <code>X-RateLimit-Remaining: 0</code> or <code>X-Rate-Limit-Remaining: 0</code>, <code>rateLimitExceeded</code> in a <code>403</code>'s body), after the wait it asks for. At once: any other <code>401</code>/<code>403</code>; a node with no <code>account_id</code>, <code>site_id</code>, <code>api_id</code> or API password</td>
+<td><code>5xx</code>, <code>429</code>, network error; a refused <code>base_url</code> or address; a <code>401</code>/<code>403</code> that says Sitoo is throttling (<code>Retry-After</code>, <code>X-RateLimit-Remaining: 0</code> or <code>X-Rate-Limit-Remaining: 0</code>, <code>rateLimitExceeded</code> in a <code>403</code>'s body), after the wait it asks for. At once: any other <code>401</code>/<code>403</code>; a node with no <code>account_id</code>, <code>site_id</code>, <code>api_id</code> or API password; a second node of the same kind on the pipeline (nothing is sent to either)</td>
 </tr>
 <tr>
 <td>Front Systems</td>
 <td>Payload not JSON; every <code>4xx</code> except <code>401</code>, <code>403</code> and <code>429</code>; a request that cannot be built</td>
-<td><code>5xx</code>, <code>429</code>, network error; a refused <code>base_url</code> or address; a <code>401</code>/<code>403</code> that says the API is throttling (<code>Retry-After</code>, as API Management's quota sends with its <code>403</code>; <code>X-RateLimit-Remaining: 0</code>; <code>rateLimitExceeded</code> in a <code>403</code>'s body), after the wait it asks for. At once: any other <code>401</code>/<code>403</code> (a wrong or revoked key); a node with no <code>base_url</code>, subscription key or API key</td>
+<td><code>5xx</code>, <code>429</code>, network error; a refused <code>base_url</code> or address; a <code>401</code>/<code>403</code> that says the API is throttling (<code>Retry-After</code>, as API Management's quota sends with its <code>403</code>; <code>X-RateLimit-Remaining: 0</code>; <code>rateLimitExceeded</code> in a <code>403</code>'s body), after the wait it asks for. At once: any other <code>401</code>/<code>403</code> (a wrong or revoked key); a node with no <code>base_url</code>, subscription key or API key; a second node of the same kind on the pipeline (nothing is sent to either)</td>
 </tr>
 <tr>
 <td>Visma</td>
 <td>Payload not JSON; every <code>4xx</code> except <code>401</code>, <code>403</code> and <code>429</code>; a request that cannot be built</td>
-<td><code>5xx</code>, <code>429</code>, network error, token failure; a refused URL; a throttling <code>401</code>/<code>403</code> (as for HTTP), after its wait. At once: any other <code>401</code>/<code>403</code>; a node with no <code>base_url</code>, <code>scope</code>, <code>client_id</code>, client secret or <code>resource</code></td>
+<td><code>5xx</code>, <code>429</code>, network error, token failure; a refused URL; a throttling <code>401</code>/<code>403</code> (as for HTTP), after its wait. At once: any other <code>401</code>/<code>403</code>; a node with no <code>base_url</code>, <code>scope</code>, <code>client_id</code>, client secret or <code>resource</code>; a second node of the same kind on the pipeline (nothing is sent to either)</td>
 </tr>
 <tr>
 <td>Brightpearl</td>
 <td>Payload not JSON; every <code>4xx</code> except <code>401</code>, <code>403</code> and <code>429</code>; a request that cannot be built</td>
-<td><code>5xx</code> (<code>503</code> is Brightpearl's throttle), <code>429</code>, network error; a refused base URL; a throttling <code>401</code>/<code>403</code> (as for HTTP), after its wait. At once: any other <code>401</code>/<code>403</code>; a node with no <code>app_ref</code>, staff token, base URL or <code>resource</code></td>
+<td><code>5xx</code> (<code>503</code> is Brightpearl's throttle), <code>429</code>, network error; a refused base URL; a throttling <code>401</code>/<code>403</code> (as for HTTP), after its wait. At once: any other <code>401</code>/<code>403</code>; a node with no <code>app_ref</code>, staff token, base URL or <code>resource</code>; a second node of the same kind on the pipeline (nothing is sent to either)</td>
 </tr>
 <tr>
 <td>Business Central</td>
 <td>Payload not JSON; every <code>4xx</code> except <code>401</code>, <code>403</code> and <code>429</code>; with <code>dedupe_fields</code>, a payload that is not a JSON object; a request that cannot be built</td>
-<td><code>5xx</code>, <code>429</code>, network error, token failure; a refused URL or address; with <code>dedupe_fields</code>, any other failed lookup (a <code>4xx</code> included); a throttling <code>401</code>/<code>403</code> (as for HTTP), after its wait. At once: any other <code>401</code>/<code>403</code>, on the write or the <code>dedupe_fields</code> lookup; a node with no <code>aad_tenant_id</code>, <code>client_id</code>, client secret or <code>company_id</code></td>
+<td><code>5xx</code>, <code>429</code>, network error, token failure; a refused URL or address; with <code>dedupe_fields</code>, any other failed lookup (a <code>4xx</code> included); a throttling <code>401</code>/<code>403</code> (as for HTTP), after its wait. At once: any other <code>401</code>/<code>403</code>, on the write or the <code>dedupe_fields</code> lookup; a node with no <code>aad_tenant_id</code>, <code>client_id</code>, client secret or <code>company_id</code>; a second node of the same kind on the pipeline (nothing is sent to either)</td>
 </tr>
 <tr>
 <td>SAP S/4HANA</td>
 <td>Payload not JSON; every <code>4xx</code> on the write except <code>401</code>, <code>403</code> and <code>429</code></td>
-<td><code>5xx</code>, <code>429</code>, network error, token failure; any other non-<code>2xx</code> on the CSRF token fetch, or an answer to it with no <code>X-CSRF-Token</code>; a write still answered <code>403</code> with <code>X-CSRF-Token: Required</code> after the one re-fetch (often no session affinity in front of the SAP servers); a request that cannot be built; a refused address; a throttling <code>401</code>/<code>403</code> (as for HTTP), after its wait. At once: any other <code>401</code>/<code>403</code>, on the CSRF token fetch (a rejected login shows up here) or on the write; an incomplete node</td>
+<td><code>5xx</code>, <code>429</code>, network error, token failure; any other non-<code>2xx</code> on the CSRF token fetch, or an answer to it with no <code>X-CSRF-Token</code>; a write still answered <code>403</code> with <code>X-CSRF-Token: Required</code> after the one re-fetch (often no session affinity in front of the SAP servers); a request that cannot be built; a refused address; a throttling <code>401</code>/<code>403</code> (as for HTTP), after its wait. At once: any other <code>401</code>/<code>403</code>, on the CSRF token fetch (a rejected login shows up here) or on the write; an incomplete node; a second node of the same kind on the pipeline (nothing is sent to either)</td>
 </tr>
 </tbody>
 </table>

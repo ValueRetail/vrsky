@@ -1833,6 +1833,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#one-sitoo-destination-per-pipeline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One Sitoo destination per pipeline
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-base-url" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2719,6 +2730,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#one-sitoo-destination-per-pipeline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One Sitoo destination per pipeline
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-base-url" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2961,6 +2983,30 @@ retried after the wait it asks for, then goes to the DLQ.
 Other <code>4xx</code> answers (bad request or data) are permanent: the message is
 logged and dropped, not retried and not dead-lettered. So is a payload that is
 not JSON and a Sitoo webhook event notification (it is not a resource).</p>
+<h3 id="one-sitoo-destination-per-pipeline">One Sitoo destination per pipeline<a class="headerlink" href="#one-sitoo-destination-per-pipeline" title="Permanent link">&para;</a></h3>
+<p>A pipeline can have one Sitoo destination node. The Sitoo API creates
+records and mostly does not tell a repeat from a new one, so VRSky does not
+fan a message out to two Sitoo nodes: a retry after one of them failed
+could write it twice to the other (#945). To write to two Sitoo systems or
+resources, build a pipeline for each. Before #945 the second node silently
+got nothing.</p>
+<p>The builder flags a second Sitoo output on Deploy, and starting a pipeline
+with two is refused with the reason (<code>NodeConfigError</code>). A pipeline already
+running with two sends each message to the DLQ on its first attempt, with
+nothing written to either node and the reason in <code>X-Vrsky-Last-Error</code>.
+With a converter or filter in front of the Sitoo nodes, only the copy they
+would take goes to the DLQ. The source's raw copy is acked as usual, unless
+one of the nodes takes the source directly: then the raw copy is in the DLQ
+too. Stop the pipeline, remove the extra node, start it again, then retry the
+messages from the DLQ. If the node you kept sits behind the converter or
+filter, retry only the copies whose <code>_last_processed_by</code> names that converter
+or filter; a retried raw copy goes through it again and would write twice.</p>
+<p>A retry from the DLQ is published to the whole pipeline again, not to the
+Sitoo node alone. If the pipeline has other destinations as well (an HTTP
+node next to the two Sitoo nodes, say), they took the message the first time
+and get it a second time. Retry only if those targets can take a repeat.
+Otherwise discard the messages from the DLQ and send them to Sitoo through a
+pipeline whose only destination is the Sitoo node.</p>
 <h3 id="the-base-url">The base URL<a class="headerlink" href="#the-base-url" title="Permanent link">&para;</a></h3>
 <p>Every request carries the node's API ID and password, and <code>base_url</code> is set in
 the node, so the connector only calls addresses it can trust:</p>

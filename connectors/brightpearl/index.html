@@ -1947,6 +1947,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="As a destination (producer)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#one-brightpearl-destination-per-pipeline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One Brightpearl destination per pipeline
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2654,6 +2671,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="As a destination (producer)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#one-brightpearl-destination-per-pipeline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One Brightpearl destination per pipeline
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2785,6 +2819,31 @@ Other <code>4xx</code> answers and a payload that is not JSON are permanent: the
 is logged and dropped, not dead-lettered. A base URL
 the connector refuses (below) is retried like a network error, so those
 messages end in the DLQ and can be retried from there once the node is fixed.</p>
+<h3 id="one-brightpearl-destination-per-pipeline">One Brightpearl destination per pipeline<a class="headerlink" href="#one-brightpearl-destination-per-pipeline" title="Permanent link">&para;</a></h3>
+<p>A pipeline can have one Brightpearl destination node. The Brightpearl API creates
+records and mostly does not tell a repeat from a new one, so VRSky does not
+fan a message out to two Brightpearl nodes: a retry after one of them failed
+could write it twice to the other (#945). To write to two Brightpearl systems or
+resources, build a pipeline for each. Before #945 the second node silently
+got nothing.</p>
+<p>The builder flags a second Brightpearl output on Deploy, and starting a pipeline
+with two is refused with the reason (<code>NodeConfigError</code>). A pipeline already
+running with two sends each message to the DLQ on its first attempt, with
+nothing written to either node and the reason in <code>X-Vrsky-Last-Error</code>.
+With a converter or filter in front of the Brightpearl nodes, the DLQ also holds
+the source's raw copy of each message, because this destination does not yet
+tell the raw copy from the converted one (backlog 271). Retry only the
+messages whose envelope names the converter or filter in <code>_last_processed_by</code>
+and discard the rest: a retried raw copy goes through the converter again and
+reaches Brightpearl twice.
+Stop the pipeline, remove the extra node, start it again, then retry the
+messages from the DLQ.</p>
+<p>A retry from the DLQ is published to the whole pipeline again, not to the
+Brightpearl node alone. If the pipeline has other destinations as well (an HTTP
+node next to the two Brightpearl nodes, say), they took the message the first time
+and get it a second time. Retry only if those targets can take a repeat.
+Otherwise discard the messages from the DLQ and send them to Brightpearl through a
+pipeline whose only destination is the Brightpearl node.</p>
 <h2 id="the-base-url">The base URL<a class="headerlink" href="#the-base-url" title="Permanent link">&para;</a></h2>
 <p>Every request carries the node's staff token, and the URL it goes to comes
 from the node, so the connector only calls addresses it can trust (#667):</p>
