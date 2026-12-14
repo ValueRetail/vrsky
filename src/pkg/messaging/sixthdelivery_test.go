@@ -23,16 +23,27 @@ import (
 // with its own connection, stands in for the replica or the restarted pod
 // that gets the next delivery.
 
-// copyHookJS calls afterDLQCopy after a DLQ publish that the stream stored.
+// copyHookJS calls afterDLQCopy after a DLQ publish that the stream stored,
+// and answers the first loseAnswers DLQ publishes with a timeout although the
+// stream stored them (the PubAck lost on the way back).
 type copyHookJS struct {
 	nats.JetStreamContext
 	afterDLQCopy func()
+	loseAnswers  int32
+	dlqPublishes atomic.Int32
 }
 
 func (c *copyHookJS) PublishMsg(m *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	if !strings.HasPrefix(m.Subject, "vrsky.dlq.") {
+		return c.JetStreamContext.PublishMsg(m, opts...)
+	}
+	n := c.dlqPublishes.Add(1)
 	ack, err := c.JetStreamContext.PublishMsg(m, opts...)
-	if err == nil && strings.HasPrefix(m.Subject, "vrsky.dlq.") && c.afterDLQCopy != nil {
+	if err == nil && c.afterDLQCopy != nil {
 		c.afterDLQCopy()
+	}
+	if err == nil && n <= c.loseAnswers {
+		return nil, nats.ErrTimeout
 	}
 	return ack, err
 }
@@ -56,9 +67,11 @@ func TestSixthDeliveryOnlyDeadLetters(t *testing.T) {
 		kill, killAfterCopy bool
 		// dlqDown has the DLQ refuse every publish from the start;
 		// restoreOnPublish mends it 100 ms after that many publishes (0:
-		// never).
+		// never). loseAnswers: the first that many DLQ publishes are stored
+		// but answered with a timeout.
 		dlqDown          bool
 		restoreOnPublish int32
+		loseAnswers      int32
 		// What must have happened once it has settled.
 		wantCalls     int32 // handler runs, A and B together
 		wantCopies    int
@@ -106,14 +119,28 @@ func TestSixthDeliveryOnlyDeadLetters(t *testing.T) {
 		},
 		{
 			// The sixth delivery publishes again with the same Msg-Id, and
-			// the DLQ's duplicate window drops it. Only the first copy is
-			// counted.
+			// the DLQ's duplicate window drops it. Worker A counted its copy;
+			// worker B cannot know that, so it counts the duplicate too: a
+			// double count, chosen over a copy nobody counts.
 			name:          "DLQ copy stored on the last attempt, its ack lost",
 			fail:          func(int) error { return errTargetDown },
 			killAfterCopy: true,
 			wantCalls:     MaxDeliveryAttempts,
 			wantCopies:    1,
 			wantPublishes: 2,
+			wantLastErr:   "target down",
+			wantMoved:     2,
+		},
+		{
+			// Every try on the fifth delivery is stored but times out, so
+			// that delivery counts nothing; the sixth gets a duplicate and
+			// must count it, or the copy is in the DLQ uncounted.
+			name:          "DLQ copies stored but timed out on the last attempt",
+			fail:          func(int) error { return errTargetDown },
+			loseAnswers:   DLQPublishAttempts,
+			wantCalls:     MaxDeliveryAttempts,
+			wantCopies:    1,
+			wantPublishes: DLQPublishAttempts + 1,
 			wantLastErr:   "target down",
 			wantMoved:     1,
 		},
@@ -182,7 +209,7 @@ func TestSixthDeliveryOnlyDeadLetters(t *testing.T) {
 			dead := make(chan struct{})
 			var killOnce sync.Once
 			killA := func() { killOnce.Do(func() { ncA.Close(); close(dead) }) }
-			hook := &copyHookJS{JetStreamContext: jsA}
+			hook := &copyHookJS{JetStreamContext: jsA, loseAnswers: tt.loseAnswers}
 			if tt.killAfterCopy {
 				hook.afterDLQCopy = killA
 			}
@@ -238,7 +265,8 @@ func TestSixthDeliveryOnlyDeadLetters(t *testing.T) {
 			// DLQ tries take 2.5 s per delivery when refused at once.
 			settled := func() bool {
 				if copies, _ := dlqCopiesIn(t, js, tenant, conn); copies >= max(tt.wantCopies, 1) {
-					return true
+					// Counted too: a copy can be stored before the tries end.
+					return testutil.ToFloat64(dlqCount.WithLabelValues(conn, durable))-movedBefore >= tt.wantMoved
 				}
 				if tt.wantGaveUp > 0 {
 					return testutil.ToFloat64(dlqPublishFailedCount.WithLabelValues(conn, durable)) > gaveUpBefore
@@ -310,6 +338,30 @@ func TestSixthDeliveryOnlyDeadLetters(t *testing.T) {
 				t.Errorf("the message is gone from %s: %v", MainStreamName, err)
 			}
 		})
+	}
+}
+
+// The process that counted a last attempt's copy does not count the
+// duplicate of the delivery after it, once; anything it has not counted, it
+// does not claim.
+func TestCountedIsTakenOnce(t *testing.T) {
+	s := &Subscriber{opts: SubscriberOpts{MaxAckPending: 2}}
+	if s.takeCounted(7) {
+		t.Fatal("seq 7 counted before anything was remembered")
+	}
+	s.rememberCounted(7)
+	if !s.takeCounted(7) {
+		t.Fatal("seq 7 not found after rememberCounted")
+	}
+	if s.takeCounted(7) {
+		t.Fatal("seq 7 taken twice")
+	}
+	// Full: a third entry is not kept, so its duplicate would be counted.
+	s.rememberCounted(1)
+	s.rememberCounted(2)
+	s.rememberCounted(3)
+	if s.takeCounted(3) {
+		t.Error("an entry past MaxAckPending was kept")
 	}
 }
 

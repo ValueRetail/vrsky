@@ -150,6 +150,13 @@ type Subscriber struct {
 	// lastMu guards it. Bounded: see rememberLastError.
 	lastMu   sync.Mutex
 	lastErrs map[uint64]lastError
+
+	// counted keeps, by stream sequence, the last attempts whose DLQ copy
+	// this process stored and counted in vrsky_dlq_messages_total, so that
+	// a delivery after one (its ack lost) does not count it again. Only this
+	// process knows, so a delivery on another replica counts it a second
+	// time. lastMu guards it too. Bounded: see rememberCounted.
+	counted map[uint64]time.Time
 }
 
 // lastError is a handler error remembered for the delivery after the last
@@ -922,6 +929,39 @@ func (s *Subscriber) takeLastError(seq uint64) error {
 	return e.err
 }
 
+// rememberCounted notes that this process counted the DLQ copy of seq on its
+// last attempt. An entry is useful for one DLQ duplicate window: after that
+// a later copy is stored, not a duplicate. At most MaxAckPending entries;
+// past that a delivery after the last attempt counts its duplicate again,
+// which errs towards counting.
+func (s *Subscriber) rememberCounted(seq uint64) {
+	now := time.Now()
+	s.lastMu.Lock()
+	defer s.lastMu.Unlock()
+	if s.counted == nil {
+		s.counted = map[uint64]time.Time{}
+	}
+	for k, at := range s.counted {
+		if now.Sub(at) > DLQDuplicateWindow {
+			delete(s.counted, k)
+		}
+	}
+	if len(s.counted) >= s.opts.MaxAckPending {
+		return
+	}
+	s.counted[seq] = now
+}
+
+// takeCounted reports, and forgets, whether this process counted the DLQ
+// copy of seq on its last attempt.
+func (s *Subscriber) takeCounted(seq uint64) bool {
+	s.lastMu.Lock()
+	defer s.lastMu.Unlock()
+	_, ok := s.counted[seq]
+	delete(s.counted, seq)
+	return ok
+}
+
 // deadLetter copies a message to the DLQ stream, with the last error in a
 // header, and then acks it. The heartbeat (stopHB stops it) runs until then,
 // so the message stays in flight on the server. It is called on the last
@@ -1007,19 +1047,23 @@ func (s *Subscriber) deadLetter(m *nats.Msg, meta *nats.MsgMetadata, err error, 
 			"last_error", safeurl.Detail(err), "error", pubErr)
 		return
 	}
-	if duplicate && afterLast {
-		// The DLQ held this message's copy already, most likely made on the
-		// last attempt, whose ack never reached the server (#832); that
-		// attempt counted it. (Another worker that gave up on the same
-		// message is the other way: the Msg-Id names no worker.) Elsewhere a
-		// duplicate is counted as before: it may be this attempt's own
-		// earlier try, stored with its answer lost.
+	if duplicate && afterLast && s.takeCounted(meta.Sequence.Stream) {
+		// The DLQ held this message's copy already, made and counted by this
+		// process on the last attempt, whose ack never reached the server
+		// (#832). Any other duplicate is counted: the last attempt's copy
+		// may have been stored with every answer lost (a timeout), so that
+		// attempt counted nothing, or it ran on another replica that this
+		// process cannot ask. A rare double count beats a copy that
+		// vrsky_dlq_messages_total, and so DLQGrowing, never sees.
 		s.opts.Logger.Info("Message already in the DLQ; acked without a second copy",
 			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
 			"stream_seq", meta.Sequence.Stream, "delivered", attempt,
 			"after_last_attempt", true)
 		_ = m.Ack()
 		return
+	}
+	if attempt == MaxDeliveryAttempts && !afterLast {
+		s.rememberCounted(meta.Sequence.Stream)
 	}
 	dlqCount.WithLabelValues(connID, s.opts.DurableName).Inc()
 	s.opts.Logger.Warn("Message moved to DLQ",
@@ -1028,6 +1072,7 @@ func (s *Subscriber) deadLetter(m *nats.Msg, meta *nats.MsgMetadata, err error, 
 		"delivered", attempt,
 		"dead_letter_now", attempt < MaxDeliveryAttempts,
 		"after_last_attempt", afterLast,
+		"already_in_dlq", duplicate,
 		"last_error", safeurl.Detail(err))
 	_ = m.Ack()
 }
