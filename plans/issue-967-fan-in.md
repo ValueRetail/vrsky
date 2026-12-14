@@ -31,6 +31,10 @@ So converters and filters have the bug as well: `c → fA → conv` plus
 
 ## Semantics chosen
 
+In one line: every node takes a copy from any of its incoming edges, and
+the six vendor destinations are refused (at start, in the builder, and by
+the worker) when they are fed through more than one branch.
+
 Two rules, by kind of node.
 
 **Converters, filters and the generic destinations** (HTTP, database, file,
@@ -135,6 +139,10 @@ the `_last_processed_by` stamp stay as they are.
 ## How it is verified
 
 - `pkg/noderoute` table tests: every fan-in shape, plus the existing ones.
+- Per generic destination (Kafka, RabbitMQ, SFTP, cloud storage, Salesforce,
+  database, file): the loader builds the route from every incoming edge.
+  Backlog 272 asked for a route test per producer before moving it; these
+  had none.
 - Harness: HTTP producer with two converters into one node and with source
   plus converter into one node; Visma with fan-in directly and upstream.
 - Converter and filter: entry matching with two predecessors.
@@ -152,7 +160,10 @@ the `_last_processed_by` stamp stay as they are.
 - Count distinct accepted values, not edges, so two sources into one
   vendor node stay allowed.
 - The remote agent destination moves too; it had the same first-edge code.
-  Its permission model is untouched: only which copies an output takes.
+  The agent's allowed operations, folders and permission model are
+  untouched: only which copies an output takes changes (`eligible` in
+  `cmd/remote-agent/output.go`, the route in `parseRemoteNodes`), plus the
+  session fingerprint, which now carries the route string.
 - The refusal reuses `noderoute.SeveralNodes` (error + routes) so a vendor's
   `Deliver` acks a copy the node would not take, as with two nodes.
 - An edge with an empty source is ignored; the validator refuses such an
