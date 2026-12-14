@@ -85,8 +85,15 @@ func (p *Publisher) Publish(ctx context.Context, tenantID, connectionID, msgID s
 // when MaxDeliver is exhausted, and by the Management API retry/discard
 // handlers.
 func (p *Publisher) PublishToDLQ(ctx context.Context, tenantID, connectionID, msgID string, body []byte, headers nats.Header) error {
+	_, err := p.publishToDLQ(ctx, tenantID, connectionID, msgID, body, headers)
+	return err
+}
+
+// publishToDLQ is PublishToDLQ that also says whether the DLQ already held a
+// message with this msgID inside its duplicate window, and so stored nothing.
+func (p *Publisher) publishToDLQ(ctx context.Context, tenantID, connectionID, msgID string, body []byte, headers nats.Header) (duplicate bool, err error) {
 	if err := p.ensure(); err != nil {
-		return err
+		return false, err
 	}
 	subj := DLQSubject(tenantID, connectionID)
 	msg := &nats.Msg{Subject: subj, Data: body, Header: headers}
@@ -96,10 +103,11 @@ func (p *Publisher) PublishToDLQ(ctx context.Context, tenantID, connectionID, ms
 		}
 		msg.Header.Set(nats.MsgIdHdr, msgID)
 	}
-	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
-		return fmt.Errorf("js.PublishMsg dlq %s: %w", subj, err)
+	ack, err := p.js.PublishMsg(msg, nats.Context(ctx))
+	if err != nil {
+		return false, fmt.Errorf("js.PublishMsg dlq %s: %w", subj, err)
 	}
-	return nil
+	return ack != nil && ack.Duplicate, nil
 }
 
 func (p *Publisher) ensure() error {

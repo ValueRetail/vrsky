@@ -694,8 +694,8 @@ func TestNonAckWaitFieldsReconcile(t *testing.T) {
 		t.Fatalf("MaxAckPending = %d after change, want 64 — the new value was silently ignored",
 			ci.Config.MaxAckPending)
 	}
-	if ci.Config.MaxDeliver != MaxDeliveryAttempts {
-		t.Fatalf("MaxDeliver = %d, want %d", ci.Config.MaxDeliver, MaxDeliveryAttempts)
+	if ci.Config.MaxDeliver != ConsumerMaxDeliver {
+		t.Fatalf("MaxDeliver = %d, want %d", ci.Config.MaxDeliver, ConsumerMaxDeliver)
 	}
 }
 

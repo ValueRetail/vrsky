@@ -1,6 +1,7 @@
 package sdk_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,18 +14,22 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/sdk"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
 
-// #811: what happens to a message whose fifth and last delivery fails, when
+// #811: what happens to a message whose fifth and last attempt fails, when
 // copying it to the DLQ fails too, or when the handler panics on it.
 //
 // nats-server makes no delivery past MaxDeliver: a message NAK'd on its last
 // delivery is dropped from the durable's pending set on the next pull
 // (getNextMsg, dc > maxdc), and one left unacked when its ack wait runs out
-// (checkPending → hasMaxDeliveries). Before the fix the subscriber NAK'd in
-// both cases, so the message was in neither the durable nor the DLQ: it sat
-// in VRSKY_DATA, which nothing reads by sequence, until it aged out.
+// (checkPending → hasMaxDeliveries). Before #811 the subscriber NAK'd on the
+// fifth delivery, MaxDeliver then, so the message was in neither the durable
+// nor the DLQ: it sat in VRSKY_DATA, which nothing reads by sequence, until
+// it aged out. Since #832 MaxDeliver is one higher: a fifth attempt whose
+// copy failed is left unacked and comes back once more, and that sixth
+// delivery runs no handler, it only tries the DLQ again.
 //
 // The DLQ is broken by lowering VRSKY_DLQ's MaxMsgSize, which makes
 // JetStream refuse the publish at once. EnsureStreams does not compare that
@@ -42,11 +47,13 @@ func TestProducer_LastDeliveryReachesTheDLQ(t *testing.T) {
 		// fail answers delivery n (from 1).
 		fail func(n int) error
 		// dlqDown breaks the DLQ before the message is published, and
-		// restoreAfter mends it that long after the first refused DLQ
-		// publish (0: never). The second try comes 500 ms after the first,
-		// so 100 ms leaves a wide margin on both sides.
+		// restoreAfter mends it that long after refused DLQ publish
+		// restoreOn (0: never). The second try comes 500 ms after the
+		// first, and the sixth delivery 600 ms after the third try, so
+		// 100 ms leaves a wide margin on both sides.
 		dlqDown      bool
 		restoreAfter time.Duration
+		restoreOn    int32
 		wantInDLQ    bool
 		wantLastErr  string // substring of X-Vrsky-Last-Error
 		// wantPublishes is how many DLQ publishes the subscriber makes.
@@ -90,16 +97,41 @@ func TestProducer_LastDeliveryReachesTheDLQ(t *testing.T) {
 			fail:          func(int) error { return errTarget },
 			dlqDown:       true,
 			restoreAfter:  100 * ms,
+			restoreOn:     1,
 			wantInDLQ:     true,
 			wantLastErr:   "target down",
 			wantPublishes: 2,
 		},
 		{
+			// #832: before, the message was lost here. The sixth delivery
+			// copies it, with the error of the fifth attempt.
+			name:          "DLQ refuses on the last attempt, back for the sixth delivery",
+			fail:          func(int) error { return errTarget },
+			dlqDown:       true,
+			restoreAfter:  100 * ms,
+			restoreOn:     messaging.DLQPublishAttempts,
+			wantInDLQ:     true,
+			wantLastErr:   "target down",
+			wantPublishes: messaging.DLQPublishAttempts + 1,
+		},
+		{
+			name:          "panic and the DLQ refuses on the last attempt only",
+			fail:          func(int) error { panic("connector bug") },
+			dlqDown:       true,
+			restoreAfter:  100 * ms,
+			restoreOn:     messaging.DLQPublishAttempts,
+			wantInDLQ:     true,
+			wantLastErr:   "handler panicked: connector bug",
+			wantPublishes: messaging.DLQPublishAttempts + 1,
+		},
+		{
+			// Three tries on the fifth delivery and three on the sixth,
+			// then it is given up on, logged and counted once.
 			name:          "DLQ refuses throughout",
 			fail:          func(int) error { return errTarget },
 			dlqDown:       true,
 			wantInDLQ:     false,
-			wantPublishes: messaging.DLQPublishAttempts,
+			wantPublishes: 2 * messaging.DLQPublishAttempts,
 			wantGaveUp:    true,
 		},
 		{
@@ -107,7 +139,7 @@ func TestProducer_LastDeliveryReachesTheDLQ(t *testing.T) {
 			fail:          func(int) error { panic("connector bug") },
 			dlqDown:       true,
 			wantInDLQ:     false,
-			wantPublishes: messaging.DLQPublishAttempts,
+			wantPublishes: 2 * messaging.DLQPublishAttempts,
 			wantGaveUp:    true,
 		},
 	}
@@ -135,7 +167,7 @@ func TestProducer_LastDeliveryReachesTheDLQ(t *testing.T) {
 			}
 			var publishes atomic.Int32
 			sub, err := h.NATS().Subscribe("vrsky.dlq.tenant-a.>", func(*nats.Msg) {
-				if publishes.Add(1) == 1 && tt.dlqDown && tt.restoreAfter > 0 {
+				if publishes.Add(1) == tt.restoreOn && tt.dlqDown && tt.restoreAfter > 0 {
 					time.AfterFunc(tt.restoreAfter, func() {
 						setDLQMaxMsgSize(t, js, -1)
 						restored.Store(true)
@@ -157,8 +189,9 @@ func TestProducer_LastDeliveryReachesTheDLQ(t *testing.T) {
 			h.Publish(t, env)
 
 			// Five attempts take about a second; the DLQ retries up to a few
-			// more. Then give the ack wait time to run out, and the server
-			// time to show a sixth delivery if it were ever going to.
+			// more on the fifth delivery and again on the sixth. Then give
+			// the ack wait time to run out, and the server time to show a
+			// seventh delivery if it were ever going to.
 			deadline := time.Now().Add(20 * time.Second)
 			for attempts.Load() < messaging.MaxDeliveryAttempts && time.Now().Before(deadline) {
 				time.Sleep(20 * ms)
@@ -166,15 +199,16 @@ func TestProducer_LastDeliveryReachesTheDLQ(t *testing.T) {
 			if n := attempts.Load(); n < messaging.MaxDeliveryAttempts {
 				t.Fatalf("delivered %d times within 20 s, want %d", n, messaging.MaxDeliveryAttempts)
 			}
-			settle := time.Unix(0, lastAt.Load()).Add(messaging.DLQPublishTimeout + 5*time.Second)
+			settle := time.Unix(0, lastAt.Load()).Add(2*messaging.DLQPublishTimeout + 8*time.Second)
 			for time.Now().Before(settle) && !done(tt.wantGaveUp, gaveUpBefore, durable, t, js, tt.wantInDLQ) {
 				time.Sleep(50 * ms)
 			}
 			if tt.wantGaveUp {
-				// Given up on, the message is left unacked, not NAK'd: the
-				// durable still counts it until its ack wait (600 ms here,
-				// from the last heartbeat) runs out. A NAK would have it
-				// dropped on the next pull, within a poll.
+				// Given up on, on the sixth delivery, the message is left
+				// unacked, not NAK'd: the durable still counts it until its
+				// ack wait (600 ms here, from the last heartbeat) runs out.
+				// A NAK would have it dropped on the next pull, within a
+				// poll.
 				if ci, err := js.ConsumerInfo(messaging.MainStreamName, durable); err != nil {
 					t.Errorf("consumer info: %v", err)
 				} else if ci.NumAckPending != 1 {
@@ -183,8 +217,9 @@ func TestProducer_LastDeliveryReachesTheDLQ(t *testing.T) {
 			}
 			time.Sleep(backoff[len(backoff)-1] + 500*ms)
 
+			// The sixth delivery, when there is one, does not run Deliver.
 			if n := attempts.Load(); n != messaging.MaxDeliveryAttempts {
-				t.Errorf("delivered %d times, want %d", n, messaging.MaxDeliveryAttempts)
+				t.Errorf("Deliver ran %d times, want %d", n, messaging.MaxDeliveryAttempts)
 			}
 			if tt.restoreAfter > 0 && !restored.Load() {
 				t.Fatal("the DLQ was never restored")
@@ -201,6 +236,9 @@ func TestProducer_LastDeliveryReachesTheDLQ(t *testing.T) {
 				}
 				if got, err := envelope.Unmarshal(last.Data); err != nil || got.ID != env.ID {
 					t.Errorf("the DLQ copy is not envelope %s (%v)", env.ID, err)
+				}
+				if got := last.Header.Get("X-Vrsky-Delivered"); got != fmt.Sprint(messaging.MaxDeliveryAttempts) {
+					t.Errorf("X-Vrsky-Delivered = %q, want %d", got, messaging.MaxDeliveryAttempts)
 				}
 			} else if copies != 0 {
 				t.Errorf("%d copies in the DLQ, want none (it refused them)", copies)
@@ -315,4 +353,135 @@ func dlqPublishFailed(t *testing.T, worker string) float64 {
 		}
 	}
 	return sum
+}
+
+// #832, through the SDK runner: a worker killed during the fifth attempt
+// (its connection closes; no heartbeat, ack or NAK follows) used to lose the
+// message when the ack wait ran out, since nats-server makes no delivery past
+// MaxDeliver. With MaxDeliver one higher, the next worker on the durable gets
+// a sixth delivery, does not run Deliver, and copies the message to the DLQ,
+// once, saying the fifth attempt did not finish.
+func TestProducer_KilledOnTheLastAttemptReachesTheDLQ(t *testing.T) {
+	ms := time.Millisecond
+	backoff := []time.Duration{100 * ms, 100 * ms, 100 * ms, 600 * ms}
+	const durable = "test-producer-killed-on-last"
+	nc, js, cleanup := harness.StartEmbeddedJetStream(t)
+	defer cleanup()
+	if err := messaging.EnsureStreams(js); err != nil {
+		t.Fatalf("ensure streams: %v", err)
+	}
+	var copies atomic.Int32
+	var firstCopy atomic.Pointer[nats.Msg]
+	dlqSub, err := nc.Subscribe("vrsky.dlq.>", func(m *nats.Msg) {
+		if copies.Add(1) == 1 {
+			firstCopy.Store(m)
+		}
+	})
+	if err != nil {
+		t.Fatalf("subscribe dlq: %v", err)
+	}
+	defer func() { _ = dlqSub.Unsubscribe() }()
+
+	run := func(conn *nats.Conn, p *failingProducer) func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- sdk.RunProducer(ctx, durable, p, sdk.WithNATSConn(conn), sdk.WithoutHealthServer(),
+				sdk.WithDispatchBackoff(backoff...))
+		}()
+		return func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Error("a worker did not stop within 10 s")
+			}
+		}
+	}
+
+	// Worker A dies on its fifth attempt.
+	ncA, err := nats.Connect(nc.ConnectedUrl())
+	if err != nil {
+		t.Fatalf("connect A: %v", err)
+	}
+	defer ncA.Close()
+	var attempts atomic.Int32
+	dead, release := make(chan struct{}), make(chan struct{})
+	stopA := run(ncA, &failingProducer{fail: func(string) error {
+		if attempts.Add(1) == messaging.MaxDeliveryAttempts {
+			ncA.Close()
+			close(dead)
+			<-release // frozen; whatever it answers goes nowhere
+			return nil
+		}
+		return errTarget
+	}})
+	defer stopA()
+	defer close(release) // runs before stopA
+
+	time.Sleep(150 * ms) // let the durable register, as the harness does
+	env := envelope.New()
+	env.TenantID, env.IntegrationID = "tenant-a", "conn-a"
+	env.Payload = []byte(`{"n":1}`)
+	body, err := envelope.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := messaging.NewPublisher(js).Publish(context.Background(), env.TenantID, env.IntegrationID, env.ID, body); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	select {
+	case <-dead:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("worker A never reached its fifth attempt (%d)", attempts.Load())
+	}
+
+	// Worker B: the other replica, or A's pod restarted.
+	ncB, err := nats.Connect(nc.ConnectedUrl())
+	if err != nil {
+		t.Fatalf("connect B: %v", err)
+	}
+	defer ncB.Close()
+	var bCalls atomic.Int32
+	stopB := run(ncB, &failingProducer{fail: func(string) error {
+		bCalls.Add(1)
+		return errTarget
+	}})
+	defer stopB()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for copies.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * ms)
+	}
+	time.Sleep(backoff[len(backoff)-1] + 700*ms) // room for a second copy
+	if n := copies.Load(); n != 1 {
+		t.Fatalf("%d DLQ publishes, want 1 (%s)", n, whereIsIt(js, durable))
+	}
+	if n, _ := dlqCopies(t, js, "tenant-a", "conn-a"); n != 1 {
+		t.Errorf("%d copies in the DLQ, want 1", n)
+	}
+	m := firstCopy.Load()
+	if got, err := envelope.Unmarshal(m.Data); err != nil || got.ID != env.ID {
+		t.Errorf("the DLQ copy is not envelope %s (%v)", env.ID, err)
+	}
+	if got := m.Header.Get("X-Vrsky-Delivered"); got != fmt.Sprint(messaging.MaxDeliveryAttempts) {
+		t.Errorf("X-Vrsky-Delivered = %q, want %d", got, messaging.MaxDeliveryAttempts)
+	}
+	if got := m.Header.Get("X-Vrsky-Last-Error"); got != messaging.ErrLastAttemptUnfinished.Error() {
+		t.Errorf("X-Vrsky-Last-Error = %q, want %q", got, messaging.ErrLastAttemptUnfinished)
+	}
+	if got := m.Header.Get("X-Vrsky-Worker"); got != durable {
+		t.Errorf("X-Vrsky-Worker = %q, want %s", got, durable)
+	}
+	if n := bCalls.Load(); n != 0 {
+		t.Errorf("worker B ran Deliver %d times on the sixth delivery, want 0", n)
+	}
+	if n := attempts.Load(); n != messaging.MaxDeliveryAttempts {
+		t.Errorf("worker A ran Deliver %d times, want %d", n, messaging.MaxDeliveryAttempts)
+	}
+	if ci, err := js.ConsumerInfo(messaging.MainStreamName, durable); err != nil {
+		t.Errorf("consumer info: %v", err)
+	} else if ci.NumAckPending != 0 {
+		t.Errorf("the durable still has %d unacked, want 0", ci.NumAckPending)
+	}
 }
