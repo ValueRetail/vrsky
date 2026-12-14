@@ -425,7 +425,7 @@ Four things apply to every destination in the table:
   schedule (about 2.5 minutes) leaves the messages that were in flight in the
   DLQ; retry them once the database is back. Every destination's worker
   gives up on the same message, and their copies collapse into one DLQ entry
-  only within the DLQ's 2-minute duplicate window; a worker that falls
+  only within the DLQ's 10-minute duplicate window; a worker that falls
   further behind writes its own. Several entries with the same envelope id
   are one message: retry only one of them, since a retry goes to every
   destination again. The `X-Vrsky-Worker` header says which worker gave up.
@@ -440,23 +440,42 @@ Four things apply to every destination in the table:
 
 On a message's fifth and last attempt the worker copies it to the DLQ. If
 that copy fails, it tries twice more (after 500 ms and 2 s). If all three
-fail (#811):
+fail, or the worker is killed or loses its connection during the fifth
+attempt, the message comes back once more about two minutes later (#832).
+That sixth delivery does not deliver anything: it only tries the DLQ copy
+again, three times. The worker logs for the first round:
+
+- `Could not copy the message to the DLQ; it is left unacked and comes back
+  once more, only to be copied to the DLQ` at warn level. Nothing to do
+  yet.
+
+Its DLQ entry says `X-Vrsky-Delivered: 5` like any other. When the fifth
+attempt's worker stopped, or another replica handled the sixth delivery,
+the entry's error is `the last delivery attempt did not finish (the worker
+stopped, or could not reach the dead-letter queue); it may or may not have
+reached the target`. Before you retry such an entry, check the target: a
+worker killed after delivering but before acking leaves the same entry.
+
+If the copy fails on the sixth delivery too (#811):
 
 - The worker logs `Could not copy the message to the DLQ; it is left unacked
   and stays only in VRSKY_DATA` at error level, with `tenant_id`,
   `connection_id`, `durable`, `stream_seq`, `last_error` (why the delivery
   failed) and `error` (why the DLQ copy failed).
-- `vrsky_dlq_publish_failed_total{pipeline_id, worker}` goes up. No alert
-  is wired to it yet.
+- `vrsky_dlq_publish_failed_total{pipeline_id, worker}` goes up, once per
+  message. No alert is wired to it yet.
 - The message is not retried again: NATS never delivers a message to the
-  same worker more than five times. Usually it is not in the DLQ view
+  same worker more than six times. Usually it is not in the DLQ view
   either (but see below).
+
+A worker killed during the sixth delivery as well leaves no log line, only
+NATS's `MAX_DELIVERIES` advisory for that stream sequence.
 
 A message sent to the DLQ on an earlier attempt, because its error is one
 that goes there at once (#825), is not stranded when the copy fails: the
 worker logs `Could not copy the message to the DLQ; retrying the delivery`,
 the message is retried on the usual backoff, and the next attempt tries the
-DLQ again. Only a failed copy on the fifth attempt ends as below.
+DLQ again.
 
 The payload is still in the `VRSKY_DATA` stream at that sequence, for up to
 72 hours (less if the stream hits its size cap). There is no button for it
@@ -475,6 +494,20 @@ entry.
 
 A failing DLQ copy usually means JetStream itself is unwell (a restart, a
 full disk): check the NATS pod and its logs first.
+
+### After the #832 deploy
+
+No step is needed. Each worker raises its durable's `MaxDeliver` from 5 to 6
+in place when it starts (logged as `reconciled durable consumer config` with
+`changed=[max_deliver]`), keeping its position, and the first service to
+start raises `VRSKY_DLQ`'s duplicate window from 2 to 10 minutes. To check,
+read-only, from a nats-box pod: `nats consumer info VRSKY_DATA <durable>`
+shows `Maximum Deliveries: 6`, and `nats stream info VRSKY_DLQ` shows
+`Duplicate Window: 10m0s`. A durable whose worker has not started since
+(an agent's output durable while the agent is offline, say) keeps 5 until
+it does; nothing is delivered on it meanwhile. During the rollout a pod
+still on the old code can get a sixth delivery and run Deliver on it once
+more.
 
 ## The File Output panel says "Load failed", or shows no files
 
