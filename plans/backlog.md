@@ -2086,7 +2086,7 @@ Last updated 2026-10-28.
     same, with a harness test per producer. Found in the review of #945.
     Now issue #965.
 
-272. **Nine destinations still carry their own copy of the route rule.** The
+272. ~~**Nine destinations still carry their own copy of the route rule.**~~ (#967) The
     HTTP, database and file destinations (`main.go`) and the Kafka,
     RabbitMQ, SFTP, cloud-storage, Salesforce and Bifrost catalogue ones
     (`service.go`) each work out the predecessor from `connections.edges`
@@ -2094,7 +2094,7 @@ Last updated 2026-10-28.
     destinations onto `src/pkg/noderoute`; moving these too would leave one
     rule to fix if it ever changes. A refactor with no behaviour change,
     so check first that each producer has a test for the route before moving
-    it. Found in #965.
+    it. Found in #965. Now issue #967.
 
 273. **Decide whether a 401 to a catalogue report goes to the DLQ at once.**
     Retailhero's merged contract ("Reports (#3946)") calls 401
@@ -2112,6 +2112,16 @@ Last updated 2026-10-28.
     duplicate window drops the message without a sound
     (`src/cmd/bifrost-catalogue-producer/report_stub_test.go`). #968's test
     works around it. Number the ids by seq, or take a prefix. Found in #968.
+
+275. **With two sources in a pipeline, every node fed by a source takes both
+    sources' copies.** A source leaves `_last_processed_by` empty, so the route
+    rule (`src/pkg/noderoute`) can't tell one source's copy from another's:
+    with `c1 → p1` and `c2 → conv → p2`, p1 also writes c2's raw messages,
+    and conv converts c1's. Older than #967, which kept the rule as it is
+    for sources and counts two sources straight into a node as one branch.
+    A fix would have sources stamp their own node id (or the envelope carry
+    it) and the rule match it; check what the consumers and the SDK set
+    first. Found in #967.
 
 ## Human
 

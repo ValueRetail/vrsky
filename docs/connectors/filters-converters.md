@@ -12,6 +12,14 @@ consumer  ──►  filter  ──►  converter  ──►  producer
 You can chain several of them, and order matters: each node receives the
 output of the previous one.
 
+A filter or converter with several arrows into it processes what comes down
+each of them, once per arrow (#967): with two filters in front of a converter,
+a message that passes both is converted twice. Before, only the first arrow in
+the pipeline's edge list counted. The vendor outputs that write to one node
+(Sitoo, Front Systems, Visma, Brightpearl, Business Central, SAP S/4HANA) don't
+take a merge anywhere above them; see
+[Building a pipeline](../guide/building-a-pipeline.md#2-connect-the-nodes).
+
 ## Filter node
 
 A filter node (`type: filter`) decides, per message, whether to keep or drop
