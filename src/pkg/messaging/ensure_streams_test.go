@@ -28,15 +28,16 @@ func wantMainConfig() nats.StreamConfig {
 }
 
 // wantDLQConfig is the VRSKY_DLQ config EnsureStreams asks for. It leaves
-// max bytes, max msgs, discard and the duplicates window unset, so the server
-// fills in -1, -1, old and 2m.
+// max bytes, max msgs and discard unset, so the server fills in -1, -1 and
+// old. The duplicates window is set (DLQDuplicateWindow, #832).
 func wantDLQConfig() nats.StreamConfig {
 	return nats.StreamConfig{
-		Name:      DLQStreamName,
-		Subjects:  []string{DLQSubjectAll},
-		Retention: nats.LimitsPolicy,
-		Storage:   nats.FileStorage,
-		MaxAge:    DLQRetention,
+		Name:       DLQStreamName,
+		Subjects:   []string{DLQSubjectAll},
+		Retention:  nats.LimitsPolicy,
+		Storage:    nats.FileStorage,
+		MaxAge:     DLQRetention,
+		Duplicates: DLQDuplicateWindow,
 	}
 }
 
@@ -244,6 +245,8 @@ func TestEnsureStreams_ChangedFieldIsUpdated(t *testing.T) {
 		{"dlq max msgs set by hand", DLQStreamName, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }},
 		{"dlq discard set by hand", DLQStreamName, func(c *nats.StreamConfig) { c.Discard = nats.DiscardNew }},
 		{"dlq duplicates set by hand", DLQStreamName, func(c *nats.StreamConfig) { c.Duplicates = time.Minute }},
+		// A DLQ made before #832, with the server's 2-minute default.
+		{"dlq duplicates at the old default", DLQStreamName, func(c *nats.StreamConfig) { c.Duplicates = 0 }},
 		{"dlq subjects", DLQStreamName, func(c *nats.StreamConfig) {
 			c.Subjects = []string{DLQSubjectAll, "vrsky.dlq-legacy.>"}
 		}},
@@ -270,8 +273,8 @@ func TestEnsureStreams_ChangedFieldIsUpdated(t *testing.T) {
 			assertWantedConfig(t, got, wantConfig(t, tt.stream))
 			if tt.stream == DLQStreamName {
 				if got.MaxBytes != -1 || got.MaxMsgs != -1 || got.Discard != nats.DiscardOld ||
-					got.Duplicates != 2*time.Minute {
-					t.Errorf("dlq server defaults not restored: max bytes %d, max msgs %d, discard %v, duplicates %v",
+					got.Duplicates != DLQDuplicateWindow {
+					t.Errorf("dlq config not restored: max bytes %d, max msgs %d, discard %v, duplicates %v",
 						got.MaxBytes, got.MaxMsgs, got.Discard, got.Duplicates)
 				}
 			}
