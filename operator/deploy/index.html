@@ -902,6 +902,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="While the cluster is parked">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-core-service-is-not-running" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A core service is not running
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2653,6 +2670,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="While the cluster is parked">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-core-service-is-not-running" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A core service is not running
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2914,11 +2948,47 @@ reads the digest every container actually runs
 <code>:latest</code> (<code>drift.sh</code>), and when anything differs dispatches Catch up
 itself, with the fleet restart only when a connector drifted. A core
 service (management-api, ui, data-filter, data-converter, alert-responder)
-with no running pod counts as drift too and shows as <code>not-running</code> in the
-summary. The run's summary lists the drifted services; a clean run says
-"production is at main". It writes nothing else. GitHub pauses scheduled
-workflows after sixty days without a commit, which this repository has
-never gone.</p>
+with no running pod shows as <code>not-running</code> in the summary (see <em>A core
+service is not running</em> below). The run's summary lists the drifted
+services; a clean run says "production is at main". It writes nothing
+else. GitHub pauses scheduled workflows after sixty days without a commit,
+which this repository has never gone.</p>
+<h3 id="a-core-service-is-not-running">A core service is not running<a class="headerlink" href="#a-core-service-is-not-running" title="Permanent link">&para;</a></h3>
+<p>When a core service has no running pod, the check looks again five
+minutes later. If it is still missing, the run goes <strong>red</strong> with <em>Core
+service not running</em> and the CI failure alert opens its issue. Every red
+run adds a comment there until the pod runs; a run while the cluster is
+parked is green and closes it.</p>
+<p>The same run also dispatches Catch up (connectors only when a connector
+drifted), but only if no Catch up has started in the last six hours.
+Catch up fixes two of the common causes by itself: pods still pulling
+their images after a start (the node has an ephemeral OS disk, so every
+image is pulled again after <code>az aks start</code>), and a stale <code>acr-pull</code> copy
+in <code>vrsky-ui</code> after the registry password rotated (#497), which leaves the
+ui in <code>ImagePullBackOff</code>. If that Catch up didn't help, the check stays
+red without dispatching again until six hours have passed. Digest drift in
+the same run is dispatched as always. If a build started on main during
+the five minutes, nothing is dispatched: that build's deploy rolls main.</p>
+<p>To see why the pod isn't running, read-only, from a laptop with <code>az</code>
+signed in (the API server doesn't accept other addresses, see
+<a href="#how-the-job-reaches-azure">How the job reaches Azure</a>):</p>
+<div class="highlight"><pre><span></span><code>infrastructure/azure/in-cluster.sh<span class="w"> </span>infrastructure/azure<span class="w"> </span><span class="s2">"kubectl get pods -n vrsky-platform -o wide"</span><span class="w">   </span><span class="c1"># vrsky-ui for the ui</span>
+infrastructure/azure/in-cluster.sh<span class="w"> </span>infrastructure/azure<span class="w"> </span><span class="s2">"kubectl describe pod -n vrsky-platform &lt;pod&gt;"</span><span class="w"> </span><span class="c1"># Events</span>
+infrastructure/azure/in-cluster.sh<span class="w"> </span>infrastructure/azure<span class="w"> </span><span class="s2">"kubectl describe nodes"</span><span class="w">                       </span><span class="c1"># Allocated resources</span>
+infrastructure/azure/in-cluster.sh<span class="w"> </span>infrastructure/azure<span class="w"> </span><span class="s2">"kubectl top nodes"</span>
+</code></pre></div>
+<ul>
+<li><code>FailedScheduling</code> with <code>Insufficient cpu</code> (or memory): the requests on
+  the node add up to more than it has. Lower a request, scale something
+  down or add capacity. Catch up can't fix this.</li>
+<li><code>ImagePullBackOff</code> with <code>401</code> or <code>unauthorized</code>: the <code>acr-pull</code> copy is
+  stale. Catch up refreshes it before it rolls anything; run it by hand
+  if the check's own dispatch was more than six hours ago or didn't run.</li>
+<li><code>ImagePullBackOff</code> on a digest the registry no longer has: Catch up rolls
+  the service to the current <code>:latest</code>.</li>
+<li>Pulling, or <code>ContainerCreating</code>, shortly after a start: wait for the next
+  run.</li>
+</ul>
 <h2 id="rolling-back">Rolling back<a class="headerlink" href="#rolling-back" title="Permanent link">&para;</a></h2>
 <p>Revert the merge (<code>git revert</code>, open a PR, merge): the revert deploys like
 any other change. For a single service in a hurry, an operator can still run

@@ -2872,9 +2872,14 @@ kubectl<span class="w"> </span>logs<span class="w"> </span>-n<span class="w"> </
 <div class="highlight"><pre><span></span><code>az<span class="w"> </span>aks<span class="w"> </span>start<span class="w"> </span>-g<span class="w"> </span>vrsky-prod<span class="w"> </span>-n<span class="w"> </span>vrsky-prod
 </code></pre></div>
 <p>If anything merged to <code>main</code> while it was stopped, production is behind:
-the images were built, nothing was deployed. Within about half an hour the
-<strong>Drift check</strong> notices and runs Catch up by itself; to not wait, GitHub →
-Actions → <strong>Catch up</strong> → <em>Run workflow</em> rolls it to <code>main</code> now (see
+the images were built, nothing was deployed. The <strong>Production check</strong>
+notices on its next run and dispatches Catch up by itself. It is scheduled
+every half hour, but GitHub runs it far less often (two or three times a
+day in December 2026), so to not wait, GitHub → Actions → <strong>Catch up</strong> →
+<em>Run workflow</em> rolls it to <code>main</code> now (see <a href="../deploy/">Deploying</a>). The
+node pulls every image again after a start, so pods take a while to come
+up; a check that lands during that can go red once for a core service not
+running yet and dispatch Catch up (see <em>A core service is not running</em> in
 <a href="../deploy/">Deploying</a>).</p>
 <p>No <code>PipelineDown</code> card follows a start: the rule waits until the counters
 have a full hour of samples again. A polled source that is really dead
