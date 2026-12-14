@@ -309,10 +309,14 @@ nc.Subscribe("tenant-a.convert.*", processConversion)
 ### What a worker does with a message
 
 There is no state store: the attempt count is JetStream's own delivery count
-(`NumDelivered`) on the worker's durable consumer, which has
-`MaxDeliver: 5` and the backoff 1 s, 5 s, 30 s, 2 min
-(`messaging.DefaultBackoff`). `Subscriber.dispatch` in
-`pkg/messaging/subscriber.go` runs the handler and then:
+(`NumDelivered`) on the worker's durable consumer, which has the backoff
+1 s, 5 s, 30 s, 2 min (`messaging.DefaultBackoff`). The handler runs at most
+five times (`MaxDeliveryAttempts`). The durable's `MaxDeliver` is 6
+(`ConsumerMaxDeliver`, #832): the sixth delivery only happens when the fifth
+attempt ended without a DLQ copy, and it does not run the handler (see
+[When the DLQ copy fails](#when-the-dlq-copy-fails-811-832)).
+`Subscriber.dispatch` in `pkg/messaging/subscriber.go` runs the handler and
+then:
 
 ```
 handler returns nil                      → Ack
@@ -325,7 +329,11 @@ handler returns an error, delivery = 5   → copy to vrsky.dlq.<tenant>.pipeline
                                            with X-Vrsky-Last-Error, X-Vrsky-Delivered
                                            and X-Vrsky-Worker, then Ack
   the DLQ publish fails                  → tried 3 times in all (500 ms, then 2 s apart),
-                                           then left unacked, logged and counted
+                                           then left unacked: it comes back once more
+delivery 6 (the fifth attempt's copy     → no handler: the same DLQ copy, with the fifth
+  failed, or its worker stopped)           attempt's error if this worker has it
+                                           (X-Vrsky-Delivered: 5), then Ack
+  the DLQ publish fails                  → 3 tries, then left unacked, logged and counted
                                            (see "When the DLQ copy fails")
 the error asks to be dead-lettered now,  → the same DLQ copy on this delivery
   any delivery (sdk.DeadLetter)            (X-Vrsky-Delivered: n), then Ack
@@ -401,45 +409,91 @@ pods' delays run out. A durable-wide bound is #813; raising `MaxAckPending`
 or moving retries to a delay stream are the alternatives
 (`plans/issue-794-backoff-nak.md`).
 
-#### When the DLQ copy fails (#811)
+#### When the DLQ copy fails (#811, #832)
 
-nats-server makes no delivery past `MaxDeliver`. On the fifth delivery a
+nats-server makes no delivery past `MaxDeliver`. On the last delivery a
 NAK, delayed or not, and an ack wait that runs out all end the same way:
 the server drops the message from the durable's pending set and sends a
 `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES` advisory (`getNextMsg` and
-`checkPending` → `hasMaxDeliveries` in the 2.15.1 source). So the DLQ copy is
-the last chance. Until #811 a failed copy was followed by a NAK, and a panic
-on the fifth delivery took the retry path; both lost the message without a
-trace beyond a log line.
+`checkPending` → `hasMaxDeliveries` in the 2.15.1 source). Until #811 a
+failed copy on the fifth delivery was followed by a NAK, and a panic took
+the retry path; until #832 `MaxDeliver` was 5, so a fifth attempt that ended
+without a copy (the copy failed, or the worker was killed mid-attempt) lost
+the message without a trace beyond a log line.
 
-Now `Subscriber.deadLetter` (`pkg/messaging/subscriber.go`):
+So the durable's `MaxDeliver` is one higher than the attempts
+(`ConsumerMaxDeliver` = 6). A fifth delivery that ends in an ack the server
+receives, a copy made or not, never comes back. `m.Ack()` is fire-and-forget,
+so an ack lost on the way counts as no ack. The sixth comes only after a
+fifth attempt that left the message unacked: its copy failed, or its worker
+stopped (killed, OOM-killed, a lost connection) before the server had its
+ack.
+
+`Subscriber.deadLetter` (`pkg/messaging/subscriber.go`):
 
 - Tries the copy up to `messaging.DLQPublishAttempts` (3) times, 500 ms and
   then 2 s apart, each try bounded by `DLQPublishTimeout` (2 s). The
   heartbeat keeps the message in flight meanwhile. The copy's `Msg-Id` is
-  `<stream>-<sequence>`, so a try that was stored but whose answer got lost
-  does not make a second copy (the DLQ's 2-minute duplicate window). The
+  `<stream>-<sequence>`, and `VRSKY_DLQ` has a 10-minute duplicate window
+  (`DLQDuplicateWindow`), so a try that was stored but whose answer got lost
+  does not make a second copy, and neither does the sixth delivery after a
+  copy whose ack was lost. The window has to outlast the fifth delivery's
+  ack wait (2 min, the last backoff step) plus the time until a worker of
+  that durable fetches again; the server default, 2 minutes, did not. Ten
+  minutes covers a pod restart, CrashLoopBackOff's 5-minute cap included.
+  It does not cover a parked cluster (`az aks stop`, 16:00–07:00): a worker
+  killed between its copy and its ack when the cluster stops gets the sixth
+  delivery hours later, past the window, and that makes a second DLQ copy
+  with the same `Nats-Msg-Id`. Nothing is lost; retry only one of the two.
+  The
   subscriber's Publisher counts the streams as ensured by `Subscribe`, so a
   try is one publish, with no stream probe first; a Publisher whose ensure
   failed tries it again on the next publish. The message's connection (or,
   on a serial subscriber, the whole loop) is held for this: 2.5 s when the
   DLQ refuses at once, about 8.5 s at worst, inside the SDK runner's 30 s
   shutdown grace.
-- If every try fails, leaves the message unacked (no NAK, no term: neither
-  would keep it, and an ack or term would say it was handled). It logs
-  `Could not copy the message to the DLQ; it is left unacked and stays only
-  in VRSKY_DATA` at error level with `stream_seq`, tenant, connection,
-  worker, the last handler error and the DLQ error, and counts it in
-  `vrsky_dlq_publish_failed_total{pipeline_id, worker}`. When its ack wait
-  runs out the server drops it from the durable.
+- On the fifth delivery, if every try fails, it leaves the message unacked
+  (no NAK, no term), keeps the handler error in memory by stream sequence,
+  and logs `Could not copy the message to the DLQ; it is left unacked and
+  comes back once more, only to be copied to the DLQ` at warn level. One
+  ack wait later (2 min, from the last heartbeat) the server delivers it a
+  sixth time.
+- The sixth delivery runs no handler. It is not counted as an attempt or a
+  redelivery, and its copy says `X-Vrsky-Delivered: 5`. Its
+  `X-Vrsky-Last-Error` is the fifth attempt's error when the same worker
+  process kept it; otherwise (a killed worker, another replica)
+  `the last delivery attempt did not finish (the worker stopped, or could
+  not reach the dead-letter queue); it may or may not have reached the
+  target` (`messaging.ErrLastAttemptUnfinished`). A worker killed after its
+  handler succeeded but before the ack is in that second group: the target
+  got the message, and the DLQ entry says it may have. When the DLQ already
+  held the copy, nothing new is stored. The worker still counts it in
+  `vrsky_dlq_messages_total`, unless the same process counted that copy on
+  the fifth attempt (then it logs `Message already in the DLQ; acked
+  without a second copy`): the fifth attempt's tries may all have timed out
+  with the copy stored, so nothing counted it, and a copy `DLQGrowing`
+  never sees is worse than one counted twice.
+- On the sixth delivery, if every try fails, it leaves the message
+  unacked. It logs `Could not copy the message to the DLQ; it is left
+  unacked and stays only in VRSKY_DATA` at error level with `stream_seq`,
+  tenant, connection, worker, the last handler error and the DLQ error, and
+  counts it in `vrsky_dlq_publish_failed_total{pipeline_id, worker}`. When
+  its ack wait runs out the server drops it from the durable.
 
 The message is then only in `VRSKY_DATA`, at the logged sequence, until the
 stream's 72 h age limit or its size caps remove it. Recovering it is by hand
 (see the [operator guide](operator/troubleshooting.md#a-message-that-could-not-be-dead-lettered)).
-A worker killed during its fifth attempt loses the message the same way and
-leaves only the advisory. Making either case recover on its own needs a
-consumer config change or an advisory listener
-(`plans/issue-811-last-delivery-dlq.md`).
+That takes two failed rounds of DLQ copies about two minutes apart, or a
+worker killed on the fifth attempt and the DLQ failing on the sixth, or a
+worker killed during the sixth delivery too: that last case leaves only the
+`MAX_DELIVERIES` advisory and no log line. An advisory listener that copies
+such messages was considered and not built (#832).
+
+Durables pick up the new `MaxDeliver` on their own: `ensureConsumer`
+updates an existing durable in place when its worker next subscribes, and
+keeps its position, so nothing is replayed. `EnsureStreams` raises the DLQ's
+duplicate window the same way. During a rolling update a pod still on the
+old code can get a sixth delivery and runs the handler once more on it.
 
 #### Several connections at once (#778)
 
@@ -527,9 +581,11 @@ destination (#825). Either way:
 
 1. The message is copied to the `VRSKY_DLQ` stream with the last error and
    the attempt count, and acked on the data stream. A handler that panics
-   is dead-lettered the same way. If the copy fails three times the message
-   is not acked and stays only in `VRSKY_DATA`
-   ([When the DLQ copy fails](#when-the-dlq-copy-fails-811)).
+   is dead-lettered the same way. If the copy fails three times on the
+   fifth attempt, or that attempt's worker stops, the message comes back
+   once more only to be copied. If that copy fails too, it is not acked and
+   stays only in `VRSKY_DATA`
+   ([When the DLQ copy fails](#when-the-dlq-copy-fails-811-832)).
 2. `vrsky_dlq_messages_total` goes up, and the `DLQGrowing` alert fires
    when a pipeline dead-letters messages for 10 minutes. The metric has no
    tenant label, so the alert goes to the platform's notification targets,

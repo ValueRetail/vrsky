@@ -306,10 +306,13 @@ Revert by reverting the merge in a PR; the revert deploys like any change.
   1 s, 5 s, 30 s, 2 min; `src/pkg/messaging/retry.go`), up to
   `messaging.MaxDeliveryAttempts` (5, `src/pkg/messaging/messaging.go`).
   After that the message moves to the DLQ. A plain `m.Nak()` would bring it
-  back at once (#794). A panic is treated as an error, and on the fifth
-  attempt nothing comes back, NAK or not: a failed DLQ copy is retried in
-  place (3 tries) and then left unacked, logged with its stream sequence and
-  counted in `vrsky_dlq_publish_failed_total` (#811). Past
+  back at once (#794). A panic is treated as an error. On the fifth attempt
+  a failed DLQ copy is retried in place (3 tries) and then left unacked
+  (#811). The durable's `MaxDeliver` is 6 (`messaging.ConsumerMaxDeliver`):
+  a message whose fifth attempt ended without a copy (copy failed, worker
+  killed) comes back once more, and that delivery runs no handler, it only
+  copies to the DLQ. If that fails too it is logged with its stream
+  sequence and counted in `vrsky_dlq_publish_failed_total` (#832). Past
   `SubscriberOpts.MaxDelayed` waiting messages (8 per subscriber, 4 per
   connection by default) a failure is NAK'd without a
   delay, so one connection can't hold every `MaxAckPending` slot of a shared
