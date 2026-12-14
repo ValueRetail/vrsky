@@ -2113,6 +2113,16 @@ Last updated 2026-10-28.
     (`src/cmd/bifrost-catalogue-producer/report_stub_test.go`). #968's test
     works around it. Number the ids by seq, or take a prefix. Found in #968.
 
+277. **A Production check that skips is green and closes its CI red issue.**
+    When the Gate finds the cluster parked or a build in progress, every
+    other step is skipped and the run succeeds, so `ci-failure-alert.yml`
+    closes an open "CI red on main: Production check" though nothing was
+    checked. A core service that stays missing (#948) or a dead monitoring
+    stack then gets a new issue after every park instead of one that stays
+    open. Options: leave the issue alone on a run whose Gate said no (an
+    output the alert can read, or a distinct conclusion), or accept it.
+    Touches `.github/workflows/`, so needs a human. Found in #948.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

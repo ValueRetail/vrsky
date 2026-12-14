@@ -200,11 +200,37 @@ reads the digest every container actually runs
 `:latest` (`drift.sh`), and when anything differs dispatches Catch up
 itself, with the fleet restart only when a connector drifted. A core
 service (management-api, ui, data-filter, data-converter, alert-responder)
-with no running pod counts as drift too and shows as `not-running` in the
-summary. The run's summary lists the drifted services; a clean run says
-"production is at main". It writes nothing else. GitHub pauses scheduled
-workflows after sixty days without a commit, which this repository has
-never gone.
+with no running pod shows as `not-running` in the summary (see *A core
+service is not running* below). The run's summary lists the drifted
+services; a clean run says "production is at main". It writes nothing
+else. GitHub pauses scheduled workflows after sixty days without a commit,
+which this repository has never gone.
+
+### A core service is not running
+
+A core service with no running pod is not something Catch up can roll, so
+the check does not dispatch it for that. It looks again five minutes later
+(a pod may still be starting after `az aks start`), and if the service is
+still missing the run goes **red** with *Core service not running* and the
+CI failure alert opens its issue. Any digest drift in the same run is still
+dispatched. Every red run adds a comment to that issue until the pod
+runs; a run while the cluster is parked is green and closes it.
+
+Most likely the pod is Pending: the single node is out of CPU or memory, or
+the image can't be pulled. Read-only, to see which:
+
+```bash
+kubectl get pods -n vrsky-platform -o wide       # vrsky-ui for the ui
+kubectl describe pod -n vrsky-platform <pod>     # Events: FailedScheduling, ImagePullBackOff
+kubectl describe nodes | grep -A8 'Allocated resources'
+kubectl top nodes
+```
+
+`Insufficient cpu` in the events means the requests on the node add up to
+more than it has: lower a request, scale something down, or add capacity.
+An image that can't be pulled from a spec that points at an older digest
+is one Catch up does fix, by rolling the service to the registry's current
+`:latest`; run it by hand.
 
 ## Rolling back
 
