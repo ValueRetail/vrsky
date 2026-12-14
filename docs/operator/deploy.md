@@ -230,10 +230,10 @@ signed in (the API server doesn't accept other addresses, see
 [How the job reaches Azure](#how-the-job-reaches-azure)):
 
 ```bash
-infrastructure/azure/in-cluster.sh stage "kubectl get pods -n vrsky-platform -o wide"   # vrsky-ui for the ui
-infrastructure/azure/in-cluster.sh stage "kubectl describe pod -n vrsky-platform <pod>" # Events
-infrastructure/azure/in-cluster.sh stage "kubectl describe nodes"                       # Allocated resources
-infrastructure/azure/in-cluster.sh stage "kubectl top nodes"
+infrastructure/azure/in-cluster.sh infrastructure/azure "kubectl get pods -n vrsky-platform -o wide"   # vrsky-ui for the ui
+infrastructure/azure/in-cluster.sh infrastructure/azure "kubectl describe pod -n vrsky-platform <pod>" # Events
+infrastructure/azure/in-cluster.sh infrastructure/azure "kubectl describe nodes"                       # Allocated resources
+infrastructure/azure/in-cluster.sh infrastructure/azure "kubectl top nodes"
 ```
 
 - `FailedScheduling` with `Insufficient cpu` (or memory): the requests on

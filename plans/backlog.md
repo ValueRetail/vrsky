@@ -2121,7 +2121,17 @@ Last updated 2026-10-28.
     stack then gets a new issue after every park instead of one that stays
     open. Options: leave the issue alone on a run whose Gate said no (an
     output the alert can read, or a distinct conclusion), or accept it.
-    Touches `.github/workflows/`, so needs a human. Found in #948.
+    Touches `.github/workflows/`, so needs a human. Found in #948. Filed as
+    #976.
+
+278. **The build-in-progress check may miss a deploy that waits for the
+    `production` group.** `infrastructure/azure/build-in-progress.sh` (used by
+    the Production check's Gate and, since #948, after its five-minute wait)
+    counts only build-push runs with status `in_progress`. If GitHub reports
+    a run whose only job left is a deploy queued on the group as `waiting`
+    or `pending`, the check misses it and a dispatched Catch up replaces the
+    pending deploy. Check the status on one real run (a merge while Catch up
+    runs), then count those statuses too if needed. Found in #948.
 
 ## Human
 
