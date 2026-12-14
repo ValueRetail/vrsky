@@ -54,11 +54,14 @@ var (
 		[]string{"pipeline_id", "worker"},
 	)
 
-	// dlqPublishFailedCount counts messages whose last delivery failed and
-	// whose copy to the DLQ failed DLQPublishAttempts times (#811). Such a
-	// message is left unacked; nats-server drops it from the durable when its
-	// ack wait runs out, and it stays only in VRSKY_DATA, at the stream
-	// sequence the worker logs, until that ages it out.
+	// dlqPublishFailedCount counts messages whose copy to the DLQ failed
+	// DLQPublishAttempts times on the delivery after the last attempt (#811,
+	// #832): the last attempt failed and so did its copy, or its worker
+	// stopped. Such a message is left unacked; nats-server drops it from the
+	// durable when its ack wait runs out, and it stays only in VRSKY_DATA, at
+	// the stream sequence the worker logs, until that ages it out. A failed
+	// copy on the last attempt itself is not counted: the message comes back
+	// once more for the copy.
 	dlqPublishFailedCount = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "vrsky_dlq_publish_failed_total",

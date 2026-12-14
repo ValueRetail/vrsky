@@ -174,7 +174,9 @@ func (h *ProducerHarness) ExpectDLQ(t *testing.T, timeout time.Duration) *envelo
 // ExpectDLQOnAttempt is ExpectDLQ that also fails unless the message was
 // dead-lettered on delivery attempt attempt (X-Vrsky-Delivered): 1 for an
 // sdk.DeadLetter error on the first delivery, messaging.MaxDeliveryAttempts
-// for one that was retried until the attempts ran out.
+// for one that was retried until the attempts ran out. A message copied on
+// the delivery after the last attempt (its copy failed, or its worker
+// stopped, #832) says messaging.MaxDeliveryAttempts too.
 func (h *ProducerHarness) ExpectDLQOnAttempt(t *testing.T, timeout time.Duration, attempt int) *envelope.Envelope {
 	t.Helper()
 	select {

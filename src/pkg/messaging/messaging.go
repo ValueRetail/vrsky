@@ -32,9 +32,32 @@ import (
 )
 
 const (
-	// MaxDeliveryAttempts is the default cap on redelivery before a message
-	// moves to the DLQ. Set via the issue: "5 consecutive failures → DLQ".
+	// MaxDeliveryAttempts is how many times the handler gets a message before
+	// it moves to the DLQ. Set via the issue: "5 consecutive failures → DLQ".
+	// The durable's MaxDeliver is one more (ConsumerMaxDeliver).
 	MaxDeliveryAttempts = 5
+
+	// ConsumerMaxDeliver is the MaxDeliver of every durable Subscribe creates
+	// or reconciles: one more than the attempts the subscriber counts (#832).
+	// nats-server makes no delivery past MaxDeliver, so with MaxDeliver at
+	// MaxDeliveryAttempts a message whose fifth attempt ended without a DLQ
+	// copy (the copy failed, or the worker was killed mid-attempt) left the
+	// durable and was lost. The extra delivery only happens then, and it never
+	// runs the handler: the subscriber copies the message to the DLQ and acks
+	// it (Subscriber.dispatch). It must stay at least len(Backoff), or
+	// nats-server refuses the consumer.
+	ConsumerMaxDeliver = MaxDeliveryAttempts + 1
+
+	// DLQDuplicateWindow is VRSKY_DLQ's duplicate window. A DLQ copy carries
+	// Msg-Id <stream>-<sequence>, so within the window a second copy of the
+	// same message is dropped by the server. The window has to outlast the
+	// gap between a copy made on the fifth delivery whose ack was lost (the
+	// worker killed between the two) and the sixth delivery's copy: the
+	// fifth delivery's ack wait (the last backoff step, 2 min by default)
+	// plus the time until a worker of that durable fetches again, a pod
+	// restart say. The server default, 2 min, was no longer than the ack wait
+	// alone (#832).
+	DLQDuplicateWindow = 10 * time.Minute
 
 	// DLQRetention is how long DLQ messages remain available for inspection.
 	DLQRetention = 7 * 24 * time.Hour
@@ -118,11 +141,12 @@ func EnsureStreams(js nats.JetStreamContext) error {
 		return fmt.Errorf("ensure %s: %w", MainStreamName, err)
 	}
 	if err := ensure(js, &nats.StreamConfig{
-		Name:      DLQStreamName,
-		Subjects:  []string{DLQSubjectAll},
-		Retention: nats.LimitsPolicy,
-		Storage:   nats.FileStorage,
-		MaxAge:    DLQRetention,
+		Name:       DLQStreamName,
+		Subjects:   []string{DLQSubjectAll},
+		Retention:  nats.LimitsPolicy,
+		Storage:    nats.FileStorage,
+		MaxAge:     DLQRetention,
+		Duplicates: DLQDuplicateWindow,
 	}); err != nil {
 		return fmt.Errorf("ensure %s: %w", DLQStreamName, err)
 	}

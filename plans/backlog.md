@@ -1520,7 +1520,7 @@ Last updated 2026-10-28.
     `nodeconfig_test.go` still quote the HTTP destination's old
     `|| nodeConfig.HTTP.URL == ""` skip. Found in #734. Filed as #828.
 
-206. **Messages dropped at `MaxDeliver` never reach the DLQ on their own.**
+206. ~~**Messages dropped at `MaxDeliver` never reach the DLQ on their own.**~~ (#832: `MaxDeliver` 6, the sixth delivery only dead-letters)
     Since #811 a failed DLQ copy on the fifth delivery is retried three
     times and then logged with its stream sequence and counted
     (`vrsky_dlq_publish_failed_total`), but recovering it is by hand
@@ -2121,7 +2121,17 @@ Last updated 2026-10-28.
     for sources and counts two sources straight into a node as one branch.
     A fix would have sources stamp their own node id (or the envelope carry
     it) and the rule match it; check what the consumers and the SDK set
-    first. Found in #967.
+    first. Found in #967. Filed as #973.
+
+276. **`ensure` drops the error of a stream update without a log line.**
+    `EnsureStreams` updates `VRSKY_DATA` or `VRSKY_DLQ` when their config
+    drifts and ignores what `UpdateStream` answers
+    (`src/pkg/messaging/messaging.go`, `TestEnsure_UpdateErrorIsIgnored`).
+    Ignoring it is right, since a worker should still start, but nobody
+    learns that the update failed: #832 relies on it to raise the DLQ's
+    duplicate window to 10 minutes, and if the server refused, the window
+    would stay at 2 minutes in silence. Log the refusal at warn level with
+    the drifted fields. Found in #832.
 
 ## Human
 
