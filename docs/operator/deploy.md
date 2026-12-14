@@ -208,29 +208,44 @@ which this repository has never gone.
 
 ### A core service is not running
 
-A core service with no running pod is not something Catch up can roll, so
-the check does not dispatch it for that. It looks again five minutes later
-(a pod may still be starting after `az aks start`), and if the service is
-still missing the run goes **red** with *Core service not running* and the
-CI failure alert opens its issue. Any digest drift in the same run is still
-dispatched. Every red run adds a comment to that issue until the pod
-runs; a run while the cluster is parked is green and closes it.
+When a core service has no running pod, the check looks again five
+minutes later. If it is still missing, the run goes **red** with *Core
+service not running* and the CI failure alert opens its issue. Every red
+run adds a comment there until the pod runs; a run while the cluster is
+parked is green and closes it.
 
-Most likely the pod is Pending: the single node is out of CPU or memory, or
-the image can't be pulled. Read-only, to see which:
+The same run also dispatches Catch up (connectors only when a connector
+drifted), but only if no Catch up has started in the last six hours.
+Catch up fixes two of the common causes by itself: pods still pulling
+their images after a start (the node has an ephemeral OS disk, so every
+image is pulled again after `az aks start`), and a stale `acr-pull` copy
+in `vrsky-ui` after the registry password rotated (#497), which leaves the
+ui in `ImagePullBackOff`. If that Catch up didn't help, the check stays
+red without dispatching again until six hours have passed. Digest drift in
+the same run is dispatched as always. If a build started on main during
+the five minutes, nothing is dispatched: that build's deploy rolls main.
+
+To see why the pod isn't running, read-only, from a laptop with `az`
+signed in (the API server doesn't accept other addresses, see
+[How the job reaches Azure](#how-the-job-reaches-azure)):
 
 ```bash
-kubectl get pods -n vrsky-platform -o wide       # vrsky-ui for the ui
-kubectl describe pod -n vrsky-platform <pod>     # Events: FailedScheduling, ImagePullBackOff
-kubectl describe nodes | grep -A8 'Allocated resources'
-kubectl top nodes
+infrastructure/azure/in-cluster.sh stage "kubectl get pods -n vrsky-platform -o wide"   # vrsky-ui for the ui
+infrastructure/azure/in-cluster.sh stage "kubectl describe pod -n vrsky-platform <pod>" # Events
+infrastructure/azure/in-cluster.sh stage "kubectl describe nodes"                       # Allocated resources
+infrastructure/azure/in-cluster.sh stage "kubectl top nodes"
 ```
 
-`Insufficient cpu` in the events means the requests on the node add up to
-more than it has: lower a request, scale something down, or add capacity.
-An image that can't be pulled from a spec that points at an older digest
-is one Catch up does fix, by rolling the service to the registry's current
-`:latest`; run it by hand.
+- `FailedScheduling` with `Insufficient cpu` (or memory): the requests on
+  the node add up to more than it has. Lower a request, scale something
+  down or add capacity. Catch up can't fix this.
+- `ImagePullBackOff` with `401` or `unauthorized`: the `acr-pull` copy is
+  stale. Catch up refreshes it before it rolls anything; run it by hand
+  if the check's own dispatch was more than six hours ago or didn't run.
+- `ImagePullBackOff` on a digest the registry no longer has: Catch up rolls
+  the service to the current `:latest`.
+- Pulling, or `ContainerCreating`, shortly after a start: wait for the next
+  run.
 
 ## Rolling back
 

@@ -24,85 +24,100 @@ still coming up, must not flap red.
 
 ## Design
 
-One rule: rollable drift dispatches Catch up, a core service that is still
-not running fails the run.
+Rollable drift dispatches Catch up as today. A core service still missing
+after a second look fails the run, and dispatches Catch up at most once in
+six hours.
 
 - The Compare step splits `drift.txt` on the `absent:` marker: lines Catch
   up can roll (a running digest other than `:latest`) and absent lines.
 - Any absent line: read the running digests once more, five minutes later,
-  and compare again. A pod that was only starting (a cluster just started, a
-  pod rescheduled) is running by then and the run goes on as if it had been
-  there all along.
-- Rollable lines left: dispatch Catch up as today, connectors flag computed
-  from those lines only (absent names are core, so the flag is the same).
-- Absent lines left after the second look: write them in the summary, an
-  `::error`, exit 1. The CI failure alert opens its issue. Catch up is not
-  dispatched for them.
+  and compare again. A pod that was only starting is running by then and
+  the run goes on as if it had been there all along.
+- Rollable lines left: dispatch Catch up as today, connectors flag from
+  those lines only (absent names are core, so the flag is the same).
+- Absent lines left after the second look: red (`::error`, exit 1), so the
+  CI failure alert opens its issue. With no rollable lines, also dispatch
+  Catch up with connectors=false, unless a `catch-up.yml` run was created
+  in the last six hours (`gh run list --workflow catch-up.yml --json
+  createdAt`, filtered with jq on the runner). Catch up does fix two
+  common causes: pods still pulling after `az aks start` (ephemeral OS
+  disks, every image is pulled again: `deploy-azure.sh`,
+  `minio-images-acr.sh`) and a stale `acr-pull` copy in `vrsky-ui` after a
+  password rotation (#497). The six hours stop the every-run loop the issue
+  is about while keeping that self-healing.
+- After the wait and before any dispatch, the Gate's build check runs
+  again (`infrastructure/azure/build-in-progress.sh`, now shared by the
+  Gate and the Compare step). A build in progress on main cancels the
+  dispatch: its deploy job queues on the `production` group, which keeps
+  one pending run, so a Catch up queued there would cancel it. That build's
+  deploy rolls main anyway. Absent lines still fail the run.
 
-Mixed drift (stale digests plus an absent service) does both: dispatch and
-fail. The stale digests are real work for Catch up; the absent service
-survived a five-minute second look, so it is not just starting.
+Fail-safe paths, all logged:
+
+- The second look fails (`in-cluster.sh` exits non-zero): go on with the
+  first look. Its rollable lines are still dispatched; its absent lines
+  fail the run, with no dispatch for them.
+- `gh run list` for Catch up fails or returns nothing usable: no dispatch
+  for absent lines, `::warning`, still red.
+- The build check after the wait fails: no dispatch, `::error title=Build
+  check failed`, red.
+
+Mixed drift dispatches and fails. The stale digests are real work for Catch
+up; the absent service survived a five-minute second look.
 
 ### Why not the other options
 
-- Fail when every line is absent, with no second look: a run that lands
-  while pods are still coming up after `az aks start` goes red and the next
-  run closes the issue again. That is the flap.
-- Dispatch once, then fail: needs to know whether this run's Catch up was
-  the first one for this cluster start. Nothing in the run knows when the
-  cluster started (`az aks show` gives the power state, not a start time),
-  and a Catch up from yesterday doesn't count. It needs state across runs.
-- Dispatch at most once per digest set: also state across runs (an
-  artifact or a cache keyed on the digest set). More moving parts for the
-  same outcome as the second look.
+- Fail when every line is absent, no dispatch: loses the self-healing after
+  a start (slow pulls) and after an ACR password rotation. That was round 1;
+  the reviewer pointed out both cases.
+- Dispatch once per cluster start: nothing in the run knows when the
+  cluster started (`az aks show` gives the power state, not a start time).
+  Six hours since the last Catch up is the nearest thing the run can read.
+- Dispatch at most once per digest set: needs state across runs (an
+  artifact or a cache).
 
 ### Parked and starting clusters
 
-- Parked: the Gate step reads `powerState.code` and skips everything when
-  it isn't `Running`. Unchanged, green.
+- Parked: the Gate reads `powerState.code` and skips everything when it
+  isn't `Running`. Unchanged, green.
 - Build in progress on main: Gate skips. Unchanged, green.
-- Just started: the schedule is `*/30` but GitHub drops most runs here;
-  over the last 60 runs the check landed two or three times a day, at
-  random minutes. A run can land in the minutes after a start. Before this
-  change, if monitoring was not up yet it was already red (Monitoring
-  alive has no grace), and an absent core pod dispatched Catch up. Now an
-  absent pod gets five more minutes before it counts.
+- Just started: the schedule is `*/30` but over the last 60 runs GitHub ran
+  the check two or three times a day, at random minutes. A run that lands
+  while pods are still pulling can see them absent at both looks: red once,
+  and a Catch up (the previous one is normally from the day before). The
+  next run is green and closes the issue. Before this change the same run
+  dispatched Catch up and stayed green, unless monitoring wasn't up yet.
 
 ## Files
 
-- `.github/workflows/drift-check.yml`: the Compare step only.
+- `.github/workflows/drift-check.yml`: the Compare step, the Gate's build
+  query (now the script), `!cancelled()` on the Monitoring verdict.
+- `infrastructure/azure/build-in-progress.sh` (new): the build query.
 - `src/pkg/managementapi/nodeconfig_test.go`: `TestDriftCompareStep` runs
-  the Compare step's own script with a stub `in-cluster.sh`, `gh` and
-  `sleep`.
-- `docs/operator/deploy.md`: what a red run for a service that isn't
-  running means, and what to look at.
-- `drift.sh` and `running-digests.sh` are unchanged: the `absent:` marker
-  is already the contract the step keys on.
+  the Compare step's own script, under `bash -e` (GitHub's default with no
+  `shell:`) and `bash --noprofile --norc -eo pipefail`, with stubs for
+  `in-cluster.sh`, `gh` and `sleep`. `TestDriftCheckWorkflow` checks the
+  Gate uses the script and the verdict has `!cancelled()`.
+- `docs/operator/deploy.md`, `docs/operator/cost-parking.md`.
+- `drift.sh` and `running-digests.sh` are unchanged.
 
 ## Risks
 
-- While something is absent the check holds the `production` concurrency
-  group five minutes longer. A deploy queued behind it waits; a second
-  pending run in the group cancels the first pending one (GitHub keeps one
-  pending run per group). The next Production check catches up on a
-  cancelled deploy.
-- A service whose pod can't start because its spec points at a digest the
-  registry no longer has (ImagePullBackOff is Pending) would be fixed by
-  Catch up, and now isn't dispatched for. The run goes red and says so; a
-  human runs Catch up. Rare: the deploy job pins to digests that exist.
+- While something is absent the check holds the `production` group five
+  minutes longer. The build check after the wait covers a deploy; a Park
+  run queued in that window can still be replaced by the dispatch (Park
+  runs again every half hour in the evening).
+- After a start with slow pulls, one red run and one issue that closes on
+  the next run.
 - While the issue is open, each red run adds a "Failed again" comment, and
-  a parked run (green, skipped) closes it. Both are how the alert already
-  treats the monitoring heartbeat.
+  a parked run (green, skipped) closes it (backlog 277).
 
 ## Verification
 
-- `TestDriftCompareStep` cases: no drift; real drift (core and connector);
-  all absent and still absent after the second look (red, no dispatch);
-  absent at first look and running at the second (green, no dispatch);
-  mixed (dispatch and red); mixed where the absent pod comes up (dispatch,
-  green).
-- Mutations: drop the `exit 1`, drop the second look, dispatch on absent
-  lines. Each must fail a case.
+- `TestDriftCompareStep`: 17 cases under two shells, see the PR.
+- Mutations: rate limit ignored, never dispatch absent-only, the build
+  answer ignored, a failed build check ignored, a failed second look
+  aborting, no `exit 1`, no second look. Each fails cases.
 - From `src/`: gofmt, build, vet, golangci-lint, `go test -race -count=1
-  ./pkg/managementapi/`, `make lint-tenant`; actionlint and shellcheck if
-  installed.
+  -run TestDrift ./pkg/managementapi/`, a full run of the package, `make
+  lint-tenant`. actionlint, shellcheck and mkdocs are not installed.

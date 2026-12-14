@@ -139,9 +139,14 @@ az aks start -g vrsky-prod -n vrsky-prod
 ```
 
 If anything merged to `main` while it was stopped, production is behind:
-the images were built, nothing was deployed. Within about half an hour the
-**Drift check** notices and runs Catch up by itself; to not wait, GitHub →
-Actions → **Catch up** → *Run workflow* rolls it to `main` now (see
+the images were built, nothing was deployed. The **Production check**
+notices on its next run and dispatches Catch up by itself. It is scheduled
+every half hour, but GitHub runs it far less often (two or three times a
+day in December 2026), so to not wait, GitHub → Actions → **Catch up** →
+*Run workflow* rolls it to `main` now (see [Deploying](deploy.md)). The
+node pulls every image again after a start, so pods take a while to come
+up; a check that lands during that can go red once for a core service not
+running yet and dispatch Catch up (see *A core service is not running* in
 [Deploying](deploy.md)).
 
 No `PipelineDown` card follows a start: the rule waits until the counters
