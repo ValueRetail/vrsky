@@ -2113,7 +2113,7 @@ Last updated 2026-10-28.
     (`src/cmd/bifrost-catalogue-producer/report_stub_test.go`). #968's test
     works around it. Number the ids by seq, or take a prefix. Found in #968.
 
-275. **`ensure` drops the error of a stream update without a log line.**
+276. **`ensure` drops the error of a stream update without a log line.**
     `EnsureStreams` updates `VRSKY_DATA` or `VRSKY_DLQ` when their config
     drifts and ignores what `UpdateStream` answers
     (`src/pkg/messaging/messaging.go`, `TestEnsure_UpdateErrorIsIgnored`).

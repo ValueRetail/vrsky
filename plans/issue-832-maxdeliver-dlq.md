@@ -47,7 +47,10 @@ kept it to one copy. Raising `VRSKY_DLQ`'s window to 10 minutes covers the
 2-minute ack wait plus 8 minutes for a worker to come back (a restart,
 CrashLoopBackOff's 5-minute cap). A sixth delivery later than that, after
 the fifth attempt's copy was stored and its ack lost, still makes a second
-copy: visible, same `Nats-Msg-Id`, not a loss.
+copy: visible, same `Nats-Msg-Id`, not a loss. The most likely way to get
+there is parking the cluster (`az aks stop`, 16:00–07:00) with a worker
+between its copy and its ack: the sixth delivery comes after the next
+start, hours later.
 
 Looking the copy up in the DLQ before publishing was the other option: the
 DLQ has no index by Msg-Id, so it would mean scanning the connection's DLQ
@@ -80,11 +83,18 @@ lot of messages per sixth delivery. Not done.
      unacked, logged at error level with the stream sequence and counted in
      `vrsky_dlq_publish_failed_total`: the #811 behaviour, one delivery
      later. The server drops it when its ack wait runs out.
-   - On the sixth delivery, a copy the DLQ answers as a duplicate is acked
-     without counting `vrsky_dlq_messages_total` again, with an info log.
+   - On the sixth delivery, a copy the DLQ answers as a duplicate is
+     counted in `vrsky_dlq_messages_total`, unless this process counted
+     that stream sequence's copy on the fifth attempt (then it is acked
+     with an info log). The fifth attempt's copy may have been stored with
+     every answer lost (a timeout), so that attempt counted nothing; or it
+     ran on another replica. A rare double count beats a copy that
+     `DLQGrowing` never sees (review of #974).
 4. The kept errors: at most `MaxAckPending` entries, each dropped after an
    hour or when the sixth delivery takes it. Past the cap the sixth delivery
-   uses `ErrLastAttemptUnfinished`.
+   uses `ErrLastAttemptUnfinished`. The counted fifth-attempt copies are
+   kept the same way, for one DLQ duplicate window; past the cap a
+   duplicate is counted again.
 5. `Publisher.publishToDLQ` returns the PubAck's `Duplicate`;
    `PublishToDLQ` is unchanged for its callers.
 6. `EnsureStreams`: `VRSKY_DLQ` gets `Duplicates: DLQDuplicateWindow`
@@ -135,7 +145,8 @@ the next new pod starts. Read-only checks are in
    delivery 6 by another worker, which runs no handler; DLQ refusing on
    attempt 5 and back for 6 → one copy with the fifth attempt's error
    (also with a panic on 5); copy stored on 5 and its ack lost → no second
-   copy, counted once; DLQ refusing on both → six publishes, no copy,
+   copy (counted twice, once per worker); every try on 5 stored but timed
+   out → one copy, counted once, on 6; DLQ refusing on both → six publishes, no copy,
    counter up once, left unacked then dropped; success on attempt 3 →
    unaffected. Each: handler runs ≤ 5, `X-Vrsky-Delivered: 5`, payload still
    in `VRSKY_DATA`.

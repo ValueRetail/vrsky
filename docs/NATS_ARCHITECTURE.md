@@ -422,10 +422,12 @@ without a copy (the copy failed, or the worker was killed mid-attempt) lost
 the message without a trace beyond a log line.
 
 So the durable's `MaxDeliver` is one higher than the attempts
-(`ConsumerMaxDeliver` = 6). A fifth delivery that ends in an ack, a copy
-made or not, never comes back. The sixth comes only after a fifth attempt
-that left the message unacked: its copy failed, or its worker stopped
-(killed, OOM-killed, a lost connection) before it settled the message.
+(`ConsumerMaxDeliver` = 6). A fifth delivery that ends in an ack the server
+receives, a copy made or not, never comes back. `m.Ack()` is fire-and-forget,
+so an ack lost on the way counts as no ack. The sixth comes only after a
+fifth attempt that left the message unacked: its copy failed, or its worker
+stopped (killed, OOM-killed, a lost connection) before the server had its
+ack.
 
 `Subscriber.deadLetter` (`pkg/messaging/subscriber.go`):
 
@@ -437,7 +439,13 @@ that left the message unacked: its copy failed, or its worker stopped
   does not make a second copy, and neither does the sixth delivery after a
   copy whose ack was lost. The window has to outlast the fifth delivery's
   ack wait (2 min, the last backoff step) plus the time until a worker of
-  that durable fetches again; the server default, 2 minutes, did not. The
+  that durable fetches again; the server default, 2 minutes, did not. Ten
+  minutes covers a pod restart, CrashLoopBackOff's 5-minute cap included.
+  It does not cover a parked cluster (`az aks stop`, 16:00–07:00): a worker
+  killed between its copy and its ack when the cluster stops gets the sixth
+  delivery hours later, past the window, and that makes a second DLQ copy
+  with the same `Nats-Msg-Id`. Nothing is lost; retry only one of the two.
+  The
   subscriber's Publisher counts the streams as ensured by `Subscribe`, so a
   try is one publish, with no stream probe first; a Publisher whose ensure
   failed tries it again on the next publish. The message's connection (or,
@@ -459,8 +467,12 @@ that left the message unacked: its copy failed, or its worker stopped
   target` (`messaging.ErrLastAttemptUnfinished`). A worker killed after its
   handler succeeded but before the ack is in that second group: the target
   got the message, and the DLQ entry says it may have. When the DLQ already
-  held the copy, the worker logs `Message already in the DLQ; acked without
-  a second copy` and does not count it again.
+  held the copy, nothing new is stored. The worker still counts it in
+  `vrsky_dlq_messages_total`, unless the same process counted that copy on
+  the fifth attempt (then it logs `Message already in the DLQ; acked
+  without a second copy`): the fifth attempt's tries may all have timed out
+  with the copy stored, so nothing counted it, and a copy `DLQGrowing`
+  never sees is worse than one counted twice.
 - On the sixth delivery, if every try fails, it leaves the message
   unacked. It logs `Could not copy the message to the DLQ; it is left
   unacked and stays only in VRSKY_DATA` at error level with `stream_seq`,

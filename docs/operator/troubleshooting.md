@@ -509,6 +509,23 @@ it does; nothing is delivered on it meanwhile. During the rollout a pod
 still on the old code can get a sixth delivery and run Deliver on it once
 more.
 
+Don't deploy this while the NATS disk swap in `plans/disk-costs.md` is
+under way. That swap raises `VRSKY_DATA` and `VRSKY_DLQ` to R3 by hand, and
+the first new pod sends the full wanted `VRSKY_DLQ` config, which puts
+`Replicas` (and any other field set by hand) back to its default, R1.
+`VRSKY_DATA` is not changed by this deploy and keeps its R3, but the same
+reset would hit it on any deploy that changes its config in
+`EnsureStreams`.
+
+Two copies of one message in the DLQ, with the same
+`Nats-Msg-Id: VRSKY_DATA-<stream_seq>`, mean the sixth delivery came more
+than 10 minutes after a fifth attempt whose copy was stored and whose ack
+was lost. The usual cause is a parked cluster (`az aks stop`): a worker
+stopped between the copy and the ack gets the sixth delivery after the
+next start. CrashLoopBackOff can do it too, if a pod stays down for more
+than about 8 minutes. Nothing is lost; retry or discard only one of the
+two.
+
 ## The File Output panel says "Load failed", or shows no files
 
 The panel and the upload box go through the management API
