@@ -22,7 +22,9 @@ import (
 // error that asks to be dead-lettered now (IsDeadLetterNow, as sdk.DeadLetter's
 // does) is copied to the DLQ on the delivery that returned it.
 // A panic is recovered and handled as a returned error, the last delivery
-// included (#811).
+// included (#811). The handler runs at most MaxDeliveryAttempts times for a
+// message: a further delivery (ConsumerMaxDeliver) only copies it to the DLQ
+// (#832).
 type Handler func(ctx context.Context, msg *nats.Msg) error
 
 // SubscriberOpts configures a per-worker subscription on the main stream.
@@ -141,6 +143,27 @@ type Subscriber struct {
 
 	// progress sends one heartbeat; m.InProgress unless a test replaces it.
 	progress func(*nats.Msg) error
+
+	// lastErrs keeps, by stream sequence, the handler error of a last attempt
+	// whose DLQ copy failed, so that the extra delivery that follows can put
+	// it in X-Vrsky-Last-Error (#832). Settled from several goroutines, so
+	// lastMu guards it. Bounded: see rememberLastError.
+	lastMu   sync.Mutex
+	lastErrs map[uint64]lastError
+
+	// counted keeps, by stream sequence, the last attempts whose DLQ copy
+	// this process stored and counted in vrsky_dlq_messages_total, so that
+	// a delivery after one (its ack lost) does not count it again. Only this
+	// process knows, so a delivery on another replica counts it a second
+	// time. lastMu guards it too. Bounded: see rememberCounted.
+	counted map[uint64]time.Time
+}
+
+// lastError is a handler error remembered for the delivery after the last
+// attempt, and when it was remembered.
+type lastError struct {
+	err error
+	at  time.Time
 }
 
 // slotsKey is the context key under which a concurrent subscriber's handler
@@ -313,7 +336,7 @@ func consumerConfig(opts SubscriberOpts) *nats.ConsumerConfig {
 		AckWait:       opts.AckWait,
 		BackOff:       opts.Backoff,
 		MaxAckPending: opts.MaxAckPending,
-		MaxDeliver:    MaxDeliveryAttempts,
+		MaxDeliver:    ConsumerMaxDeliver,
 		FilterSubject: opts.FilterSubject,
 		DeliverPolicy: opts.DeliverPolicy,
 		// Durables now survive Stop, so nothing deletes one whose owner has
@@ -788,10 +811,21 @@ func (s *Subscriber) receive(m *nats.Msg) heldMsg {
 func (s *Subscriber) dispatch(h heldMsg) {
 	startNs := time.Now()
 	m, meta, stopHB := h.m, h.meta, h.stopHB
+	defer stopHB() // idempotent, no-op after an explicit stop
+	if meta != nil && int(meta.NumDelivered) > MaxDeliveryAttempts {
+		// The delivery after the last attempt (#832). The durable's
+		// MaxDeliver is one higher than MaxDeliveryAttempts, and a fifth
+		// delivery that ends in an ack never comes back, so this one only
+		// comes after a last attempt whose DLQ copy failed, or whose worker
+		// stopped (killed, OOM, a lost connection) before it settled the
+		// message. It does not run the handler, and it counts as neither an
+		// attempt nor a redelivery: it copies the message to the DLQ and acks.
+		s.deadLetter(m, meta, s.takeLastError(meta.Sequence.Stream), stopHB)
+		return
+	}
 	if meta != nil && meta.NumDelivered > 1 {
 		redeliveryCount.WithLabelValues(s.opts.DurableName).Inc()
 	}
-	defer stopHB() // idempotent, no-op after an explicit stop
 	status, err := s.runHandler(m)
 	processingSeconds.WithLabelValues(s.opts.DurableName, status).
 		Observe(time.Since(startNs).Seconds())
@@ -801,10 +835,10 @@ func (s *Subscriber) dispatch(h heldMsg) {
 		return
 	}
 
-	// Handler failed (an error or a panic, #811). On the last delivery copy
-	// the message to the DLQ: nats-server makes no delivery past MaxDeliver,
-	// so a NAK here would never bring it back. An error that can never pass
-	// on a retry (sdk.DeadLetter) goes there on this delivery (#825).
+	// Handler failed (an error or a panic, #811). On the last attempt copy
+	// the message to the DLQ: a NAK would bring it back only for the extra
+	// delivery above, which does not run the handler. An error that can never
+	// pass on a retry (sdk.DeadLetter) goes there on this delivery (#825).
 	if meta != nil && (int(meta.NumDelivered) >= MaxDeliveryAttempts || IsDeadLetterNow(err)) {
 		s.deadLetter(m, meta, err, stopHB)
 		return
@@ -847,25 +881,116 @@ const (
 
 var dlqRetryWaits = [DLQPublishAttempts - 1]time.Duration{500 * time.Millisecond, 2 * time.Second}
 
-// deadLetter copies a message whose last delivery failed to the DLQ stream,
-// with the last error in a header, and then acks it. The heartbeat (stopHB
-// stops it) runs until then, so the message stays in flight on the server.
+// ErrLastAttemptUnfinished is the X-Vrsky-Last-Error of a message
+// dead-lettered on the delivery after its last attempt when this subscriber
+// does not know how that attempt ended: the worker that had it stopped during
+// it, or failed to copy it to the DLQ and was not this one (#832). The
+// attempt may have reached the target before the worker stopped.
+var ErrLastAttemptUnfinished = errors.New("the last delivery attempt did not finish (the worker stopped, or could not reach the dead-letter queue); it may or may not have reached the target")
+
+// lastErrorTTL bounds how long a remembered last-attempt error is kept. The
+// delivery after the last attempt comes one ack wait later (2 min by default)
+// if this subscriber is still running; an entry still here long after that
+// belongs to a message another replica took, or one that left the durable.
+const lastErrorTTL = time.Hour
+
+// rememberLastError keeps err for the delivery that follows a last attempt
+// whose DLQ copy failed. The map holds at most MaxAckPending entries, about
+// as many messages as can be pending on the durable: past that a message is
+// dead-lettered with ErrLastAttemptUnfinished instead.
+func (s *Subscriber) rememberLastError(seq uint64, err error) {
+	now := time.Now()
+	s.lastMu.Lock()
+	defer s.lastMu.Unlock()
+	if s.lastErrs == nil {
+		s.lastErrs = map[uint64]lastError{}
+	}
+	for k, e := range s.lastErrs {
+		if now.Sub(e.at) > lastErrorTTL {
+			delete(s.lastErrs, k)
+		}
+	}
+	if len(s.lastErrs) >= s.opts.MaxAckPending {
+		return
+	}
+	s.lastErrs[seq] = lastError{err: err, at: now}
+}
+
+// takeLastError returns, and forgets, the error remembered for seq, or
+// ErrLastAttemptUnfinished when there is none.
+func (s *Subscriber) takeLastError(seq uint64) error {
+	s.lastMu.Lock()
+	defer s.lastMu.Unlock()
+	e, ok := s.lastErrs[seq]
+	if !ok {
+		return ErrLastAttemptUnfinished
+	}
+	delete(s.lastErrs, seq)
+	return e.err
+}
+
+// rememberCounted notes that this process counted the DLQ copy of seq on its
+// last attempt. An entry is useful for one DLQ duplicate window: after that
+// a later copy is stored, not a duplicate. At most MaxAckPending entries;
+// past that a delivery after the last attempt counts its duplicate again,
+// which errs towards counting.
+func (s *Subscriber) rememberCounted(seq uint64) {
+	now := time.Now()
+	s.lastMu.Lock()
+	defer s.lastMu.Unlock()
+	if s.counted == nil {
+		s.counted = map[uint64]time.Time{}
+	}
+	for k, at := range s.counted {
+		if now.Sub(at) > DLQDuplicateWindow {
+			delete(s.counted, k)
+		}
+	}
+	if len(s.counted) >= s.opts.MaxAckPending {
+		return
+	}
+	s.counted[seq] = now
+}
+
+// takeCounted reports, and forgets, whether this process counted the DLQ
+// copy of seq on its last attempt.
+func (s *Subscriber) takeCounted(seq uint64) bool {
+	s.lastMu.Lock()
+	defer s.lastMu.Unlock()
+	_, ok := s.counted[seq]
+	delete(s.counted, seq)
+	return ok
+}
+
+// deadLetter copies a message to the DLQ stream, with the last error in a
+// header, and then acks it. The heartbeat (stopHB stops it) runs until then,
+// so the message stays in flight on the server. It is called on the last
+// attempt (MaxDeliveryAttempts) after the handler failed, on an earlier one
+// for an error that asks for the DLQ now (sdk.DeadLetter, #825), and on the
+// delivery after the last attempt, which runs no handler (#832).
 //
-// A failed copy is retried in place, DLQPublishAttempts times in all. A retry
-// cannot leave two copies: the copy's Msg-Id is <stream>-<sequence>, which the
-// DLQ's duplicate window collapses. If every try fails the message is left
-// unacked, neither NAK'd nor termed: nats-server makes no delivery past
-// MaxDeliver, so none of those would keep it, and an ack or a term would claim
-// it was handled. It leaves the durable when its ack wait runs out (with the
-// server's MAX_DELIVERIES advisory) and stays in VRSKY_DATA until that ages
-// it out; the error log names its stream sequence, and
-// vrsky_dlq_publish_failed_total counts it.
+// A failed copy is retried in place, DLQPublishAttempts times in all. A
+// retry, or the copy of the delivery after the last attempt, cannot leave two
+// copies: the copy's Msg-Id is <stream>-<sequence>, which the DLQ's duplicate
+// window (DLQDuplicateWindow) collapses. When every try fails:
 //
-// A message dead-lettered before its last delivery (sdk.DeadLetter, #825)
-// whose copy fails is retried instead, on the backoff: nats-server would
-// redeliver it anyway, and the next attempt tries the DLQ again.
+//   - before the last attempt the message is retried on the backoff, and the
+//     next attempt tries the DLQ again;
+//   - on the last attempt it is left unacked, neither NAK'd nor termed, and
+//     its handler error is remembered. When its ack wait runs out the server
+//     delivers it once more, and that delivery only tries the DLQ again;
+//   - on that delivery it is left unacked too, logged at error level with
+//     its stream sequence and counted in vrsky_dlq_publish_failed_total. The
+//     server makes no delivery past ConsumerMaxDeliver, so it leaves the
+//     durable when its ack wait runs out (with the MAX_DELIVERIES advisory)
+//     and stays in VRSKY_DATA until that ages it out. A NAK would not keep
+//     it, and an ack or a term would claim it was handled.
 func (s *Subscriber) deadLetter(m *nats.Msg, meta *nats.MsgMetadata, err error, stopHB func()) {
 	tenantID, connID := parseSubject(m.Subject)
+	// The attempt, which the tenant and the dashboards read: the delivery
+	// after the last attempt still says MaxDeliveryAttempts.
+	attempt := min(int(meta.NumDelivered), MaxDeliveryAttempts)
+	afterLast := int(meta.NumDelivered) > MaxDeliveryAttempts
 	headers := nats.Header{}
 	for k, v := range m.Header {
 		headers[k] = v
@@ -873,49 +998,81 @@ func (s *Subscriber) deadLetter(m *nats.Msg, meta *nats.MsgMetadata, err error, 
 	// The tenant reads this header: transport errors become fixed texts and
 	// URLs and addresses are scrubbed (#819). The log keeps the detail.
 	headers.Set("X-Vrsky-Last-Error", truncErr(safeurl.TenantText(err)))
-	headers.Set("X-Vrsky-Delivered", fmt.Sprintf("%d", meta.NumDelivered))
+	headers.Set("X-Vrsky-Delivered", fmt.Sprintf("%d", attempt))
 	headers.Set("X-Vrsky-Worker", s.opts.DurableName)
 	msgID := fmt.Sprintf("%s-%d", meta.Stream, meta.Sequence.Stream)
 
-	var pubErr error
-	for attempt := 1; attempt <= DLQPublishAttempts; attempt++ {
+	var (
+		pubErr    error
+		duplicate bool
+	)
+	for try := 1; try <= DLQPublishAttempts; try++ {
 		ctx, cancel := context.WithTimeout(context.Background(), DLQPublishTimeout)
-		pubErr = s.pub.PublishToDLQ(ctx, tenantID, connID, msgID, m.Data, headers)
+		duplicate, pubErr = s.pub.publishToDLQ(ctx, tenantID, connID, msgID, m.Data, headers)
 		cancel()
-		if pubErr == nil || attempt == DLQPublishAttempts {
+		if pubErr == nil || try == DLQPublishAttempts {
 			break
 		}
-		wait := dlqRetryWaits[attempt-1]
+		wait := dlqRetryWaits[try-1]
 		s.opts.Logger.Warn("Failed to publish to DLQ; retrying",
 			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
-			"stream_seq", meta.Sequence.Stream, "dlq_attempt", attempt, "retry_in", wait,
+			"stream_seq", meta.Sequence.Stream, "dlq_attempt", try, "retry_in", wait,
 			"error", pubErr)
 		time.Sleep(wait)
 	}
 	stopHB()
-	last := int(meta.NumDelivered) >= MaxDeliveryAttempts
-	if pubErr != nil && !last {
+	switch {
+	case pubErr == nil:
+	case attempt < MaxDeliveryAttempts:
 		s.opts.Logger.Warn("Could not copy the message to the DLQ; retrying the delivery",
 			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
-			"stream_seq", meta.Sequence.Stream, "delivered", meta.NumDelivered,
+			"stream_seq", meta.Sequence.Stream, "delivered", attempt,
 			"dlq_attempts", DLQPublishAttempts, "error", pubErr)
 		s.retry(m, meta, err)
 		return
-	}
-	if pubErr != nil {
+	case !afterLast:
+		s.rememberLastError(meta.Sequence.Stream, err)
+		s.opts.Logger.Warn("Could not copy the message to the DLQ; it is left unacked and comes back once more, only to be copied to the DLQ",
+			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
+			"stream", meta.Stream, "stream_seq", meta.Sequence.Stream,
+			"delivered", attempt, "dlq_attempts", DLQPublishAttempts,
+			"last_error", safeurl.Detail(err), "error", pubErr)
+		return
+	default:
 		dlqPublishFailedCount.WithLabelValues(connID, s.opts.DurableName).Inc()
 		s.opts.Logger.Error("Could not copy the message to the DLQ; it is left unacked and stays only in "+meta.Stream,
 			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
 			"stream", meta.Stream, "stream_seq", meta.Sequence.Stream,
-			"delivered", meta.NumDelivered, "dlq_attempts", DLQPublishAttempts,
+			"delivered", attempt, "after_last_attempt", true, "dlq_attempts", DLQPublishAttempts,
 			"last_error", safeurl.Detail(err), "error", pubErr)
 		return
+	}
+	if duplicate && afterLast && s.takeCounted(meta.Sequence.Stream) {
+		// The DLQ held this message's copy already, made and counted by this
+		// process on the last attempt, whose ack never reached the server
+		// (#832). Any other duplicate is counted: the last attempt's copy
+		// may have been stored with every answer lost (a timeout), so that
+		// attempt counted nothing, or it ran on another replica that this
+		// process cannot ask. A rare double count beats a copy that
+		// vrsky_dlq_messages_total, and so DLQGrowing, never sees.
+		s.opts.Logger.Info("Message already in the DLQ; acked without a second copy",
+			"durable", s.opts.DurableName, "tenant_id", tenantID, "connection_id", connID,
+			"stream_seq", meta.Sequence.Stream, "delivered", attempt,
+			"after_last_attempt", true)
+		_ = m.Ack()
+		return
+	}
+	if attempt == MaxDeliveryAttempts && !afterLast {
+		s.rememberCounted(meta.Sequence.Stream)
 	}
 	dlqCount.WithLabelValues(connID, s.opts.DurableName).Inc()
 	s.opts.Logger.Warn("Message moved to DLQ",
 		"durable", s.opts.DurableName,
-		"delivered", meta.NumDelivered,
-		"dead_letter_now", !last,
+		"stream_seq", meta.Sequence.Stream,
+		"delivered", attempt,
+		"dead_letter_now", attempt < MaxDeliveryAttempts,
+		"after_last_attempt", afterLast,
+		"already_in_dlq", duplicate,
 		"last_error", safeurl.Detail(err))
 	_ = m.Ack()
 }
