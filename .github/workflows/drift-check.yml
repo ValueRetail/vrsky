@@ -11,7 +11,9 @@
 # Catch up. The check reads the digest every container actually runs,
 # compares it with the registry's :latest, and when anything differs
 # dispatches Catch up itself — connectors included only when a connector
-# drifted. It writes nothing else. A stopped cluster, or a build in progress
+# drifted. A core service with no running pod, still missing at a second
+# look five minutes later, turns the run red instead (#948). It writes
+# nothing else. A stopped cluster, or a build in progress
 # on main (the deploy job will roll it in a minute), makes it exit green
 # without looking (plans/digest-drift.md).
 name: Production check
@@ -93,29 +95,60 @@ jobs:
           cat latest.txt
       - name: Compare
         if: steps.gate.outputs.go == 'true'
+        # A digest other than :latest dispatches Catch up. A core service
+        # with no running pod (`absent:`) gets a second look five minutes
+        # later, since a pod may still be starting; one still missing then
+        # fails the run, so the CI failure alert opens its issue, and is not
+        # a reason to dispatch: Catch up cannot start a pod the cluster will
+        # not run, and would run again every time (#948).
         run: |
           infrastructure/azure/drift.sh running.txt latest.txt > drift.txt
+          if grep -q ' absent:' drift.txt; then
+            echo "no running pod: $(awk '$2 ~ /^absent:/ {printf "%s ", $1}' drift.txt)"
+            echo "looking again in 5 minutes"
+            sleep 300
+            infrastructure/azure/in-cluster.sh stage "bash infrastructure/azure/running-digests.sh" > running.txt
+            cat running.txt
+            infrastructure/azure/drift.sh running.txt latest.txt > drift.txt
+          fi
           if [ ! -s drift.txt ]; then
             echo "production is at main ($(wc -l < running.txt) running digests checked)"
             exit 0
           fi
+          grep -v ' absent:' drift.txt > roll.txt || true
+          grep ' absent:' drift.txt > absent.txt || true
           connectors=false
           while read -r name _; do
             case " management-api ui data-filter data-converter alert-responder " in
               *" $name "*) ;;
               *) connectors=true ;;
             esac
-          done < drift.txt
+          done < roll.txt
           {
-            echo "## Production is behind main"; echo
+            if [ -s roll.txt ]; then echo "## Production is behind main"; else echo "## A core service is not running"; fi
+            echo
             echo "| service | running | registry |"; echo "|---|---|---|"
             awk '{printf "| %s | %s | %s |\n", $1, substr($2, 8, 12), (substr($3, 1, 7) == "sha256:" ? substr($3, 8, 12) : $3)}' drift.txt
-            echo; echo "Catch up dispatched (connectors: $connectors)."
+            echo
+            if [ -s roll.txt ]; then echo "Catch up dispatched (connectors: $connectors)."; fi
+            if [ -s absent.txt ]; then
+              echo "Still not running at a second look five minutes later: $(awk '{printf "%s ", $1}' absent.txt)"
+              echo "Catch up was not dispatched for these; it cannot start a pod the cluster will not run."
+              echo "See *A core service is not running* in docs/operator/deploy.md."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice title=Production is behind main::$(wc -l < drift.txt) service(s) drifted; Catch up dispatched (connectors: $connectors)."
-          gh workflow run catch-up.yml --repo "$GITHUB_REPOSITORY" --ref main -f connectors="$connectors"
+          if [ -s roll.txt ]; then
+            echo "::notice title=Production is behind main::$(wc -l < roll.txt) service(s) drifted; Catch up dispatched (connectors: $connectors)."
+            gh workflow run catch-up.yml --repo "$GITHUB_REPOSITORY" --ref main -f connectors="$connectors"
+          fi
+          if [ -s absent.txt ]; then
+            echo "::error title=Core service not running::$(awk '{printf "%s ", $1}' absent.txt)still has no running pod at a second look five minutes later; see docs/operator/deploy.md."
+            exit 1
+          fi
       - name: Monitoring verdict
-        if: steps.gate.outputs.go == 'true' && steps.alive.outcome == 'failure'
+        # !cancelled(): a red Compare (a core service not running) must not
+        # hide a dead monitoring stack.
+        if: "!cancelled() && steps.gate.outputs.go == 'true' && steps.alive.outcome == 'failure'"
         run: |
           echo "::error title=Monitoring is not alive::Prometheus or Alertmanager is not reporting the Watchdog; see the Monitoring alive step."
           exit 1

@@ -2644,6 +2644,11 @@ func TestDriftCheckWorkflow(t *testing.T) {
 			compare = i
 		case strings.Contains(st.If, "steps.alive.outcome == 'failure'") && strings.Contains(st.Run, "exit 1"):
 			verdict = i
+			// The Compare step fails the run for a core service that is not
+			// running (#948); that must not skip this verdict.
+			if !strings.Contains(st.If, "!cancelled()") {
+				t.Errorf("the monitoring verdict must run after a failed step too (`!cancelled() && …`), got if=%q", st.If)
+			}
 		}
 	}
 	if alive < 0 {
@@ -2664,6 +2669,180 @@ func TestDriftCheckWorkflow(t *testing.T) {
 		if strings.Contains(all, forbidden) {
 			t.Errorf("drift check runs %q; it must only compare and dispatch Catch up", forbidden)
 		}
+	}
+}
+
+// The Compare step's decision, run as GitHub runs it (`bash -e`) on fixture
+// listings, with stubs for everything that reaches out: in-cluster.sh (the
+// second look), gh (the dispatch) and sleep (#948). A digest other than
+// :latest dispatches Catch up; a core service with no running pod gets one
+// more look five minutes later and, still missing, turns the run red
+// without a dispatch, since Catch up cannot start a pod the cluster will not
+// run and would be dispatched again on every run. A pod that was only
+// starting is running at the second look and the run stays green.
+func TestDriftCompareStep(t *testing.T) {
+	bash := "/bin/bash"
+	if _, err := os.Stat(bash); err != nil {
+		t.Skip("/bin/bash not available")
+	}
+	var script string
+	for _, st := range parseWorkflow(t, "drift-check.yml").Jobs["drift"].Steps {
+		if st.Name == "Compare" {
+			script = st.Run
+		}
+	}
+	if script == "" || !strings.Contains(script, "drift.sh") {
+		t.Fatal("drift-check.yml has no Compare step running drift.sh")
+	}
+	if strings.Contains(script, "${{") {
+		t.Fatal("the Compare step uses a ${{ }} expression; this test runs its script as written and cannot expand it")
+	}
+	realDrift, err := os.ReadFile(filepath.Join("..", "..", "..", "infrastructure", "azure", "drift.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const api, ui, filter, conv, alert, sitoo, old = "sha256:" + "a000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "b000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "c000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "d000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "e000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "f000000000000000000000000000000000000000000000000000000000000000",
+		"sha256:" + "0000000000000000000000000000000000000000000000000000000000000001"
+	latest := "management-api " + api + "\nui " + ui + "\ndata-filter " + filter + "\ndata-converter " + conv + "\nalert-responder " + alert + "\nsitoo-consumer " + sitoo + "\n"
+	atMain := "management-api " + api + "\nui " + ui + "\ndata-filter " + filter + "\ndata-converter " + conv + "\nalert-responder " + alert + "\nsitoo-consumer " + sitoo + "\n"
+	without := func(s, name, digest string) string { return strings.Replace(s, name+" "+digest+"\n", "", 1) }
+	replace := func(s, name, from, to string) string {
+		return strings.Replace(s, name+" "+from+"\n", name+" "+to+"\n", 1)
+	}
+	noAlert := without(atMain, "alert-responder", alert)
+	connBehind := replace(atMain, "sitoo-consumer", sitoo, old)
+	const fail = "FAIL"
+	cases := []struct {
+		name     string
+		running  string
+		second   string // what the second look reads; "" = must not happen, fail = in-cluster.sh fails
+		exit     int
+		dispatch string // connectors value of the one dispatch, "" = no dispatch
+		summary  string // must be in the step summary
+	}{
+		{name: "no drift", running: atMain, exit: 0},
+		{name: "core behind", running: replace(atMain, "management-api", api, old), exit: 0, dispatch: "false", summary: "Production is behind main"},
+		{name: "connector behind", running: connBehind, exit: 0, dispatch: "true", summary: "Catch up dispatched (connectors: true)"},
+		{name: "all absent, still absent at the second look", running: noAlert, second: noAlert, exit: 1,
+			summary: "A core service is not running"},
+		{name: "every core service absent", running: "sitoo-consumer " + sitoo + "\n", second: "sitoo-consumer " + sitoo + "\n", exit: 1,
+			summary: "management-api"},
+		{name: "absent, then running: a pod still starting", running: noAlert, second: atMain, exit: 0},
+		{name: "mixed, still absent: dispatch and red", running: without(connBehind, "alert-responder", alert),
+			second: without(connBehind, "alert-responder", alert), exit: 1, dispatch: "true", summary: "alert-responder"},
+		{name: "mixed core behind, still absent", running: without(replace(atMain, "ui", ui, old), "alert-responder", alert),
+			second: without(replace(atMain, "ui", ui, old), "alert-responder", alert), exit: 1, dispatch: "false"},
+		{name: "mixed, the absent pod comes up", running: without(connBehind, "alert-responder", alert), second: connBehind,
+			exit: 0, dispatch: "true"},
+		{name: "the second look fails", running: noAlert, second: fail, exit: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			azure := filepath.Join(dir, "infrastructure", "azure")
+			for _, d := range []string{bin, azure, filepath.Join(dir, "stage")} {
+				if err := os.MkdirAll(d, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			second := tc.second
+			if second == fail {
+				second = ""
+			}
+			files := map[string]string{
+				"running.txt":  tc.running,
+				"latest.txt":   latest,
+				"running2.txt": second,
+			}
+			for name, body := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inCluster := "#!/bin/sh\necho \"$*\" >> \"$STUB_DIR/in-cluster.log\"\n" +
+				"[ \"$1\" = stage ] && [ \"$2\" = \"bash infrastructure/azure/running-digests.sh\" ] || { echo \"stub in-cluster.sh: unexpected $*\" >&2; exit 99; }\n"
+			if tc.second == fail {
+				inCluster += "echo 'in-cluster: command exited 1' >&2\nexit 1\n"
+			} else {
+				inCluster += "cat \"$STUB_DIR/running2.txt\"\n"
+			}
+			stubs := map[string]string{
+				filepath.Join(azure, "drift.sh"):      string(realDrift),
+				filepath.Join(azure, "in-cluster.sh"): inCluster,
+				filepath.Join(bin, "gh"):              "#!/bin/sh\necho \"$*\" >> \"$STUB_DIR/gh.log\"\n",
+				filepath.Join(bin, "sleep"):           "#!/bin/sh\necho \"$*\" >> \"$STUB_DIR/sleep.log\"\n",
+				filepath.Join(bin, "az"):              "#!/bin/sh\necho \"stub az: must not run\" >&2\nexit 99\n",
+				filepath.Join(bin, "kubectl"):         "#!/bin/sh\necho \"stub kubectl: must not run\" >&2\nexit 99\n",
+			}
+			for path, body := range stubs {
+				if err := os.WriteFile(path, []byte(body), 0o755); err != nil { //nolint:gosec // the stubs must be executable
+					t.Fatal(err)
+				}
+			}
+			summary := filepath.Join(dir, "summary.md")
+			env := []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + dir, "KUBECONFIG=/dev/null", "STUB_DIR=" + dir,
+				"GITHUB_STEP_SUMMARY=" + summary, "GITHUB_REPOSITORY=ValueRetail/vrsky"}
+			// Never dispatch for real: gh must be the stub.
+			probe := exec.Command("/bin/sh", "-c", "command -v gh")
+			probe.Env = env
+			if got, err := probe.Output(); err != nil || strings.TrimSpace(string(got)) != filepath.Join(bin, "gh") {
+				t.Fatalf("gh resolves to %q (%v), not the stub; refusing to run the step", got, err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "compare.sh"), []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(bash, "-e", "compare.sh")
+			cmd.Dir = dir
+			cmd.Env = env
+			out, err := cmd.CombinedOutput()
+			code := 0
+			if err != nil {
+				var ee *exec.ExitError
+				if !errors.As(err, &ee) {
+					t.Fatalf("Compare step: %v\n%s", err, out)
+				}
+				code = ee.ExitCode()
+			}
+			if code != tc.exit {
+				t.Errorf("Compare step exited %d, want %d\n%s", code, tc.exit, out)
+			}
+			read := func(name string) string {
+				b, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // inside the test's temp dir
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				return string(b)
+			}
+			wantGh := ""
+			if tc.dispatch != "" {
+				wantGh = "workflow run catch-up.yml --repo ValueRetail/vrsky --ref main -f connectors=" + tc.dispatch + "\n"
+			}
+			if got := read("gh.log"); got != wantGh {
+				t.Errorf("gh calls\n got %q\nwant %q\n%s", got, wantGh, out)
+			}
+			wantSleep, wantLook := "", ""
+			if tc.second != "" {
+				wantSleep, wantLook = "300\n", "stage bash infrastructure/azure/running-digests.sh\n"
+			}
+			if got := read("sleep.log"); got != wantSleep {
+				t.Errorf("sleep calls %q, want %q", got, wantSleep)
+			}
+			if got := read("in-cluster.log"); got != wantLook {
+				t.Errorf("second looks %q, want %q", got, wantLook)
+			}
+			if tc.exit == 1 && tc.second != fail && !strings.Contains(string(out), "::error title=Core service not running::") {
+				t.Errorf("a red run must say why with an ::error annotation\n%s", out)
+			}
+			if tc.summary != "" && !strings.Contains(read("summary.md"), tc.summary) {
+				t.Errorf("summary lacks %q:\n%s", tc.summary, read("summary.md"))
+			}
+		})
 	}
 }
 
