@@ -11,7 +11,9 @@
 # Catch up. The check reads the digest every container actually runs,
 # compares it with the registry's :latest, and when anything differs
 # dispatches Catch up itself — connectors included only when a connector
-# drifted. It writes nothing else. A stopped cluster, or a build in progress
+# drifted. A core service with no running pod, still missing at a second
+# look five minutes later, turns the run red, and dispatches Catch up only
+# if none ran in the last six hours (#948). It writes nothing else. A stopped cluster, or a build in progress
 # on main (the deploy job will roll it in a minute), makes it exit green
 # without looking (plans/digest-drift.md).
 name: Production check
@@ -47,7 +49,7 @@ jobs:
         id: gate
         run: |
           state=$(az aks show -g "$AKS_RESOURCE_GROUP" -n vrsky-prod --query powerState.code -o tsv)
-          building=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-push.yml --branch main --status in_progress --json databaseId -q length)
+          building=$(infrastructure/azure/build-in-progress.sh)
           echo "cluster $state, builds in progress on main: $building"
           if [ "$state" != Running ]; then
             echo "go=false" >> "$GITHUB_OUTPUT"
@@ -93,29 +95,94 @@ jobs:
           cat latest.txt
       - name: Compare
         if: steps.gate.outputs.go == 'true'
+        # A digest other than :latest dispatches Catch up. A core service
+        # with no running pod (`absent:`) gets a second look five minutes
+        # later; one still missing then fails the run, so the CI failure
+        # alert opens its issue (#948). It also dispatches Catch up, which
+        # fixes slow pulls after a start (ephemeral OS disks pull every
+        # image again) and a stale acr-pull copy (#497), but at most once in
+        # six hours: a pod Catch up cannot start would otherwise loop it on
+        # every run. After the wait the Gate's build check runs again, so a
+        # dispatch never takes a deploy's place in the `production` queue.
         run: |
           infrastructure/azure/drift.sh running.txt latest.txt > drift.txt
+          looked=false second=ok
+          if grep -q ' absent:' drift.txt; then
+            looked=true
+            echo "no running pod: $(awk '$2 ~ /^absent:/ {printf "%s ", $1}' drift.txt)"
+            echo "looking again in 5 minutes"
+            sleep 300
+            if infrastructure/azure/in-cluster.sh stage "bash infrastructure/azure/running-digests.sh" > running2.txt; then
+              mv running2.txt running.txt
+              cat running.txt
+              infrastructure/azure/drift.sh running.txt latest.txt > drift.txt
+            else
+              second=failed
+              echo "::warning title=Second look failed::Going on with the first look; Catch up is dispatched only for digest drift."
+            fi
+          fi
           if [ ! -s drift.txt ]; then
             echo "production is at main ($(wc -l < running.txt) running digests checked)"
             exit 0
           fi
+          grep -v ' absent:' drift.txt > roll.txt || true
+          grep ' absent:' drift.txt > absent.txt || true
           connectors=false
           while read -r name _; do
             case " management-api ui data-filter data-converter alert-responder " in
               *" $name "*) ;;
               *) connectors=true ;;
             esac
-          done < drift.txt
+          done < roll.txt
+          dispatch="" red="" undecided="" note=""
+          if [ -s absent.txt ] && [ "$second" = ok ]; then
+            red="$(awk '{printf "%s ", $1}' absent.txt)still has no running pod at a second look five minutes later; see docs/operator/deploy.md."
+          elif [ -s absent.txt ]; then
+            red="$(awk '{printf "%s ", $1}' absent.txt)had no running pod, and the second look failed; see docs/operator/deploy.md."
+          fi
+          if [ -s roll.txt ]; then
+            dispatch=$connectors
+          elif [ -s absent.txt ] && [ "$second" = ok ]; then
+            recent=unknown
+            if runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow catch-up.yml -L 5 --json createdAt); then
+              recent=$(printf '%s' "$runs" | jq '[.[] | select((.createdAt | fromdateiso8601) > now - 6 * 3600)] | length') || recent=unknown
+            fi
+            case "$recent" in
+              0) dispatch=false note="No Catch up in the last six hours, so one was dispatched for the services not running." ;;
+              [1-9]*) note="Catch up already ran in the last six hours, so it was not dispatched again." ;;
+              *) note="Could not list the Catch up runs, so Catch up was not dispatched."
+                 echo "::warning title=Catch up runs unknown::$note" ;;
+            esac
+          fi
+          if [ -n "$dispatch" ] && [ "$looked" = true ]; then
+            if ! building=$(infrastructure/azure/build-in-progress.sh); then
+              dispatch="" note="Could not tell whether a build is in progress on main, so Catch up was not dispatched."
+              undecided=$note
+            elif [ "$building" != 0 ]; then
+              dispatch="" note="A build started on main during the second look; its deploy rolls main, so Catch up was not dispatched."
+            fi
+          fi
           {
-            echo "## Production is behind main"; echo
+            if [ -s roll.txt ]; then echo "## Production is behind main"; else echo "## A core service is not running"; fi
+            echo
             echo "| service | running | registry |"; echo "|---|---|---|"
             awk '{printf "| %s | %s | %s |\n", $1, substr($2, 8, 12), (substr($3, 1, 7) == "sha256:" ? substr($3, 8, 12) : $3)}' drift.txt
-            echo; echo "Catch up dispatched (connectors: $connectors)."
+            echo
+            if [ -n "$dispatch" ]; then echo "Catch up dispatched (connectors: $dispatch)."; fi
+            if [ -n "$note" ]; then echo "$note"; fi
+            if [ -n "$red" ]; then echo "Not running: $red"; fi
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice title=Production is behind main::$(wc -l < drift.txt) service(s) drifted; Catch up dispatched (connectors: $connectors)."
-          gh workflow run catch-up.yml --repo "$GITHUB_REPOSITORY" --ref main -f connectors="$connectors"
+          if [ -n "$dispatch" ]; then
+            echo "::notice title=Catch up dispatched::$(wc -l < drift.txt) service(s) not at main; connectors: $dispatch."
+            gh workflow run catch-up.yml --repo "$GITHUB_REPOSITORY" --ref main -f connectors="$dispatch"
+          fi
+          if [ -n "$undecided" ]; then echo "::error title=Build check failed::$undecided"; fi
+          if [ -n "$red" ]; then echo "::error title=Core service not running::$red"; fi
+          if [ -n "$red" ] || [ -n "$undecided" ]; then exit 1; fi
       - name: Monitoring verdict
-        if: steps.gate.outputs.go == 'true' && steps.alive.outcome == 'failure'
+        # !cancelled(): a red Compare (a core service not running) must not
+        # hide a dead monitoring stack.
+        if: "!cancelled() && steps.gate.outputs.go == 'true' && steps.alive.outcome == 'failure'"
         run: |
           echo "::error title=Monitoring is not alive::Prometheus or Alertmanager is not reporting the Watchdog; see the Monitoring alive step."
           exit 1
