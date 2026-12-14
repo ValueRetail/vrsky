@@ -12,8 +12,8 @@
 # compares it with the registry's :latest, and when anything differs
 # dispatches Catch up itself — connectors included only when a connector
 # drifted. A core service with no running pod, still missing at a second
-# look five minutes later, turns the run red instead (#948). It writes
-# nothing else. A stopped cluster, or a build in progress
+# look five minutes later, turns the run red, and dispatches Catch up only
+# if none ran in the last six hours (#948). It writes nothing else. A stopped cluster, or a build in progress
 # on main (the deploy job will roll it in a minute), makes it exit green
 # without looking (plans/digest-drift.md).
 name: Production check
