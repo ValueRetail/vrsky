@@ -3288,7 +3288,7 @@ agent destination is described on its <a href="../../connectors/remote-agent/">o
   schedule (about 2.5 minutes) leaves the messages that were in flight in the
   DLQ; retry them once the database is back. Every destination's worker
   gives up on the same message, and their copies collapse into one DLQ entry
-  only within the DLQ's 2-minute duplicate window; a worker that falls
+  only within the DLQ's 10-minute duplicate window; a worker that falls
   further behind writes its own. Several entries with the same envelope id
   are one message: retry only one of them, since a retry goes to every
   destination again. The <code>X-Vrsky-Worker</code> header says which worker gave up.
@@ -3302,23 +3302,40 @@ agent destination is described on its <a href="../../connectors/remote-agent/">o
 <h2 id="a-message-that-could-not-be-dead-lettered">A message that could not be dead-lettered<a class="headerlink" href="#a-message-that-could-not-be-dead-lettered" title="Permanent link">&para;</a></h2>
 <p>On a message's fifth and last attempt the worker copies it to the DLQ. If
 that copy fails, it tries twice more (after 500 ms and 2 s). If all three
-fail (#811):</p>
+fail, or the worker is killed or loses its connection during the fifth
+attempt, the message comes back once more about two minutes later (#832).
+That sixth delivery does not deliver anything: it only tries the DLQ copy
+again, three times. The worker logs for the first round:</p>
+<ul>
+<li><code>Could not copy the message to the DLQ; it is left unacked and comes back
+  once more, only to be copied to the DLQ</code> at warn level. Nothing to do
+  yet.</li>
+</ul>
+<p>Its DLQ entry says <code>X-Vrsky-Delivered: 5</code> like any other. When the fifth
+attempt's worker stopped, or another replica handled the sixth delivery,
+the entry's error is <code>the last delivery attempt did not finish (the worker
+stopped, or could not reach the dead-letter queue); it may or may not have
+reached the target</code>. Before you retry such an entry, check the target: a
+worker killed after delivering but before acking leaves the same entry.</p>
+<p>If the copy fails on the sixth delivery too (#811):</p>
 <ul>
 <li>The worker logs <code>Could not copy the message to the DLQ; it is left unacked
   and stays only in VRSKY_DATA</code> at error level, with <code>tenant_id</code>,
   <code>connection_id</code>, <code>durable</code>, <code>stream_seq</code>, <code>last_error</code> (why the delivery
   failed) and <code>error</code> (why the DLQ copy failed).</li>
-<li><code>vrsky_dlq_publish_failed_total{pipeline_id, worker}</code> goes up. No alert
-  is wired to it yet.</li>
+<li><code>vrsky_dlq_publish_failed_total{pipeline_id, worker}</code> goes up, once per
+  message. No alert is wired to it yet.</li>
 <li>The message is not retried again: NATS never delivers a message to the
-  same worker more than five times. Usually it is not in the DLQ view
+  same worker more than six times. Usually it is not in the DLQ view
   either (but see below).</li>
 </ul>
+<p>A worker killed during the sixth delivery as well leaves no log line, only
+NATS's <code>MAX_DELIVERIES</code> advisory for that stream sequence.</p>
 <p>A message sent to the DLQ on an earlier attempt, because its error is one
 that goes there at once (#825), is not stranded when the copy fails: the
 worker logs <code>Could not copy the message to the DLQ; retrying the delivery</code>,
 the message is retried on the usual backoff, and the next attempt tries the
-DLQ again. Only a failed copy on the fifth attempt ends as below.</p>
+DLQ again.</p>
 <p>The payload is still in the <code>VRSKY_DATA</code> stream at that sequence, for up to
 72 hours (less if the stream hits its size cap). There is no button for it
 yet. First check whether a copy got into the DLQ after all: when the tries
@@ -3335,6 +3352,33 @@ connection's DLQ view and can be retried or discarded there like any other
 entry.</p>
 <p>A failing DLQ copy usually means JetStream itself is unwell (a restart, a
 full disk): check the NATS pod and its logs first.</p>
+<h3 id="after-the-832-deploy">After the #832 deploy<a class="headerlink" href="#after-the-832-deploy" title="Permanent link">&para;</a></h3>
+<p>No step is needed. Each worker raises its durable's <code>MaxDeliver</code> from 5 to 6
+in place when it starts (logged as <code>reconciled durable consumer config</code> with
+<code>changed=[max_deliver]</code>), keeping its position, and the first service to
+start raises <code>VRSKY_DLQ</code>'s duplicate window from 2 to 10 minutes. To check,
+read-only, from a nats-box pod: <code>nats consumer info VRSKY_DATA &lt;durable&gt;</code>
+shows <code>Maximum Deliveries: 6</code>, and <code>nats stream info VRSKY_DLQ</code> shows
+<code>Duplicate Window: 10m0s</code>. A durable whose worker has not started since
+(an agent's output durable while the agent is offline, say) keeps 5 until
+it does; nothing is delivered on it meanwhile. During the rollout a pod
+still on the old code can get a sixth delivery and run Deliver on it once
+more.</p>
+<p>Don't deploy this while the NATS disk swap in <code>plans/disk-costs.md</code> is
+under way. That swap raises <code>VRSKY_DATA</code> and <code>VRSKY_DLQ</code> to R3 by hand, and
+the first new pod sends the full wanted <code>VRSKY_DLQ</code> config, which puts
+<code>Replicas</code> (and any other field set by hand) back to its default, R1.
+<code>VRSKY_DATA</code> is not changed by this deploy and keeps its R3, but the same
+reset would hit it on any deploy that changes its config in
+<code>EnsureStreams</code>.</p>
+<p>Two copies of one message in the DLQ, with the same
+<code>Nats-Msg-Id: VRSKY_DATA-&lt;stream_seq&gt;</code>, mean the sixth delivery came more
+than 10 minutes after a fifth attempt whose copy was stored and whose ack
+was lost. The usual cause is a parked cluster (<code>az aks stop</code>): a worker
+stopped between the copy and the ack gets the sixth delivery after the
+next start. CrashLoopBackOff can do it too, if a pod stays down for more
+than about 8 minutes. Nothing is lost; retry or discard only one of the
+two.</p>
 <h2 id="the-file-output-panel-says-load-failed-or-shows-no-files">The File Output panel says "Load failed", or shows no files<a class="headerlink" href="#the-file-output-panel-says-load-failed-or-shows-no-files" title="Permanent link">&para;</a></h2>
 <p>The panel and the upload box go through the management API
 (<code>/api/v1/connections/{id}/files</code>). Before that they addressed the worker's own
