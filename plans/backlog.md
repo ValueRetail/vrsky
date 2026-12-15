@@ -2111,15 +2111,11 @@ Last updated 2026-10-28.
     (`src/cmd/bifrost-catalogue-producer/report_stub_test.go`). #968's test
     works around it. Number the ids by seq, or take a prefix. Found in #968.
 
-275. **With two sources in a pipeline, every node fed by a source takes both
-    sources' copies.** A source leaves `_last_processed_by` empty, so the route
-    rule (`src/pkg/noderoute`) can't tell one source's copy from another's:
-    with `c1 → p1` and `c2 → conv → p2`, p1 also writes c2's raw messages,
-    and conv converts c1's. Older than #967, which kept the rule as it is
-    for sources and counts two sources straight into a node as one branch.
-    A fix would have sources stamp their own node id (or the envelope carry
-    it) and the rule match it; check what the consumers and the SDK set
-    first. Found in #967. Filed as #973.
+275. ~~**With two sources in a pipeline, every node fed by a source takes both
+    sources' copies.**~~ (#973, done: a pipeline has one source. A second one
+    is refused at start and in the builder, since production could never start
+    such a pipeline. Telling two sources apart in the routing was looked at
+    and not built; see `plans/issue-973-two-sources.md`.)
 
 276. **`ensure` drops the error of a stream update without a log line.**
     `EnsureStreams` updates `VRSKY_DATA` or `VRSKY_DLQ` when their config
@@ -2186,11 +2182,24 @@ Last updated 2026-10-28.
     canvas with a stopped pipeline and no reason. Show `refusalMessage`
     (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
     in #964.
+
 296. **Saved nodes have no names to show in a refusal.** On the connection
     list and detail pages a refused start names nodes by id, since a saved
     node carries no label (the canvas label is not sent). Send the label in
     the node config, or look the name up from the type, so those pages can
     use `refusalMessage`'s node names too. Found in #964.
+
+305. **The tenant bridge loses copies that went through a converter or filter
+    in the shared pipeline.** `handleSourceMessage`
+    (`src/cmd/tenant-consumer/bridge.go`) copies the source envelope's
+    metadata as it is, `_last_processed_by` included, so in the receiving
+    pipeline a node fed by the tenant source acks such a copy unsent. Found in
+    #973. Filed as #984.
+
+306. **Tenant bridge: a re-run request ignores whether the owner stopped the
+    pipeline.** `triggerSourcePipeline` (`src/cmd/tenant-consumer/bridge.go`)
+    doesn't go through the management API's start path. Read from the code,
+    not reproduced. Found in #973. Filed as #985.
 
 311. **A Google Cloud Storage call to an endpoint that does not answer keeps
     retrying until its context ends.** List and Get against a closed port had
@@ -2205,6 +2214,13 @@ Last updated 2026-10-28.
     `finishConn` with status `error`, which leaves `last_error` empty. Write
     `safeurl.TenantText(err)` there, as the refused starts do. Since #872 an
     unusable Azure endpoint ends up here as well. Found in the #988 review.
+
+320. **Two nodes with the same id pass the save check.** `ValidateDAG`
+    (`src/pkg/managementapi/validator.go`) doesn't refuse duplicate node
+    ids. The builder can't draw them, only the API can save them, and a
+    pipeline whose one source is listed twice is then refused at start with
+    a reason that names the same id twice. Refuse duplicates on save. Found
+    in the review of #987.
 
 ## Human
 

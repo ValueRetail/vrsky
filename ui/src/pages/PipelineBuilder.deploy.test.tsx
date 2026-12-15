@@ -153,6 +153,22 @@ describe('PipelineBuilder deploy', () => {
     expect(useCanvasStore.getState().canvases[0].deployedConnectionId).toBe(CONN)
   })
 
+  // A redeploy stops the running connection first, so the refusal has to come
+  // before that (#973).
+  it('two inputs: Deploy gives the reason and leaves the running connection alone', async () => {
+    const c = canvas({ deployedConnectionId: CONN }, true)
+    c.nodes.push({ id: 'in-2', type: 'input', data: { label: 'Input 2', type: 'input', config: { type: 'http' } }, position: { x: 0, y: 100 } })
+    c.edges.push({ id: 'e2', source: 'in-2', target: 'out-1' })
+    seed(c)
+    showBuilder()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Deploy' }))
+
+    expect(await screen.findByText(/The pipeline has 2 inputs \('Input 1', 'Input 2'\); it can have one/)).toBeInTheDocument()
+    expect(post).not.toHaveBeenCalled()
+    expect(put).not.toHaveBeenCalled()
+  })
+
   it('shows a direct source the subject its publisher must write to, with both ids', async () => {
     const c = canvas({}, true)
     c.nodes[0].data.config = { type: 'direct' }
