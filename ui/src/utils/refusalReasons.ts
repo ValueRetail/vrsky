@@ -20,6 +20,14 @@ import { getErrorMessage } from './errors'
 export const MAX_REASONS = 5
 const MAX_REASON_LENGTH = 300
 
+/** What refusalMessage puts between the message and the first reason. */
+const LIST_START = ':\n• '
+
+/** True when a message was built by refusalMessage and carries reasons. */
+export function carriesReasons(message: string): boolean {
+  return message.includes(LIST_START)
+}
+
 /** Node id -> the name the user sees on the canvas. */
 export type NodeNames = Record<string, string> | ReadonlyMap<string, string>
 
@@ -52,18 +60,22 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** Swaps node ids in a reason for the nodes' names. Unknown ids stay as they are. */
+/**
+ * Swaps node ids for the nodes' names, in one pass, so a name that happens to
+ * equal another node's id is never replaced again. Only an id written as a
+ * node reference is touched (`node X:`, `node X (kind)`, `'X'`), so an id such
+ * as `file` is left alone in ordinary text. Unknown ids stay as they are.
+ */
 function nameNodes(reason: string, names: NodeNames | undefined): string {
   if (!names) return reason
   const entries = names instanceof Map ? [...names.entries()] : Object.entries(names)
+  const byId = new Map<string, string>()
+  for (const [id, name] of entries) if (id && name && name !== id) byId.set(id, name)
+  if (byId.size === 0) return reason
   // Longest id first, so an id that starts another is not cut short.
-  entries.sort((a, b) => b[0].length - a[0].length)
-  let out = reason
-  for (const [id, name] of entries) {
-    if (!id || !name || name === id) continue
-    out = out.replace(new RegExp(`(?<![\\w.-])${escapeRegExp(id)}(?![\\w-])`, 'g'), () => name)
-  }
-  return out
+  const alt = [...byId.keys()].sort((x, y) => y.length - x.length).map(escapeRegExp).join('|')
+  const re = new RegExp(`(node )(${alt})(?=:| \\()|(')(${alt})(?=')`, 'g')
+  return reason.replace(re, (_m, p1, id1, p3, id2) => (p1 ? p1 + byId.get(id1) : p3 + byId.get(id2)))
 }
 
 /** Every reason the API gave, cleaned up, with node ids named when names is given. */
@@ -71,12 +83,13 @@ export function refusalReasons(err: unknown, names?: NodeNames): string[] {
   const seen = new Set<string>()
   const out: string[] = []
   for (const item of rawErrors(err)) {
-    let text = reasonText(item).replace(/\s+/g, ' ').trim()
-    if (!text) continue
-    text = nameNodes(text, names)
+    const raw = reasonText(item).replace(/\s+/g, ' ').trim()
+    // Dedupe the server's own text, before naming, so two different nodes
+    // that share a name never merge into one reason.
+    if (!raw || seen.has(raw)) continue
+    seen.add(raw)
+    let text = nameNodes(raw, names)
     if (text.length > MAX_REASON_LENGTH) text = `${text.slice(0, MAX_REASON_LENGTH)}…`
-    if (seen.has(text)) continue
-    seen.add(text)
     out.push(text)
   }
   return out

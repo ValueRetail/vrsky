@@ -94,4 +94,29 @@ describe('refusalReasons / refusalMessage (#964)', () => {
     const err = refused('X', 'm', ['node a: <img src=x onerror=alert(1)>'])
     expect(refusalReasons(err)).toEqual(['node a: <img src=x onerror=alert(1)>'])
   })
+
+  it('names nodes in one pass: a name equal to another node\'s id is not replaced again', () => {
+    const err = refused('NodeConfigError', 'm', ['node n1: bad', 'node n2: worse'])
+    expect(refusalReasons(err, { n1: 'n2', n2: 'Output' })).toEqual(['node n2: bad', 'node Output: worse'])
+  })
+
+  it('replaces an id only where it is written as a node reference', () => {
+    const err = refused('NodeConfigError', 'm', [
+      'node file: no type selected',
+      'node x (file): file output path is required',
+      "orphaned node 'file': not on path",
+      'the file could not be read',
+    ])
+    expect(refusalReasons(err, { file: 'Output', x: 'X' })).toEqual([
+      'node Output: no type selected',
+      'node X (file): file output path is required',
+      "orphaned node 'Output': not on path",
+      'the file could not be read',
+    ])
+  })
+
+  it('dedupes the server text before naming: two nodes with one name stay two reasons', () => {
+    const err = refused('NodeConfigError', 'm', ['node a: bad', 'node b: bad', 'node a: bad'])
+    expect(refusalReasons(err, { a: 'Output', b: 'Output' })).toEqual(['node Output: bad', 'node Output: bad'])
+  })
 })

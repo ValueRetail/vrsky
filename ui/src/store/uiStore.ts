@@ -3,6 +3,7 @@
  * Manages UI state (notifications, dialogs, sidebar, etc.)
  */
 
+import { carriesReasons } from '../utils/refusalReasons'
 import { create } from 'zustand'
 import type { Notification, ConfirmDialogConfig } from '../types/models'
 
@@ -48,7 +49,9 @@ export const useUIStore = create<UIStore>((set, get) => ({
     const newNotification: Notification = {
       ...notification,
       id,
-      duration: notification.duration ?? 5000,
+      // A toast that lists reasons (refusalMessage) stays until dismissed:
+      // 5 seconds is too short to read a list. Duration 0 means no timer.
+      duration: notification.duration ?? (carriesReasons(notification.message) ? 0 : 5000),
     }
 
     set((state) => ({

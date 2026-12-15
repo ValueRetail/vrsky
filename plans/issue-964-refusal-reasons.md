@@ -35,6 +35,18 @@ errors). `apiClient` rejects with `VRSkyAPIError` whose `details` is
   list Start, connection detail Start and Clone (a clone is a create, so it can
   be refused as a save).
 
+## Round 2 (review)
+
+- A toast whose message carries a reason list (`carriesReasons`, checked in
+  `uiStore.addNotification`, so every caller gets it) has duration 0, which
+  the store treats as "no timer"; the toast has a dismiss button. An explicit
+  duration is kept. Plain messages stay at 5 s. The toast body scrolls past
+  `max-h-60`.
+- `nameNodes` is one regex pass over all ids (longest first, escaped), and
+  only touches `node X:`, `node X (kind)` and `'X'`. Reasons are deduped
+  before naming.
+- The connection detail page's Start and Clone have page tests.
+
 ## Not covered
 
 Onboarding wizard swallows a refused start on purpose ("best-effort"); that is
