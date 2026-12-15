@@ -32,11 +32,13 @@ import (
 // (skipped without it).
 
 const (
-	edStored = `st0red pass'w\rd`          // the source role's password, in tenant A's secret
-	edWrong  = "typed-wrong-pa55"          // not the role's password
-	edOther  = "the-other-workspace-pa55"  // tenant B's secret
-	edToken  = "test-aux-token-0123456789" // WORKER_AUX_TOKEN
-	edKey    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	edStored = `st0red pass'w\rd` // the source role's password, in tenant A's secret
+	// The part of it that reads the same however often it is JSON-escaped.
+	edStoredPart = "st0red pass"
+	edWrong      = "typed-wrong-pa55"          // not the role's password
+	edOther      = "the-other-workspace-pa55"  // tenant B's secret
+	edToken      = "test-aux-token-0123456789" // WORKER_AUX_TOKEN
+	edKey        = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
 var edEndpoints = []string{"test-connection", "sample-data", "schema"}
@@ -195,19 +197,13 @@ func (e *editorEnv) post(t *testing.T, endpoint string, body map[string]any) (st
 		t.Fatal(err)
 	}
 	for what, text := range map[string]string{"answer": string(out), "log": string(logged)} {
-		for _, leak := range []string{edStored, jsonText(edStored), edWrong, edOther, "password="} {
+		for _, leak := range []string{edStoredPart, edWrong, edOther, "password="} {
 			if strings.Contains(text, leak) {
 				t.Errorf("the %s holds %q: %s", what, leak, text)
 			}
 		}
 	}
 	return resp.StatusCode, string(out)
-}
-
-// jsonText is s as it looks inside a JSON string.
-func jsonText(s string) string {
-	b, _ := json.Marshal(s)
-	return strings.Trim(string(b), `"`)
 }
 
 // wantWidgets checks an ok answer by what the endpoint read from the source.

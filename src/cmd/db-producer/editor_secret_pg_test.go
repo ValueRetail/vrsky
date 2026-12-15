@@ -29,11 +29,13 @@ import (
 // API makes them. Skipped without VRSKY_TEST_POSTGRES_URL.
 
 const (
-	edStored = `st0red pass'w\rd`          // the target role's password, in tenant A's secret
-	edWrong  = "typed-wrong-pa55"          // not the role's password
-	edOther  = "the-other-workspace-pa55"  // tenant B's secret
-	edToken  = "test-aux-token-0123456789" // WORKER_AUX_TOKEN
-	edKey    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	edStored = `st0red pass'w\rd` // the target role's password, in tenant A's secret
+	// The part of it that reads the same however often it is JSON-escaped.
+	edStoredPart = "st0red pass"
+	edWrong      = "typed-wrong-pa55"          // not the role's password
+	edOther      = "the-other-workspace-pa55"  // tenant B's secret
+	edToken      = "test-aux-token-0123456789" // WORKER_AUX_TOKEN
+	edKey        = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
 type editorEnv struct {
@@ -151,9 +153,8 @@ func (e *editorEnv) post(t *testing.T, body map[string]any) (ok bool, errText, a
 	if err != nil {
 		t.Fatal(err)
 	}
-	inJSON, _ := json.Marshal(edStored)
 	for what, text := range map[string]string{"answer": string(out), "log": string(logged)} {
-		for _, leak := range []string{edStored, strings.Trim(string(inJSON), `"`), edWrong, edOther, "password=", e.storedID, e.wrongID, e.otherID} {
+		for _, leak := range []string{edStoredPart, edWrong, edOther, "password=", e.storedID, e.wrongID, e.otherID} {
 			if strings.Contains(text, leak) {
 				t.Errorf("the %s holds %q: %s", what, leak, text)
 			}
