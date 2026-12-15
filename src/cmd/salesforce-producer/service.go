@@ -194,6 +194,18 @@ func (p *salesforceProducer) Deliver(ctx context.Context, env *envelope.Envelope
 
 	var res writeResult
 	var errs []error
+	// Unless the delivery completes, remember what went in: on an error, and
+	// when a later record's or target's write panics (#836). The panic goes
+	// on to the subscriber, which retries it like an error, so without this
+	// every attempt would send the records that went in already. A record is
+	// in res.fresh only once Salesforce took it, so one whose request
+	// panicked is not.
+	completed := false
+	defer func() {
+		if !completed {
+			p.written.add(time.Now(), res.fresh...)
+		}
+	}()
 	for _, t := range targets {
 		if !t.route.Accepts(env) {
 			continue
@@ -203,10 +215,10 @@ func (p *salesforceProducer) Deliver(ctx context.Context, env *envelope.Envelope
 		}
 	}
 	if len(errs) > 0 {
-		// Remember what went in, so the redelivery skips it.
-		p.written.add(time.Now(), res.fresh...)
+		// What went in is remembered above, so the redelivery skips it.
 		return sdk.Retriable(errors.Join(errs...))
 	}
+	completed = true
 	p.written.forget(res.done...)
 	return nil
 }
