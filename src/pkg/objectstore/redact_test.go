@@ -1,8 +1,11 @@
 package objectstore
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -10,11 +13,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -39,7 +44,7 @@ const (
 // sasLeaks are the pieces that must not be anywhere in an error.
 var sasLeaks = []string{
 	"MADEUP", testSig, testSigEsc, url.QueryEscape(testSigEsc),
-	"sig=", "sv=", "ss=", "srt=", "sp=", "st=", "se=", "spr=",
+	"sig%3D", "sv%3D", "sig=", "sv=", "ss=", "srt=", "sp=", "st=", "se=", "spr=",
 	"2024-11-04", "rwdlac", "2031-01-01", "2030-12-31",
 }
 
@@ -154,7 +159,10 @@ func sasConnString(endpoint string) string {
 func noRetryAzureStore(t *testing.T, endpoint string) ObjectStore {
 	t.Helper()
 	client, err := azblob.NewClientFromConnectionString(sasConnString(endpoint), &azblob.ClientOptions{
-		ClientOptions: policy.ClientOptions{Retry: policy.RetryOptions{MaxRetries: -1}},
+		ClientOptions: policy.ClientOptions{
+			Transport: AzureClientOptions().Transport,
+			Retry:     policy.RetryOptions{MaxRetries: -1},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -176,22 +184,14 @@ func closedPort(t *testing.T) string {
 func TestAzureErrors_TransportHidesSAS(t *testing.T) {
 	refused := closedPort(t)
 	// An answer that is not HTTP: the connection works and the request fails.
-	garbage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		c, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			return
-		}
-		_, _ = io.WriteString(c, "garbage\r\n\r\n")
-		_ = c.Close()
-	}))
-	t.Cleanup(garbage.Close)
+	garbage := rawServer(t, func(*http.Request) string { return "garbage\r\n\r\n" })
 
 	for _, target := range []struct {
 		name, host string
 		is         error
 	}{
 		{"connection refused", refused, syscall.ECONNREFUSED},
-		{"not http", strings.TrimPrefix(garbage.URL, "http://"), nil},
+		{"not http", garbage, nil},
 	} {
 		for _, op := range storeOps {
 			t.Run(target.name+"/"+op.method, func(t *testing.T) {
@@ -218,6 +218,217 @@ func TestAzureErrors_TransportHidesSAS(t *testing.T) {
 					t.Errorf("a transport error reads as missing or changed: %v", err)
 				}
 			})
+		}
+	}
+}
+
+// hangUp at the end of an answer closes the connection after it.
+const hangUp = "\x00"
+
+// rawServer answers each request with the bytes answer returns, and returns its
+// host:port. It leaves closing the connection to the client, since a close that
+// meets the end of the client's write becomes the client's error.
+func rawServer(t *testing.T, answer func(r *http.Request) string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	serve := func(c net.Conn) {
+		defer func() { _ = c.Close() }()
+		in := bufio.NewReader(c)
+		for {
+			r, err := http.ReadRequest(in)
+			if err != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, r.Body)
+			text, last := strings.CutSuffix(answer(r), hangUp)
+			if _, err := io.WriteString(c, text); err != nil || last {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c)
+		}
+	}()
+	return l.Addr().String()
+}
+
+// echoes are the ways an answer may repeat the request.
+var echoes = []struct {
+	name string
+	text func(r *http.Request) string
+}{
+	{"as sent", func(r *http.Request) string { return r.RequestURI }},
+	{"encoded", func(r *http.Request) string { return url.QueryEscape(r.RequestURI) }},
+	{"values only", func(*http.Request) string { return testSig + " " + testSigEsc + " 2024-11-04 rwdlac" }},
+}
+
+// Go's HTTP client and the SDK quote an answer they can't read. The quote has
+// no scheme in front of it, and may be encoded or in pieces.
+func TestAzureErrors_MalformedAnswerHidesSAS(t *testing.T) {
+	success := func(r *http.Request) string {
+		switch r.Method {
+		case http.MethodPut:
+			return "HTTP/1.1 201 Created\r\n"
+		case http.MethodDelete:
+			return "HTTP/1.1 202 Accepted\r\n"
+		}
+		return "HTTP/1.1 200 OK\r\n"
+	}
+	for _, tc := range []struct {
+		name   string
+		answer func(r *http.Request, echo string) string
+		parsed bool // the HTTP client accepts it, so there is no *url.Error
+	}{
+		{"request line sent back", func(r *http.Request, echo string) string {
+			return r.Method + " " + echo + " HTTP/1.1\r\nHost: x\r\n\r\n"
+		}, false},
+		{"status code", func(_ *http.Request, echo string) string { return "HTTP/1.1 " + echo + "\r\n\r\n" }, false},
+		{"header line", func(r *http.Request, echo string) string {
+			return success(r) + strings.ReplaceAll(echo, ":", "") + "\r\n\r\n"
+		}, false},
+		{"Content-Length", func(r *http.Request, echo string) string {
+			return success(r) + "Content-Length: " + echo + "\r\n\r\n"
+		}, false},
+		{"Transfer-Encoding", func(r *http.Request, echo string) string {
+			return success(r) + "Transfer-Encoding: " + echo + "\r\n\r\n"
+		}, false},
+		{"Location", func(_ *http.Request, echo string) string {
+			return "HTTP/1.1 302 Found\r\nLocation: /%zz" + echo + "\r\nContent-Length: 0\r\n\r\n"
+		}, false},
+		{"dates", func(r *http.Request, echo string) string {
+			return success(r) + "Date: " + echo + "\r\nLast-Modified: " + echo + "\r\nContent-Length: 0\r\n\r\n"
+		}, true},
+	} {
+		for _, echo := range echoes {
+			host := rawServer(t, func(r *http.Request) string { return tc.answer(r, echo.text(r)) })
+			for _, op := range storeOps {
+				t.Run(tc.name+"/"+echo.name+"/"+op.method, func(t *testing.T) {
+					t.Parallel()
+					err := op.run(context.Background(), noRetryAzureStore(t, "http://"+host))
+					assertNoLeak(t, err, sasLeaks)
+					if !strings.Contains(err.Error(), "text left out") {
+						t.Errorf("error %q does not say that something is left out", err)
+					}
+					var ue *url.Error
+					if got := errors.As(err, &ue); got == tc.parsed {
+						t.Fatalf("errors.As(*url.Error) = %v for %v", got, err)
+					}
+					if !tc.parsed && !strings.Contains(err.Error(), "http://"+host+"/acct/cont") {
+						t.Errorf("error %q lost the host and path", err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A listing whose entries can't be read: the SDK flattens the reason to text.
+func TestAzureErrors_BadListingHidesSAS(t *testing.T) {
+	host := rawServer(t, func(r *http.Request) string {
+		body := "<EnumerationResults><Blobs><Blob><Name>a</Name><Properties><Last-Modified>" +
+			url.QueryEscape(r.RequestURI) + "</Last-Modified></Properties></Blob></Blobs></EnumerationResults>"
+		return fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	})
+	_, err := noRetryAzureStore(t, "http://"+host).List(context.Background(), "")
+	assertNoLeak(t, err, sasLeaks)
+}
+
+// The body of a blob can fail after Get has begun, and its trailer is quoted.
+func TestAzureErrors_BodyHidesSAS(t *testing.T) {
+	for _, echo := range echoes {
+		host := rawServer(t, func(r *http.Request) string {
+			if r.Method != http.MethodGet {
+				return "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"
+			}
+			return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-T\r\n\r\n1\r\nx\r\n0\r\n" +
+				strings.ReplaceAll(echo.text(r), ":", "") + "\r\n\r\n"
+		})
+		for _, op := range storeOps {
+			switch op.method {
+			case "Get", "Copy", "CopyIf":
+			case "GetStream":
+				op.run = func(ctx context.Context, s ObjectStore) error {
+					rc, _, err := s.GetStream(ctx, "in/a.csv")
+					if err != nil {
+						t.Fatalf("GetStream = %v, want its body to fail", err)
+					}
+					defer rc.Close()
+					_, err = io.ReadAll(rc)
+					return err
+				}
+			default:
+				continue
+			}
+			t.Run(echo.name+"/"+op.method, func(t *testing.T) {
+				assertNoLeak(t, op.run(context.Background(), noRetryAzureStore(t, "http://"+host)), sasLeaks)
+			})
+		}
+	}
+}
+
+// A body that is cut off still reads as that.
+func TestAzureGetStream_CutOffBody(t *testing.T) {
+	host := rawServer(t, func(*http.Request) string { return "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc" + hangUp })
+	rc, _, err := noRetryAzureStore(t, "http://"+host).GetStream(context.Background(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if body, err := io.ReadAll(rc); string(body) != "abc" || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("read %q, %v; want abc and an unexpected EOF", body, err)
+	}
+}
+
+// A redirect is the answer. Following it would send the URL along as Referer,
+// and the next error would name an address the answer chose.
+func TestAzureErrors_RedirectIsNotFollowed(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(other.Close)
+	host := rawServer(t, func(r *http.Request) string {
+		return "HTTP/1.1 302 Found\r\nLocation: " + other.URL + "/" + url.PathEscape(r.RequestURI) + "\r\nContent-Length: 0\r\n\r\n"
+	})
+	s, err := New(context.Background(), &Config{Provider: ProviderAzure, Bucket: "cont", ConnectionString: sasConnString("http://" + host)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range storeOps {
+		err := op.run(context.Background(), s)
+		assertNoLeak(t, err, sasLeaks)
+		var re *azcore.ResponseError
+		if !errors.As(err, &re) || re.StatusCode != http.StatusFound {
+			t.Errorf("%s = %v, want the 302 as a ResponseError", op.method, err)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the other server got %d requests", n)
+	}
+}
+
+// What a caller's own body fails with is the caller's, and stays readable.
+func TestAzurePutStream_KeepsTheCallersError(t *testing.T) {
+	host := rawServer(t, func(*http.Request) string { return "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n" })
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("source file is locked"), "source file is locked"},
+		{fmt.Errorf("upstream https://h.example/x?%s failed", testSAS), "upstream https://h.example/x failed"},
+	} {
+		err := noRetryAzureStore(t, "http://"+host).PutStream(context.Background(), "a", io.MultiReader(strings.NewReader("x"), iotest.ErrReader(tc.err)), "")
+		assertNoLeak(t, err, sasLeaks)
+		if !errors.Is(err, tc.err) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("PutStream = %v, want the caller's error as %q", err, tc.want)
 		}
 	}
 }
@@ -263,27 +474,26 @@ func TestAzureErrors_ContextStillRecognised(t *testing.T) {
 	}
 }
 
+const testRequestID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
 // echoAzure answers every request with status and code, and repeats the
-// request wherever a service or a proxy could: the body, a header, the reason.
-func echoAzure(t *testing.T, status int, code string) *httptest.Server {
+// request wherever a service or a proxy could: the body, a header, the reason,
+// and without a requestID there too.
+func echoAzure(t *testing.T, status int, code, requestID string) (endpoint string) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+	return "http://" + rawServer(t, func(r *http.Request) string {
 		body := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?><Error><Code>%s</Code><Message>m</Message><AuthenticationErrorDetail>%s %s http://%s%s sig=%s</AuthenticationErrorDetail></Error>`,
 			code, r.URL.RawQuery, testSig, r.Host, r.URL, testSig)
-		c, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			return
-		}
-		defer func() { _ = c.Close() }()
 		if r.Method == http.MethodHead {
 			body = ""
 		}
-		_, _ = fmt.Fprintf(c, "HTTP/1.1 %d refused %s\r\nX-Ms-Error-Code: %s\r\nX-Ms-Request-Id: 0f8fad5b-d9cb-469f-a165-70867728950e\r\nX-Echo: %s\r\nContent-Type: application/xml\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-			status, r.URL.RawQuery, code, r.URL.RawQuery, len(body), body)
-	}))
-	t.Cleanup(srv.Close)
-	return srv
+		id := requestID
+		if id == "" {
+			id = r.URL.RawQuery
+		}
+		return fmt.Sprintf("HTTP/1.1 %d refused %s\r\nX-Ms-Error-Code: %s\r\nX-Ms-Request-Id: %s\r\nX-Echo: %s\r\nContent-Type: application/xml\r\nContent-Length: %d\r\n\r\n%s",
+			status, r.URL.RawQuery, code, id, r.URL.RawQuery, len(body), body)
+	})
 }
 
 func TestAzureErrors_ResponseHidesSAS(t *testing.T) {
@@ -301,11 +511,11 @@ func TestAzureErrors_ResponseHidesSAS(t *testing.T) {
 		{404, "ContainerNotFound", nil, nil},
 		{412, "ConditionNotMet", ErrVersionChanged, conditional},
 	} {
-		srv := echoAzure(t, tc.status, tc.code)
+		endpoint := echoAzure(t, tc.status, tc.code, testRequestID)
 		for _, op := range storeOps {
 			t.Run(fmt.Sprintf("%d %s/%s", tc.status, tc.code, op.method), func(t *testing.T) {
 				t.Parallel()
-				s, err := New(context.Background(), &Config{Provider: ProviderAzure, Bucket: "cont", ConnectionString: sasConnString(srv.URL)})
+				s, err := New(context.Background(), &Config{Provider: ProviderAzure, Bucket: "cont", ConnectionString: sasConnString(endpoint)})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -313,7 +523,7 @@ func TestAzureErrors_ResponseHidesSAS(t *testing.T) {
 				assertNoLeak(t, err, sasLeaks)
 
 				// What an operator needs to act on it.
-				for _, want := range []string{srv.URL + "/acct/cont", fmt.Sprint(tc.status), tc.code, "0f8fad5b-d9cb-469f-a165-70867728950e"} {
+				for _, want := range []string{endpoint + "/acct/cont", fmt.Sprint(tc.status), tc.code, testRequestID} {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("error %q lacks %q", err, want)
 					}
@@ -336,15 +546,36 @@ func TestAzureErrors_ResponseHidesSAS(t *testing.T) {
 	}
 }
 
-// An error code that is not a code is dropped: the service chose it.
-func TestAzureErrors_OddErrorCodeIsDropped(t *testing.T) {
-	srv := echoAzure(t, 403, testSAS)
-	s, err := New(context.Background(), &Config{Provider: ProviderAzure, Bucket: "cont", ConnectionString: sasConnString(srv.URL)})
+// An error code or a request id that is none is dropped: the service chose it.
+func TestAzureErrors_OddCodeAndRequestIDAreDropped(t *testing.T) {
+	endpoint := echoAzure(t, 403, testSAS, "")
+	s, err := New(context.Background(), &Config{Provider: ProviderAzure, Bucket: "cont", ConnectionString: sasConnString(endpoint)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = s.List(context.Background(), "")
 	assertNoLeak(t, err, sasLeaks)
+}
+
+func TestAzureErrors_OnlyAPlainRequestID(t *testing.T) {
+	for id, want := range map[string]bool{
+		testRequestID:                          true,
+		strings.ToUpper(testRequestID):         true,
+		"":                                     false,
+		testSigEsc:                             false,
+		"sig=" + testRequestID:                 false,
+		testRequestID + " sig=x":               false,
+		"2024-11-04":                           false,
+		"deadbeefdeadbeefdeadbeefdeadbeef":     false, // hex, but no UUID
+		"0f8fad5b-d9cb-469f-a165-70867728950g": false,
+	} {
+		err := cleanResponseError(&azcore.ResponseError{StatusCode: 403, RawResponse: &http.Response{
+			StatusCode: 403, Header: http.Header{"X-Ms-Request-Id": {id}}, Body: http.NoBody,
+		}})
+		if got := strings.Contains(err.Error(), "request id"); got != want {
+			t.Errorf("request id %q shown = %v, want %v", id, got, want)
+		}
+	}
 }
 
 // A connection string that does not work: whether it fails on open or at the
@@ -469,6 +700,52 @@ func TestGCSErrors_HideTheUploadSession(t *testing.T) {
 	}
 }
 
+// Google's answer to a chunk, and an answer that is not HTTP, may repeat the
+// session's URL; X-Guploader-Uploadid is its id.
+func TestGCSErrors_AnswerHidesTheUploadSession(t *testing.T) {
+	const session = "MADEUPsession"
+	leaks := []string{session, "upload_id", "Uploadid"}
+	for _, tc := range []struct {
+		name   string
+		answer func(r *http.Request) string
+		want   string // in the text of the *googleapi.Error; empty = no answer
+	}{
+		{"text", func(r *http.Request) string { return "no such upload " + r.RequestURI }, "Forbidden"},
+		{"json", func(r *http.Request) string {
+			return fmt.Sprintf(`{"error":{"code":403,"message":"no %s","details":[{"url":%q}],"errors":[{"reason":"forbidden","message":"no %s"},{"reason":%q}]}}`,
+				r.RequestURI, r.RequestURI, r.RequestURI, r.RequestURI)
+		}, "forbidden"},
+		{"not http", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := rawServer(t, func(r *http.Request) string {
+				if r.URL.Query().Get("upload_id") == "" {
+					return "HTTP/1.1 200 OK\r\nLocation: http://" + r.Host + "/upload/session?uploadType=resumable&upload_id=" + session + "\r\nContent-Length: 0\r\n\r\n"
+				}
+				if tc.answer == nil {
+					return "POST " + r.RequestURI + " HTTP/1.1\r\n\r\n"
+				}
+				body := tc.answer(r)
+				return fmt.Sprintf("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nX-Guploader-Uploadid: %s\r\nContent-Length: %d\r\n\r\n%s", session, len(body), body)
+			})
+			s, err := New(context.Background(), &Config{Provider: ProviderGCS, Bucket: "b", Endpoint: "http://" + host + "/storage/v1/"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			err = s.PutStream(context.Background(), "in/a.bin", bytes.NewReader(make([]byte, 17<<20)), "")
+			assertNoLeak(t, err, leaks)
+			var ge *googleapi.Error
+			if got := errors.As(err, &ge); got != (tc.want != "") {
+				t.Fatalf("errors.As(*googleapi.Error) = %v for %v", got, err)
+			}
+			if ge != nil && (ge.Code != 403 || !strings.Contains(ge.Error(), "403") || !strings.Contains(ge.Error(), tc.want)) {
+				t.Errorf("googleapi.Error = %d %q, want 403 and %q", ge.Code, ge, tc.want)
+			}
+		})
+	}
+}
+
 // Service-account JSON that does not parse or does not hold a usable key.
 func TestGCSErrors_BadCredentialsJSON(t *testing.T) {
 	for _, creds := range []string{
@@ -546,7 +823,7 @@ type uncomparable []string
 
 func (e uncomparable) Error() string { return strings.Join(e, " ") }
 
-func TestCleanErr(t *testing.T) {
+func TestCleanPlain(t *testing.T) {
 	const raw = "https://h.example/c/a@b.csv?" + testSAS + "#frag"
 	const shown = "https://h.example/c/a@b.csv"
 	transport := func() error { return &url.Error{Op: "Get", URL: raw, Err: context.DeadlineExceeded} }
@@ -567,6 +844,7 @@ func TestCleanErr(t *testing.T) {
 		{"wrapper with its own Is", sentinelWrap{context.Canceled, transport()}, `retry failed; last error: Get "` + shown + `": context deadline exceeded`, []error{context.Canceled, context.DeadlineExceeded}},
 		{"wrapper with other words", rewordWrap{transport()}, `Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
 		{"flattened text", fmt.Errorf("upload to %s not sent", raw), "upload to " + shown + " not sent", nil},
+		{"flattened path alone", fmt.Errorf("bad answer \"/c/a?%s\"", testSAS), `bad answer "/c/a"`, nil},
 		{"flattened text with an empty Unwrap", emptyWrap{"upload to " + raw + ": not sent"}, "upload to " + shown + ": not sent", nil},
 		{"flattened next to a cause", fmt.Errorf("GET %s: %w", raw, transport()), "GET " + shown + `: Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
 		{"flattened next to a clean cause", fmt.Errorf("GET %s: %w", raw, io.ErrUnexpectedEOF), "GET " + shown + ": unexpected EOF", []error{io.ErrUnexpectedEOF}},
@@ -576,7 +854,7 @@ func TestCleanErr(t *testing.T) {
 		{"next to an uncomparable one", errors.Join(uncomparable{"x"}, transport()), "x\n" + `Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := cleanErr(tc.in)
+			got := cleanPlain(tc.in)
 			assertNoLeak(t, got, append([]string{"#frag"}, sasLeaks...))
 			if got.Error() != tc.want {
 				t.Errorf("text = %q\nwant   %q", got, tc.want)
@@ -589,42 +867,105 @@ func TestCleanErr(t *testing.T) {
 			if errors.Is(got, io.EOF) || errors.Is(got, uncomparable{"x"}) {
 				t.Error("errors.Is matches an error that is not there")
 			}
-			if again := cleanErr(got); again.Error() != got.Error() {
+			if again := cleanPlain(got); again.Error() != got.Error() {
 				t.Errorf("a second pass changes the text to %q", again)
 			}
 		})
 	}
 
 	var ne net.Error
-	if !errors.As(cleanErr(fmt.Errorf("x: %w", transport())), &ne) || !ne.Timeout() {
+	if !errors.As(cleanPlain(fmt.Errorf("x: %w", transport())), &ne) || !ne.Timeout() {
 		t.Error("the cleaned error is no longer a net.Error with Timeout")
 	}
 	// A caller that kept the original finds it.
 	flat := fmt.Errorf("upload to %s not sent", raw)
-	if !errors.Is(cleanErr(flat), flat) {
+	if !errors.Is(cleanPlain(flat), flat) {
 		t.Error("errors.Is does not match the original")
 	}
 }
 
 // What holds no query comes back as the same value.
-func TestCleanErr_LeavesOthersAlone(t *testing.T) {
+func TestCleanPlain_LeavesOthersAlone(t *testing.T) {
 	var nilURL *url.Error
 	var nilResp *azcore.ResponseError
 	var nilOp *net.OpError
-	help := &googleapi.Error{Code: 403, Message: "enable it at https://console.example/apis?project=1"}
 	for _, err := range []error{
 		nil, context.Canceled, io.ErrUnexpectedEOF, ErrNotFound,
 		fmt.Errorf("a: %w", io.EOF), errors.Join(io.EOF, context.Canceled),
-		help, fmt.Errorf("gcs: %w", help),
+		errors.New("no such file /a/b?"), &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED},
 		nilURL, nilResp, nilOp, fmt.Errorf("x: %w", nilURL),
 	} {
-		if got := cleanErr(err); got != err {
-			t.Errorf("cleanErr(%T) = %T, want the same value", err, got)
+		if got := cleanPlain(err); got != err {
+			t.Errorf("cleanPlain(%T) = %T, want the same value", err, got)
 		}
 	}
 	bare := &azcore.ResponseError{StatusCode: 500, ErrorCode: "InternalError"}
 	var re *azcore.ResponseError
-	if !errors.As(cleanErr(bare), &re) || re.StatusCode != 500 || re.ErrorCode != "InternalError" || re.RawResponse != nil {
+	if !errors.As(cleanPlain(bare), &re) || re.StatusCode != 500 || re.ErrorCode != "InternalError" || re.RawResponse != nil {
 		t.Errorf("a ResponseError without a response = %+v", re)
+	}
+}
+
+// slowErr is a timeout that names the request, as http.Client's can.
+type slowErr struct{ text string }
+
+func (e slowErr) Error() string   { return e.text }
+func (e slowErr) Timeout() bool   { return true }
+func (e slowErr) Temporary() bool { return true }
+
+func TestCleanErr(t *testing.T) {
+	const left = "text left out, it may repeat the request "
+	echo := errors.New("malformed " + testSAS)
+	for _, tc := range []struct {
+		name string
+		in   error
+		want string
+		is   []error
+	}{
+		{"plain", echo, left + "(*errors.errorString)", []error{echo}},
+		{"wrapped", fmt.Errorf("%s: %w", testSAS, io.ErrUnexpectedEOF), "unexpected EOF", []error{io.ErrUnexpectedEOF}},
+		{"joined", errors.Join(echo, context.Canceled), left + "(*errors.errorString); context canceled", []error{echo, context.Canceled}},
+		{"in a url error", &url.Error{Op: "Get", URL: "https://h.example/c?" + testSAS, Err: echo}, `Get "https://h.example/c": ` + left + "(*errors.errorString)", []error{echo}},
+		{"in an op error", &net.OpError{Op: "read", Net: "tcp", Err: echo}, "read tcp: " + left + "(*errors.errorString)", []error{echo}},
+		{"deadline", &url.Error{Op: "Get", URL: "https://h.example/c", Err: context.DeadlineExceeded}, `Get "https://h.example/c": context deadline exceeded`, []error{context.DeadlineExceeded}},
+		{"own Is", sentinelWrap{context.Canceled, echo}, left + "(*errors.errorString)", []error{context.Canceled, echo}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CleanErr(tc.in)
+			assertNoLeak(t, got, sasLeaks)
+			if got.Error() != tc.want {
+				t.Errorf("text = %q\nwant   %q", got, tc.want)
+			}
+			for _, target := range tc.is {
+				if !errors.Is(got, target) {
+					t.Errorf("errors.Is(err, %v) = false", target)
+				}
+			}
+			if again := CleanErr(got); again.Error() != got.Error() {
+				t.Errorf("a second pass changes the text to %q", again)
+			}
+		})
+	}
+
+	var ue *url.Error
+	slow := &url.Error{Op: "Get", URL: "https://h.example/c", Err: slowErr{testSAS}}
+	if err := CleanErr(slow); !errors.As(err, &ue) || !ue.Timeout() {
+		t.Errorf("%v is no longer a timeout", err)
+	}
+
+	// Errors with no room for an answer's text come back as they are, so the
+	// usual network failures stay readable.
+	var nilURL *url.Error
+	for _, err := range []error{
+		nil, nilURL, io.EOF, io.ErrUnexpectedEOF, context.Canceled, context.DeadlineExceeded, net.ErrClosed,
+		http.ErrSchemeMismatch, syscall.ECONNRESET, tls.AlertError(40),
+		&net.DNSError{Err: "no such host", Name: "h.example"},
+		&net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)},
+		x509.HostnameError{Certificate: &x509.Certificate{}, Host: "h.example"},
+		&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}},
+	} {
+		if got := CleanErr(err); got != err {
+			t.Errorf("CleanErr(%T) = %v, want the same value", err, got)
+		}
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"
+
+	"github.com/ValueRetail/vrsky/pkg/objectstore"
 )
 
 // azureQueueEventSource long-polls an Azure Storage Queue that receives Blob
@@ -43,7 +45,7 @@ func newAzureQueueEventSource(_ context.Context, cfg *cloudConfig) (eventSource,
 	)
 	switch {
 	case cfg.ConnectionString != "":
-		client, err = azqueue.NewQueueClientFromConnectionString(cfg.ConnectionString, queue, nil)
+		client, err = azqueue.NewQueueClientFromConnectionString(cfg.ConnectionString, queue, azureQueueOptions())
 	case cfg.AccountName != "" && cfg.AccountKey != "":
 		cred, cerr := azqueue.NewSharedKeyCredential(cfg.AccountName, cfg.AccountKey)
 		if cerr != nil {
@@ -56,16 +58,25 @@ func newAzureQueueEventSource(_ context.Context, cfg *cloudConfig) (eventSource,
 			base = fmt.Sprintf("https://%s.queue.core.windows.net", cfg.AccountName)
 		}
 		queueURL := strings.TrimRight(base, "/") + "/" + queue
-		client, err = azqueue.NewQueueClientWithSharedKeyCredential(queueURL, cred, nil)
+		client, err = azqueue.NewQueueClientWithSharedKeyCredential(queueURL, cred, azureQueueOptions())
 	default:
 		return nil, errors.New("azure queue: set connection_string, or account_name + account_key")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("azure queue: new client: %w", err)
 	}
+	if err := objectstore.CheckAzureEndpoint("queue", client.URL()); err != nil {
+		return nil, fmt.Errorf("azure queue: new client: %w", err)
+	}
 	return &azureQueueEventSource{client: client}, nil
 }
 
+func azureQueueOptions() *azqueue.ClientOptions {
+	return &azqueue.ClientOptions{ClientOptions: objectstore.AzureClientOptions()}
+}
+
+// Receive dequeues up to ten messages. With a SAS connection string the request
+// URL holds the token, so its errors, and Ack's, go through CleanErr (#872).
 func (a *azureQueueEventSource) Receive(ctx context.Context) ([]eventMessage, error) {
 	n := int32(10)
 	vt := int32(30) // visibility timeout: redelivered if not deleted (ack) in time
@@ -74,7 +85,7 @@ func (a *azureQueueEventSource) Receive(ctx context.Context) ([]eventMessage, er
 		VisibilityTimeout: &vt,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("azure queue dequeue: %w", err)
+		return nil, fmt.Errorf("azure queue dequeue: %w", objectstore.CleanErr(err))
 	}
 	var msgs []eventMessage
 	for _, m := range resp.Messages {
@@ -107,7 +118,7 @@ func (a *azureQueueEventSource) Ack(ctx context.Context, handle string) error {
 		return fmt.Errorf("azure queue ack: bad handle: %w", err)
 	}
 	if _, err := a.client.DeleteMessage(ctx, h.ID, h.PopReceipt, nil); err != nil {
-		return fmt.Errorf("azure queue delete: %w", err)
+		return fmt.Errorf("azure queue delete: %w", objectstore.CleanErr(err))
 	}
 	return nil
 }

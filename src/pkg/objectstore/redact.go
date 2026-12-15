@@ -1,12 +1,19 @@
 package objectstore
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,42 +21,72 @@ import (
 	"google.golang.org/api/googleapi"
 )
 
-// Errors that leave the Azure and GCS stores never carry a request URL's query
-// string (#872). With a SAS connection string the query is the credential
+// Errors that leave the Azure and GCS stores carry no credential (#872). With a
+// SAS connection string the query of every Azure request URL is the credential
 // (sv, se, sp, sig), and the query of a GCS resumable upload holds upload_id,
 // which is enough to write to that upload. Scheme, host and path stay.
+//
+// The query is not only in the URL. Go's HTTP client and the SDK quote a
+// malformed answer in their error, and an answer may repeat the request: whole,
+// in part, or encoded. No pattern finds it for sure, so text that may come from
+// an answer is not searched but left out, and the type of the error is named
+// instead.
 //
 // The error is rebuilt, not wrapped. A wrapper with a safe Error() would still
 // hand out the original through errors.Unwrap and errors.As, and that one
 // prints the query.
 
-// cleanErr returns err without any request URL's query, at any depth. An error
-// that carries none comes back unchanged. In a rebuilt chain:
+// CleanErr returns the error of an Azure storage request without anything the
+// request's query could be in. Use it on every error an Azure client returns
+// from a request, not on one from building the client: the SDK's own fixed
+// texts are left out too, as they can't be told from an answer's. In the
+// returned chain:
 //
-//   - *url.Error and *azcore.ResponseError are copies of the same type, so
-//     errors.As finds them, Timeout() and the status and error code included;
-//   - what is below them without a query is the original value, so errors.Is
-//     finds context.Canceled, context.DeadlineExceeded or a syscall.Errno;
-//   - a wrapper around one of them keeps its words and what errors.Is matched,
-//     but not its own type: the original holds the query.
-func cleanErr(err error) error {
-	out, _ := cleanTree(err)
+//   - *url.Error, *azcore.ResponseError and *net.OpError are of the same type,
+//     so errors.As finds them, Timeout() and the status and error code included;
+//   - an error that can't hold foreign text (see fixedText) is the original
+//     value: the context errors, io.EOF, a syscall.Errno, a *net.DNSError;
+//   - any other error is replaced by its type name, or by its causes' texts. It
+//     still matches what errors.Is matched, but has lost its type.
+func CleanErr(err error) error {
+	out, _ := cleaner{strict: true}.tree(err)
 	return out
 }
 
-// cleanTree is cleanErr, and reports whether anything had to be rebuilt.
-func cleanTree(err error) (error, bool) {
+// cleanPlain is for errors that can't quote an answer to an Azure request: the
+// GCS client's, and the ones of a body a caller passed in. It keeps texts and
+// drops the query of any URL in them. Below a *url.Error for an upload session
+// it does what CleanErr does.
+func cleanPlain(err error) error {
+	out, _ := cleaner{}.tree(err)
+	return out
+}
+
+type cleaner struct{ strict bool }
+
+// tree cleans err and everything below it, and reports whether anything had to
+// be rebuilt.
+func (c cleaner) tree(err error) (error, bool) {
 	if isNil(err) {
 		return err, false
 	}
 	switch e := err.(type) {
 	case *url.Error:
-		return cleanURLError(e), true
+		return c.urlError(e), true
 	case *azcore.ResponseError:
 		return cleanResponseError(e), true
 	case *googleapi.Error:
-		// Google's own answer, not the request. Its text may hold a help link
-		// whose query belongs there, and gcsCondErr looks for this type.
+		return cleanGoogleError(e), true
+	case *net.OpError:
+		inner, changed := c.tree(e.Err)
+		if !changed {
+			return err, false
+		}
+		out := *e
+		out.Err = inner
+		return &out, true
+	}
+	if c.strict && fixedText(err) {
 		return err, false
 	}
 
@@ -58,54 +95,85 @@ func cleanTree(err error) (error, bool) {
 	case interface{ Unwrap() []error }:
 		causes = w.Unwrap()
 	case interface{ Unwrap() error }:
-		if c := w.Unwrap(); c != nil {
-			causes = []error{c}
-		}
+		causes = []error{w.Unwrap()}
 	}
+	causes = slices.DeleteFunc(slices.Clone(causes), isNil)
 	if len(causes) == 0 {
-		// A leaf: the SDK may have put the URL in plain text.
+		if c.strict {
+			return c.replace(err, fmt.Sprintf("text left out, it may repeat the request (%T)", err), nil), true
+		}
 		text := err.Error()
 		clean := dropQueries(text)
 		if clean == text {
 			return err, false
 		}
-		return &cleanedError{text: clean, match: matcher(err)}, true
+		return c.replace(err, clean, nil), true
 	}
 
 	text := err.Error()
 	own := text // the wrapper's own words
-	var kept []error
-	changed, reworded := false, false
-	for _, c := range causes {
-		if isNil(c) {
-			continue
-		}
-		raw := c.Error()
+	kept, texts := make([]error, len(causes)), make([]string, len(causes))
+	changed, reworded := false, c.strict
+	for i, cause := range causes {
+		raw := cause.Error()
 		own = strings.ReplaceAll(own, raw, "")
-		cc, ch := cleanTree(c)
-		kept = append(kept, cc)
+		clean, ch := c.tree(cause)
+		kept[i], texts[i] = clean, clean.Error()
 		if !ch {
 			continue
 		}
 		changed = true
 		if strings.Contains(text, raw) {
-			text = strings.ReplaceAll(text, raw, cc.Error())
+			text = strings.ReplaceAll(text, raw, clean.Error())
 		} else {
 			reworded = true
 		}
 	}
-	if !changed && dropQueries(own) == own {
+	if !c.strict && !changed && dropQueries(own) == own {
 		return err, false
 	}
 	if reworded {
-		// The wrapper says it in other words, which may include the query.
-		texts := make([]string, len(kept))
-		for i, c := range kept {
-			texts[i] = c.Error()
-		}
+		// The wrapper's own words can't be trusted: strict, or it says its
+		// cause in other words, which may include the query.
 		text = strings.Join(texts, "; ")
 	}
-	return &cleanedError{text: dropQueries(text), causes: kept, match: matcher(err)}, true
+	return c.replace(err, dropQueries(text), kept), true
+}
+
+func (c cleaner) replace(err error, text string, causes []error) error {
+	t, ok := err.(interface{ Timeout() bool })
+	return &cleanedError{text: text, causes: causes, match: matcher(err), timeout: ok && t.Timeout(), strict: c.strict}
+}
+
+// fixedText reports an error whose text is the library's own, or names only the
+// host, an address or a certificate, all of which come before the request.
+func fixedText(err error) bool {
+	switch e := err.(type) {
+	case *net.DNSError, *net.AddrError, *os.SyscallError,
+		*tls.CertificateVerificationError, tls.RecordHeaderError,
+		x509.UnknownAuthorityError, x509.HostnameError, x509.CertificateInvalidError:
+		return true
+	case *cleanedError:
+		return e.strict
+	}
+	switch err {
+	case io.EOF, io.ErrUnexpectedEOF, context.Canceled, http.ErrSchemeMismatch:
+		return true
+	}
+	// A number (syscall.Errno, a TLS alert) or an empty struct (a deadline, a
+	// closed connection) has no room for foreign text.
+	t := reflect.TypeOf(err)
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return true
+	case reflect.Struct:
+		return t.NumField() == 0
+	}
+	return false
 }
 
 // isNil reports nil, and a nil pointer held in an error: its Error and Unwrap
@@ -118,16 +186,20 @@ func isNil(err error) bool {
 	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
-// cleanedError stands in for a wrapper or a plain text error that quoted a
-// query. It does not hold the original, only what errors.Is needs of it.
+// cleanedError stands in for a wrapper or a plain text error. It does not hand
+// out the original, only answers for it what errors.Is and url.Error.Timeout
+// ask.
 type cleanedError struct {
-	text   string
-	causes []error
-	match  func(target error) bool
+	text    string
+	causes  []error
+	match   func(target error) bool
+	timeout bool
+	strict  bool // made by CleanErr, which leaves it alone the second time
 }
 
 func (e *cleanedError) Error() string        { return e.text }
 func (e *cleanedError) Unwrap() []error      { return e.causes }
+func (e *cleanedError) Timeout() bool        { return e.timeout }
 func (e *cleanedError) Is(target error) bool { return e.match(target) }
 
 // matcher answers errors.Is as err itself does, without its causes.
@@ -149,11 +221,14 @@ var errNotAURL = errors.New("the endpoint and the bucket or container name do no
 // second pass, or safeurl.Detail, would escape.
 const hiddenURL = "invalid-URL"
 
-func cleanURLError(e *url.Error) error {
+func (c cleaner) urlError(e *url.Error) error {
 	if e.Op == "parse" {
 		return &url.Error{Op: e.Op, URL: hiddenURL, Err: errNotAURL}
 	}
-	inner, _ := cleanTree(e.Err)
+	if strings.Contains(e.URL, "upload_id=") {
+		c.strict = true
+	}
+	inner, _ := c.tree(e.Err)
 	return &url.Error{Op: e.Op, URL: shownURL(e.URL), Err: inner}
 }
 
@@ -173,8 +248,10 @@ func shownURL(raw string) string {
 }
 
 var (
-	azureCode      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-	azureRequestID = regexp.MustCompile(`^[0-9A-Fa-f-]{1,64}$`)
+	// Error codes and reasons are single words: BlobNotFound, InvalidMd5.
+	codeWord = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,63}$`)
+	// A request id is a UUID.
+	azureRequestID = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
 )
 
 // cleanResponseError copies a service error with the method, scheme, host,
@@ -184,7 +261,7 @@ var (
 // the signed request.
 func cleanResponseError(e *azcore.ResponseError) error {
 	out := &azcore.ResponseError{StatusCode: e.StatusCode}
-	if azureCode.MatchString(e.ErrorCode) {
+	if codeWord.MatchString(e.ErrorCode) {
 		out.ErrorCode = e.ErrorCode
 	}
 	if e.RawResponse == nil {
@@ -215,8 +292,27 @@ func cleanResponseError(e *azcore.ResponseError) error {
 	return out
 }
 
-// textQuery is a URL's query or fragment as error texts quote it.
-var textQuery = regexp.MustCompile("[a-zA-Z][a-zA-Z0-9+.-]*://[^\\s\"'<>`?#]*[?#][^\\s\"'<>`]*")
+// cleanGoogleError copies a Google answer with the status and the reasons
+// ("forbidden", "notFound"). Like cleanResponseError it leaves out what the
+// answer says in free text, and the headers, where X-Guploader-Uploadid is the
+// upload session's id.
+func cleanGoogleError(e *googleapi.Error) error {
+	out := &googleapi.Error{Code: e.Code, Message: http.StatusText(e.Code), Header: http.Header{}}
+	if out.Message == "" {
+		out.Message = "unknown status"
+	}
+	for _, item := range e.Errors {
+		if codeWord.MatchString(item.Reason) {
+			out.Errors = append(out.Errors, googleapi.ErrorItem{Reason: item.Reason, Message: out.Message})
+		}
+	}
+	return out
+}
+
+// textQuery is a URL's query or fragment as error texts quote it, or the query
+// of a path alone.
+var textQuery = regexp.MustCompile("[a-zA-Z][a-zA-Z0-9+.-]*://[^\\s\"'<>`?#]*[?#][^\\s\"'<>`]*" +
+	"|/[^\\s\"'<>`?#]*\\?[^\\s\"'<>`]*=[^\\s\"'<>`]*")
 
 func dropQueries(s string) string {
 	return textQuery.ReplaceAllStringFunc(s, func(raw string) string {
