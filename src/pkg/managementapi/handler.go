@@ -9,10 +9,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/lib/pq"
 	"github.com/nats-io/nats.go"
 
 	"github.com/ValueRetail/vrsky/pkg/notify"
@@ -849,9 +851,12 @@ func (h *Handler) GetSampleData(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GetSourceSampleData returns the last_payload of a SOURCE tenant's connection,
-// for previewing tenant-consumer data before deploying the local pipeline. The
-// caller must have an approved data connection with the source tenant.
+// GetSourceSampleData returns a sample of what a tenant source would receive,
+// before the pipeline is deployed: the last payload of a pipeline the source
+// workspace shares with the caller, with the data connection's field rules
+// applied. The caller must be the receiving side of an active data connection
+// with the source workspace. Without source_connection_id the sample comes
+// from the shared pipeline that changed last.
 //
 //	GET /api/v1/sample-data/source?source_tenant_id=X&source_connection_id=Y
 func (h *Handler) GetSourceSampleData(w http.ResponseWriter, r *http.Request) {
@@ -870,49 +875,39 @@ func (h *Handler) GetSourceSampleData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify the caller has an approved data connection with this source tenant.
-	// In tenant_data_connections, the requester is the consumer of the data and
-	// the target is the source tenant whose data is being shared.
-	var approved bool
-	err = h.db.QueryRowContext(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM tenant_data_connections
-			WHERE requester_tenant_id = $1 AND target_tenant_id = $2 AND status = 'active'
-		)`, tenantID, sourceTenantID).Scan(&approved)
+	agreed, err := receivingAgreement(ctx, h.db, tenantID, sourceTenantID, sourceConnID)
+	if errors.Is(err, ErrDataConnectionNotFound) {
+		_ = writeError(w, http.StatusForbidden, "Forbidden", "no active data connection lets you receive from that source tenant", nil)
+		return
+	}
 	if err != nil {
+		slog.Default().Error("source sample data: read the data connection", "tenant", tenantID, "error", err)
 		_ = writeError(w, http.StatusInternalServerError, "InternalError", "failed to verify data connection", nil)
 		return
 	}
-	if !approved {
-		_ = writeError(w, http.StatusForbidden, "Forbidden", "no active data connection with that source tenant", nil)
+	pipelines := agreed.SharedConnectionIDs
+	if sourceConnID != "" {
+		if !slices.Contains(pipelines, sourceConnID) {
+			_ = writeError(w, http.StatusForbidden, "Forbidden", "that pipeline is not part of the data connection", nil)
+			return
+		}
+		pipelines = []string{sourceConnID}
+	}
+	if len(pipelines) == 0 {
+		_ = writeError(w, http.StatusForbidden, "Forbidden", "the data connection names no pipelines", nil)
 		return
 	}
 
-	// Fetch last_payload from the source. Prefer the specific connection if
-	// provided, otherwise pick the most recent one with payload. A real DB
-	// error is surfaced as 500; a missing row (sql.ErrNoRows) falls back to the
-	// most-recent lookup and ultimately to an "ok=false / no data" response, so
-	// transient outages aren't disguised as "no sample data yet".
+	// A real DB error is surfaced as 500; no row means no sample yet.
 	var lastPayload []byte
-	if sourceConnID != "" {
-		err = h.db.QueryRowContext(ctx,
-			"SELECT last_payload FROM connections WHERE id = $1 AND tenant_id = $2 AND last_payload IS NOT NULL",
-			sourceConnID, sourceTenantID).Scan(&lastPayload)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			_ = writeError(w, http.StatusInternalServerError, "InternalError", "failed to load sample data", nil)
-			return
-		}
-	}
-	if len(lastPayload) == 0 {
-		err = h.db.QueryRowContext(ctx, `
-			SELECT last_payload FROM connections
-			WHERE tenant_id = $1 AND last_payload IS NOT NULL
-			ORDER BY updated_at DESC LIMIT 1`,
-			sourceTenantID).Scan(&lastPayload)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			_ = writeError(w, http.StatusInternalServerError, "InternalError", "failed to load sample data", nil)
-			return
-		}
+	err = h.db.QueryRowContext(ctx, `
+		SELECT last_payload FROM connections
+		WHERE tenant_id = $1 AND id::text = ANY($2) AND last_payload IS NOT NULL
+		ORDER BY updated_at DESC LIMIT 1`,
+		sourceTenantID, pq.Array(pipelines)).Scan(&lastPayload)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		_ = writeError(w, http.StatusInternalServerError, "InternalError", "failed to load sample data", nil)
+		return
 	}
 	if len(lastPayload) == 0 {
 		_ = writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -931,11 +926,20 @@ func (h *Handler) GetSourceSampleData(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	payload := env.Payload
+	if agreed.hasFieldRules() {
+		if payload, err = filterFields(env.Payload, agreed.AllowedFields, agreed.DeniedFields); err != nil {
+			_ = writeJSON(w, http.StatusOK, map[string]interface{}{
+				"ok": false, "error": "No sample: the data connection has field rules, and " + err.Error() + ".",
+			})
+			return
+		}
+	}
 
 	var parsed interface{}
-	if err := json.Unmarshal(env.Payload, &parsed); err != nil {
+	if err := json.Unmarshal(payload, &parsed); err != nil {
 		_ = writeJSON(w, http.StatusOK, map[string]interface{}{
-			"ok": true, "data": string(env.Payload),
+			"ok": true, "data": string(payload),
 		})
 		return
 	}

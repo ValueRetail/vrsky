@@ -233,8 +233,9 @@ type Repository interface {
 	// ListDataAccessLog returns paginated audit log entries for a tenant
 	ListDataAccessLog(ctx context.Context, targetTenantID string, filters *ListFilters) ([]*DataAccessLogEntry, int64, error)
 
-	// PauseConnectionsByDataConnection stops pipeline connections using a revoked data connection
-	PauseConnectionsByDataConnection(ctx context.Context, tenantID, dataConnectionID string) (int64, error)
+	// PauseConnectionsByDataConnection marks the tenant's running pipelines that
+	// read through a revoked data connection as stopped, and returns their ids
+	PauseConnectionsByDataConnection(ctx context.Context, tenantID, dataConnectionID string) ([]string, error)
 
 	// GetTenantByAPIKeyHash retrieves a tenant by the hash of its API key
 	GetTenantByAPIKeyHash(ctx context.Context, keyHash string) (*Tenant, error)

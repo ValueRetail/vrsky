@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
+	"github.com/ValueRetail/vrsky/pkg/claimcheck"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/fieldfilter"
 	// lint:connector-ok — the cross-tenant bridge owns its own durable
-	// subscription on the *source* tenant's stream, which the SDK's single
+	// subscriptions on the *source* tenant's stream, which the SDK's single
 	// command-driven subscription model does not cover. Importing pkg/messaging
 	// directly here is deliberate; see runBridge below.
 	"github.com/ValueRetail/vrsky/pkg/messaging"
@@ -18,14 +21,26 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// dataConnectionInfo holds the permission info from tenant_data_connections
-type dataConnectionInfo struct {
-	AllowedFields       []string
-	DeniedFields        []string
-	SharedConnectionIDs []string
+// bridge carries the shared pipelines' copies into one connection of the
+// receiving workspace, under one data-sharing agreement.
+type bridge struct {
+	s              *tenantConsumer
+	connectionID   string // the receiving connection
+	tenantID       string // the receiving workspace
+	sourceTenantID string
+	agreement      *agreement
+	watch          *agreementWatch
+	carries        map[string]bool // the shared pipelines' subjects
+	dlq            *messaging.Publisher
+	logger         *slog.Logger
+
+	ctx    context.Context
+	end    context.CancelCauseFunc // ends the bridge, the agreement's end as the cause
+	halted chan struct{}           // closed once no subscription fetches any more
 }
 
-// runBridge subscribes to the source tenant's NATS topic and republishes to the target tenant's pipeline
+// runBridge carries the pipelines the agreement names into the receiving
+// connection until ctx ends, or until the agreement ends or changes.
 func (s *tenantConsumer) runBridge(ctx context.Context, own *activeConn, connectionID, tenantID string, config *TenantConsumerConfig) {
 	logger := s.logger.With(
 		"connection_id", connectionID,
@@ -33,131 +48,251 @@ func (s *tenantConsumer) runBridge(ctx context.Context, own *activeConn, connect
 		"source_tenant_id", config.SourceTenantID,
 	)
 
-	// Look up the data connection to verify permission and get field filters
-	dcInfo, err := s.getDataConnectionInfo(tenantID, config.SourceTenantID)
+	agreed, err := s.awaitAgreement(ctx, tenantID, config)
 	if err != nil {
-		logger.Error("No approved data connection found", "error", err)
-		s.failBridge(own, connectionID, tenantID, logger)
+		logger.Error("Could not start the bridge", "error", err)
+		reason := "the data-sharing agreement could not be read"
+		if errors.Is(err, errNoAgreement) {
+			reason = errNoAgreement.Error()
+		}
+		s.endBridge(own, connectionID, tenantID, "error", reason, logger)
 		return
 	}
-
-	// Verify the source connection is in the shared list (if shared list is non-empty)
-	if len(dcInfo.SharedConnectionIDs) > 0 && config.SourceConnectionID != "" {
-		allowed := false
-		for _, id := range dcInfo.SharedConnectionIDs {
-			if id == config.SourceConnectionID {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			logger.Error("Source connection not in shared list",
-				"source_connection_id", config.SourceConnectionID,
-				"shared_ids", dcInfo.SharedConnectionIDs)
-			s.failBridge(own, connectionID, tenantID, logger)
-			return
-		}
-	}
-
-	// Determine NATS subscription topic
-	var topic string
-	if config.SourceConnectionID != "" {
-		topic = fmt.Sprintf("vrsky.data.%s.pipeline.%s", config.SourceTenantID, config.SourceConnectionID)
-	} else if len(dcInfo.SharedConnectionIDs) == 1 {
-		// Only one shared connection, subscribe specifically
-		topic = fmt.Sprintf("vrsky.data.%s.pipeline.%s", config.SourceTenantID, dcInfo.SharedConnectionIDs[0])
-	} else {
-		// Subscribe to all pipelines from this source tenant
-		topic = fmt.Sprintf("vrsky.data.%s.pipeline.>", config.SourceTenantID)
-	}
-
-	logger.Info("Subscribing to source via JetStream", "filter_subject", topic)
-
-	js, jsErr := s.nc.JetStream()
-	if jsErr != nil {
-		logger.Error("JetStream context", "error", jsErr)
-		s.failBridge(own, connectionID, tenantID, logger)
-		return
-	}
-	// Each bridge gets its own durable consumer with a FilterSubject set
-	// to the specific source pipeline(s) — durable name encodes the
-	// requester's connection so two bridges to the same source maintain
-	// independent ack state.
-	sub, err := messaging.Subscribe(js, messaging.SubscriberOpts{
-		DurableName:   "tenant-bridge-" + connectionID,
-		FilterSubject: topic,
-		Logger:        logger,
-	}, func(ctx context.Context, msg *nats.Msg) error {
-		// Return the error so the SDK NAKs and redelivers: previously this
-		// always returned nil, so a republish failure (e.g. target stream
-		// briefly unavailable) acked and permanently dropped the message.
-		return s.handleSourceMessage(ctx, msg, connectionID, tenantID, dcInfo, logger)
-	})
+	logger = logger.With("agreement_id", agreed.ID)
+	pipelines, err := agreed.pipelines(config.SourceConnectionID)
 	if err != nil {
-		logger.Error("Failed to subscribe to source topic", "error", err, "topic", topic)
-		s.failBridge(own, connectionID, tenantID, logger)
+		logger.Error("The agreement does not cover what the node reads",
+			"source_connection_id", config.SourceConnectionID, "error", err)
+		s.endBridge(own, connectionID, tenantID, "error", err.Error(), logger)
 		return
 	}
 
-	logger.Info("Bridge active, listening for data")
-
-	if config.SourceConnectionID != "" {
-		s.replayOrTrigger(ctx, config.SourceTenantID, config.SourceConnectionID, connectionID, tenantID, dcInfo, logger)
-	} else if len(dcInfo.SharedConnectionIDs) > 0 {
-		for _, scID := range dcInfo.SharedConnectionIDs {
-			s.replayOrTrigger(ctx, config.SourceTenantID, scID, connectionID, tenantID, dcInfo, logger)
-		}
+	js, err := s.nc.JetStream()
+	if err != nil {
+		logger.Error("JetStream context", "error", err)
+		s.endBridge(own, connectionID, tenantID, "error", "could not subscribe to the source pipeline", logger)
+		return
 	}
 
-	<-ctx.Done()
-	sub.Stop()
+	recheck := s.recheckEvery
+	if recheck <= 0 {
+		recheck = agreementRecheck
+	}
+	bctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	b := &bridge{
+		s: s, connectionID: connectionID, tenantID: tenantID, sourceTenantID: config.SourceTenantID,
+		agreement: agreed,
+		// Read again by its id, so that another agreement between the two
+		// workspaces neither keeps this bridge running nor ends it.
+		watch: &agreementWatch{started: agreed, readAt: agreed.readAt, maxAge: recheck, read: func() (*agreement, error) {
+			return s.readAgreement(tenantID, config.SourceTenantID, agreed.ID, config.SourceConnectionID)
+		}},
+		carries: make(map[string]bool, len(pipelines)),
+		dlq:     messaging.NewPublisher(js),
+		logger:  logger,
+		ctx:     bctx, end: end, halted: make(chan struct{}),
+	}
+	for _, p := range pipelines {
+		b.carries[messaging.DataSubject(config.SourceTenantID, p)] = true
+	}
+
+	subs, err := b.subscribe(js, pipelines, config.SourceConnectionID != "")
+	if err == nil {
+		logger.Info("Bridge active, listening for data", "pipelines", pipelines)
+		go b.recheck(recheck)
+		for _, p := range pipelines {
+			b.replayOrTrigger(p)
+		}
+		<-bctx.Done()
+	}
+	for _, sub := range subs {
+		sub.Halt()
+	}
+	close(b.halted)
+	for _, sub := range subs {
+		sub.Stop()
+	}
+
+	if err != nil {
+		logger.Error("Failed to subscribe to the source pipelines", "error", err)
+		s.endBridge(own, connectionID, tenantID, "error", "could not subscribe to the source pipeline", logger)
+		return
+	}
+	if cause := context.Cause(bctx); isOver(cause) {
+		logger.Warn("Bridge ended by its agreement", "reason", cause)
+		s.endBridge(own, connectionID, tenantID, "stopped", cause.Error(), logger)
+	}
 	logger.Info("Bridge stopped")
 }
 
-// failBridge removes a bridge whose setup failed from activeBridges and marks
-// the connection "error", unless a newer start owns the entry, and with it the
-// status, by now (#408, #456).
-func (s *tenantConsumer) failBridge(own *activeConn, connectionID, tenantID string, logger *slog.Logger) {
-	failed, ok := s.dropActive(connectionID, tenantID, own)
+// subscribe reads each pipeline through a durable of its own, filtered to that
+// pipeline's subject. It returns the subscriptions made, also with an error.
+//
+// A bridge whose node names its pipeline uses the durable
+// tenant-bridge-<connection>. One that carries every shared pipeline uses
+// tenant-bridge-<connection>-<pipeline> for each. If such a bridge also has the
+// first durable, from before it had one per pipeline, that one is not read and
+// what it holds pending is not delivered; JetStream removes it after
+// messaging.ConsumerInactiveThreshold. Until then its ack floor tells what the
+// bridge already carried: the durables per pipeline start at the beginning of
+// the stream, and handle skips what lies at or below the floor.
+func (b *bridge) subscribe(js nats.JetStreamContext, pipelines []string, named bool) ([]*messaging.Subscriber, error) {
+	first := "tenant-bridge-" + b.connectionID
+	var floor uint64
+	if !named {
+		switch ci, err := js.ConsumerInfo(messaging.MainStreamName, first); {
+		case err == nil:
+			floor = ci.AckFloor.Stream
+		case !errors.Is(err, nats.ErrConsumerNotFound) && !errors.Is(err, nats.ErrStreamNotFound):
+			return nil, fmt.Errorf("read the position of %s: %w", first, err)
+		}
+	}
+	var subs []*messaging.Subscriber
+	for _, p := range pipelines {
+		durable := first
+		if !named {
+			durable += "-" + p
+		}
+		sub, err := messaging.Subscribe(js, messaging.SubscriberOpts{
+			DurableName:   durable,
+			FilterSubject: messaging.DataSubject(b.sourceTenantID, p),
+			Logger:        b.logger,
+		}, func(ctx context.Context, msg *nats.Msg) error { return b.handle(ctx, msg, floor) })
+		if err != nil {
+			return subs, fmt.Errorf("subscribe to pipeline %s: %w", p, err)
+		}
+		subs = append(subs, sub)
+	}
+	return subs, nil
+}
+
+// recheck reads the agreement on a timer, so that a bridge with no traffic
+// ends too.
+func (b *bridge) recheck(every time.Duration) {
+	for sleep(b.ctx, every) {
+		err := b.watch.check()
+		if isOver(err) {
+			b.end(err)
+			return
+		}
+		if err != nil {
+			b.logger.Warn("Could not read the data-sharing agreement; messages wait until it can be read", "error", err)
+		}
+	}
+}
+
+// agreed returns nil once the agreement is known to stand. While it cannot be
+// read the caller waits, and the message it holds stays in flight; it is
+// neither passed on nor dead-lettered for that. It returns an error when the
+// agreement is over or the bridge is stopping.
+func (b *bridge) agreed() error {
+	for {
+		err := b.watch.check()
+		if err == nil {
+			return nil
+		}
+		if isOver(err) {
+			b.end(err)
+		} else {
+			b.logger.Warn("Could not read the data-sharing agreement; holding the message", "error", err)
+			if sleep(b.ctx, agreementRetryWait) {
+				continue
+			}
+		}
+		return err
+	}
+}
+
+// handle takes one copy from a source pipeline. nil acks it; an error brings
+// it back.
+func (b *bridge) handle(ctx context.Context, msg *nats.Msg, floor uint64) error {
+	// The durable may still hold copies it took under another filter: the node
+	// named another pipeline then.
+	if !b.carries[msg.Subject] {
+		b.logger.Info("Skipping a copy from a pipeline this bridge does not carry")
+		return nil
+	}
+	meta, err := msg.Metadata()
+	if err != nil {
+		return fmt.Errorf("message metadata: %w", err)
+	}
+	if meta.Sequence.Stream <= floor {
+		return nil // carried before this pipeline had its own durable
+	}
+	if err := b.agreed(); err != nil {
+		// Nothing more is fetched once the bridge has halted, so the copy is
+		// NAK'd once and waits in the durable.
+		<-b.halted
+		return err
+	}
+	return b.forward(ctx, msg.Data, fmt.Sprintf("%s-%d", meta.Stream, meta.Sequence.Stream),
+		meta.NumDelivered >= messaging.MaxDeliveryAttempts)
+}
+
+// endBridge removes a bridge that ended on its own from activeBridges and
+// writes the connection's status and reason, unless a newer start owns the
+// entry, and with it the status, by now (#408, #456).
+func (s *tenantConsumer) endBridge(own *activeConn, connectionID, tenantID, status, reason string, logger *slog.Logger) {
+	ended, ok := s.dropActive(connectionID, tenantID, own)
 	if !ok {
 		logger.Info("A newer start owns the connection; leaving its status alone")
 		return
 	}
-	failed.Write(func() { _ = s.updateConnectionStatus(connectionID, tenantID, "error") })
+	ended.Write(func() {
+		if err := s.writeBridgeEnd(connectionID, tenantID, status, reason); err != nil {
+			logger.Error("Could not write why the bridge ended", "status", status, "reason", reason, "error", err)
+		}
+	})
 }
 
-// handleSourceMessage processes a message from the source tenant and republishes it.
-// Returns nil for non-retryable failures (malformed/unmarshalable data — NAKing
-// would just loop a poison message) and the error for retryable ones (a failed
-// republish), so the caller NAKs and the message is redelivered rather than lost.
-func (s *tenantConsumer) handleSourceMessage(ctx context.Context, msg *nats.Msg, targetConnectionID, targetTenantID string, dcInfo *dataConnectionInfo, logger *slog.Logger) error {
-	// Unmarshal the envelope
+// forward filters one source envelope and publishes it into the receiving
+// pipeline. copyID names the source copy in the dead-letter queue's duplicate
+// window. Returns nil for what a retry cannot change and the error for what
+// it can, so the caller NAKs and the message is redelivered rather than lost.
+func (b *bridge) forward(ctx context.Context, data []byte, copyID string, lastAttempt bool) error {
 	var env envelope.Envelope
-	if err := json.Unmarshal(msg.Data, &env); err != nil {
-		logger.Error("Failed to unmarshal envelope", "error", err)
+	if err := json.Unmarshal(data, &env); err != nil {
+		b.logger.Error("Failed to unmarshal envelope", "error", err)
 		return nil
 	}
 
-	logger.Debug("Received envelope from source",
-		"envelope_id", env.ID,
-		"source_tenant", env.TenantID,
-		"payload_size", len(env.Payload))
+	if env.PayloadRef != "" {
+		// One offloaded payload at a time in this worker, whole in memory
+		// until it is published.
+		b.s.largeMu.Lock()
+		defer b.s.largeMu.Unlock()
+		reason, err := b.load(&env)
+		if err != nil && (!lastAttempt || b.ctx.Err() != nil) {
+			return err
+		}
+		if reason != "" {
+			return b.refuse(ctx, copyID, reason)
+		}
+		// The wait and the load can take longer than a reading is good for.
+		if err := b.agreed(); err != nil {
+			return err
+		}
+	}
 
-	// Apply field filtering if the payload is JSON
-	filteredPayload := env.Payload
-	if len(dcInfo.AllowedFields) > 0 || len(dcInfo.DeniedFields) > 0 {
-		filteredPayload = fieldfilter.FilterFields(json.RawMessage(env.Payload), dcInfo.AllowedFields, dcInfo.DeniedFields)
+	payload := env.Payload
+	if b.agreement.hasFieldRules() {
+		filtered, err := fieldfilter.Filter(env.Payload, b.agreement.AllowedFields, b.agreement.DeniedFields)
+		if err != nil {
+			return b.refuse(ctx, copyID, "not passed on: the data-sharing agreement has field rules, and "+err.Error())
+		}
+		payload, env.Payload = filtered, nil
 	}
 
 	// Create new envelope for the target tenant's pipeline
 	newEnv := &envelope.Envelope{
 		ID:            uuid.New().String(),
-		TenantID:      targetTenantID,
-		IntegrationID: targetConnectionID,
-		Payload:       filteredPayload,
-		PayloadSize:   int64(len(filteredPayload)),
+		TenantID:      b.tenantID,
+		IntegrationID: b.connectionID,
+		Payload:       payload,
+		PayloadSize:   int64(len(payload)),
 		ContentType:   env.ContentType,
-		Source:        fmt.Sprintf("tenant-consumer:%s", env.TenantID),
+		Source:        "tenant-consumer:" + b.sourceTenantID,
 		CurrentStep:   0,
 		StepHistory:   []string{"tenant-consumer"},
 		Metadata:      env.Metadata,
@@ -168,64 +303,107 @@ func (s *tenantConsumer) handleSourceMessage(ctx context.Context, msg *nats.Msg,
 	// publish func (the one data-emit path). It also writes the target
 	// connection's last_payload (the UI's data-structure preview),
 	// tenant-scoped, one write per connection per 30 s.
-	if err := s.publish(ctx, newEnv); err != nil {
-		logger.Error("Failed to publish to target tenant via JetStream", "error", err,
-			"target_tenant", targetTenantID, "target_connection", targetConnectionID)
+	if err := b.s.publish(ctx, newEnv); err != nil {
+		b.logger.Error("Failed to publish to target tenant via JetStream", "error", err)
 		return err
 	}
 
-	logger.Info("Bridged envelope",
+	b.logger.Info("Bridged envelope",
 		"source_envelope_id", env.ID,
 		"new_envelope_id", newEnv.ID,
-		"target_tenant", targetTenantID,
-		"target_connection", targetConnectionID,
-		"payload_size", len(filteredPayload))
+		"payload_size", len(payload))
 	return nil
 }
 
-// replayOrTrigger tries to replay cached data from the source connection.
-// If no cache is available, falls back to triggering the source pipeline.
-func (s *tenantConsumer) replayOrTrigger(ctx context.Context, sourceTenantID, sourceConnectionID, targetConnectionID, targetTenantID string, dcInfo *dataConnectionInfo, logger *slog.Logger) {
-	var lastPayload []byte
+// maxPayload is the most a bridge loads of one offloaded payload, half the
+// platform's default cap: it holds the payload and its filtered copy at once,
+// in a worker with a 512 MiB limit that runs every bridge.
+const maxPayload = 64 << 20
 
-	// Try the exact source connection first, scoped to the source tenant so a
-	// connection id from another tenant can never be read.
-	if sourceConnectionID != "" {
-		_ = s.db.QueryRow("SELECT last_payload FROM connections WHERE id = $1 AND tenant_id = $2 AND last_payload IS NOT NULL", sourceConnectionID, sourceTenantID).Scan(&lastPayload)
+// payloadCap is the configured cap, at most maxPayload. Zero or less means no
+// cap is configured.
+func payloadCap(configured int64) int64 {
+	if configured <= 0 {
+		return maxPayload
 	}
+	return min(configured, maxPayload)
+}
 
-	// Fallback: try the OTHER explicitly-shared connections from this data
-	// connection (still in the source tenant). This must stay restricted to
-	// dcInfo.SharedConnectionIDs — previously it grabbed the most-recent
-	// last_payload for the whole source tenant, which could replay an
-	// un-shared connection's data to the requesting tenant.
-	if lastPayload == nil {
-		for _, scID := range dcInfo.SharedConnectionIDs {
-			if scID == "" || scID == sourceConnectionID {
-				continue
-			}
-			_ = s.db.QueryRow("SELECT last_payload FROM connections WHERE id = $1 AND tenant_id = $2 AND last_payload IS NOT NULL", scID, sourceTenantID).Scan(&lastPayload)
-			if lastPayload != nil {
-				break
-			}
-		}
+// load reads an offloaded payload (claim-check) into env. On failure it
+// returns what to tell the receiving workspace if the copy is given up, and an
+// error when a retry can help.
+func (b *bridge) load(env *envelope.Envelope) (reason string, err error) {
+	if !strings.HasPrefix(env.PayloadRef, "spill/"+b.sourceTenantID+"/") {
+		b.logger.Error("Offloaded payload is not the source workspace's", "source_envelope_id", env.ID)
+		return "not passed on: its payload is not stored under the source workspace", nil
 	}
+	if limit := b.s.rehydrateMax; env.PayloadSize > limit {
+		return fmt.Sprintf("not passed on: its payload is larger than the %d MiB a bridge can carry", limit>>20), nil
+	}
+	if err := claimcheck.Rehydrate(b.ctx, b.s.spill, env, b.s.rehydrateMax); err != nil {
+		b.logger.Error("Could not load an offloaded payload", "source_envelope_id", env.ID, "error", err)
+		return "not passed on: its payload could not be loaded from storage", err
+	}
+	return "", nil
+}
 
-	if lastPayload != nil {
-		msg := &nats.Msg{Data: lastPayload}
-		// Best-effort replay of cached data at bridge startup — this isn't on
-		// the JetStream ack path, so log a publish failure rather than NAK.
-		if err := s.handleSourceMessage(ctx, msg, targetConnectionID, targetTenantID, dcInfo, logger); err != nil {
-			logger.Error("Failed to replay cached data from source", "error", err, "source_connection_id", sourceConnectionID)
-			return
-		}
-		logger.Info("Replayed cached data from source", "source_connection_id", sourceConnectionID)
+// refusedBy marks a refused copy's entry in the dead-letter queue as processed
+// by a node no pipeline has. A retry of the entry puts it back on the
+// receiving pipeline, where every node then leaves it alone instead of sending
+// an empty message.
+const refusedBy = "tenant-bridge-refused"
+
+// refuse dead-letters a copy that may not be passed on. The entry goes to the
+// receiving connection's queue, where its workspace sees it, and carries the
+// reason and nothing of the copy: not its payload, metadata or id.
+func (b *bridge) refuse(ctx context.Context, copyID, reason string) error {
+	env := envelope.New()
+	env.TenantID = b.tenantID
+	env.IntegrationID = b.connectionID
+	env.Source = "tenant-consumer:" + b.sourceTenantID
+	env.StepHistory = []string{"tenant-consumer"}
+	env.Metadata = map[string]interface{}{"_last_processed_by": refusedBy}
+	env.LastError = reason
+	body, err := envelope.Marshal(env)
+	if err != nil {
+		return fmt.Errorf("marshal the refused copy's entry: %w", err)
+	}
+	headers := nats.Header{}
+	headers.Set("X-Vrsky-Last-Error", reason)
+	headers.Set("X-Vrsky-Delivered", "1")
+	headers.Set("X-Vrsky-Worker", "tenant-consumer")
+	ctx, cancel := context.WithTimeout(ctx, messaging.DLQPublishTimeout)
+	defer cancel()
+	if err := b.dlq.PublishToDLQ(ctx, b.tenantID, b.connectionID, copyID+"-"+b.connectionID, body, headers); err != nil {
+		return fmt.Errorf("dead-letter a refused copy: %w", err)
+	}
+	b.logger.Warn("Copy not passed on; the reason is in the receiving connection's dead-letter queue", "reason", reason)
+	return nil
+}
+
+// replayOrTrigger replays the pipeline's cached payload, or asks the pipeline
+// to run again when it has none. It never reads another pipeline's cache.
+func (b *bridge) replayOrTrigger(pipelineID string) {
+	logger := b.logger.With("source_connection_id", pipelineID)
+	if err := b.agreed(); err != nil {
 		return
 	}
-
-	// No cache available — fall back to triggering source pipeline
-	logger.Info("No cached data, triggering source pipeline", "source_connection_id", sourceConnectionID)
-	s.triggerSourcePipeline(sourceTenantID, sourceConnectionID, logger)
+	// Scoped to the source tenant, so a connection id from another tenant can
+	// never be read.
+	var lastPayload []byte
+	_ = b.s.db.QueryRow("SELECT last_payload FROM connections WHERE id = $1 AND tenant_id = $2 AND last_payload IS NOT NULL", pipelineID, b.sourceTenantID).Scan(&lastPayload)
+	if lastPayload == nil {
+		logger.Info("No cached data, triggering source pipeline")
+		b.s.triggerSourcePipeline(b.sourceTenantID, pipelineID, logger)
+		return
+	}
+	// Best-effort: this isn't on the JetStream ack path, so log a failure
+	// rather than NAK.
+	if err := b.forward(b.ctx, lastPayload, "replay-"+pipelineID, true); err != nil {
+		logger.Error("Failed to replay cached data from source", "error", err)
+		return
+	}
+	logger.Info("Replayed cached data from source")
 }
 
 // triggerSourcePipeline sends a start command to re-run a source pipeline
@@ -248,33 +426,4 @@ func (s *tenantConsumer) triggerSourcePipeline(sourceTenantID, sourceConnectionI
 		return
 	}
 	logger.Info("Triggered source pipeline re-run", "source_connection_id", sourceConnectionID, "topic", topic)
-}
-
-// getDataConnectionInfo looks up an active data connection between two tenants
-func (s *tenantConsumer) getDataConnectionInfo(requesterTenantID, targetTenantID string) (*dataConnectionInfo, error) {
-	var allowedJSON, deniedJSON, sharedJSON []byte
-	err := s.db.QueryRow(`
-		SELECT allowed_fields, denied_fields, shared_connection_ids
-		FROM tenant_data_connections
-		WHERE (
-			(requester_tenant_id = $1 AND target_tenant_id = $2)
-			OR (requester_tenant_id = $2 AND target_tenant_id = $1)
-		) AND status = 'active'
-		LIMIT 1
-	`, requesterTenantID, targetTenantID).Scan(&allowedJSON, &deniedJSON, &sharedJSON)
-	if err != nil {
-		return nil, fmt.Errorf("no active data connection: %w", err)
-	}
-
-	info := &dataConnectionInfo{}
-	if allowedJSON != nil {
-		_ = json.Unmarshal(allowedJSON, &info.AllowedFields)
-	}
-	if deniedJSON != nil {
-		_ = json.Unmarshal(deniedJSON, &info.DeniedFields)
-	}
-	if sharedJSON != nil {
-		_ = json.Unmarshal(sharedJSON, &info.SharedConnectionIDs)
-	}
-	return info, nil
 }

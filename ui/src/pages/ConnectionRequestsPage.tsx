@@ -252,7 +252,7 @@ export default function ConnectionRequestsPage() {
             {loadingConnections ? (
               <p className="text-sm text-neutral-500">Loading your connections...</p>
             ) : myConnections.length === 0 ? (
-              <p className="text-sm text-neutral-500">No connections found. You can still approve without sharing specific connections.</p>
+              <p className="text-sm text-neutral-500">No connections found. If you approve now, the other workspace receives nothing from you.</p>
             ) : (
               <div className="space-y-2 max-h-60 overflow-y-auto mb-4">
                 {/* Each label wraps its checkbox (htmlFor/id) but its accessible name

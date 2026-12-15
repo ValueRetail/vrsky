@@ -2180,6 +2180,29 @@ Last updated 2026-10-28.
     its DLQ retry can't help here: the message is not in the DLQ. Add a note
     that points to the recovery section. Found in the #977 review.
 
+315. **"All shared pipelines" can't be started.** The editor offers it for a
+    tenant source, but `nodeconfig.go` requires
+    `tenant.source_connection_id`, so a start is refused. The bridge handles
+    it (one durable per shared pipeline). Drop the requirement when
+    `tenant.connection_id` is set, or take the choice out of the editor. When
+    a node goes from all pipelines back to one, its durable resumes at its
+    old position, so check for repeated copies then. Found in the
+    tenant-agreement work (`plans/tenant-agreement.md`).
+
+316. **Record what a bridge carries in the data access log.** Only data posted
+    to `/api/v1/tenant/{id}/data` is written to `tenant_data_access_log`. One
+    row per message is too much for a busy bridge, so decide on a summary per
+    pipeline and hour. `docs/guide/data-sharing.md` says it isn't recorded.
+
+317. **Apply an agreement's hourly limit to bridges.** `rate_limit_per_hour`
+    only counts posted data. Decide whether a bridge over the limit waits or
+    stops.
+
+318. **A copy a bridge can't publish ends in the sharing workspace's
+    dead-letter queue.** `messaging.Subscribe` dead-letters under the
+    message's own subject after five attempts, so the receiving workspace
+    doesn't see it. Refused copies already go to the receiver's queue.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

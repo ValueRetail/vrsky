@@ -97,6 +97,7 @@ func newSRFixture(t *testing.T) *srFixture {
 		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 		activeBridges: make(map[string]*activeConn),
 		publish:       func(context.Context, *envelope.Envelope) error { return nil },
+		recheckEvery:  time.Hour, // the mock expects one read per bridge
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -121,11 +122,20 @@ func (f *srFixture) expectRunning() {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
-// expectBridge is what a bridge reads first: the approved data connection.
+// expectBridge is what a bridge reads first: the approved data connection,
+// which shares the source pipeline.
 func (f *srFixture) expectBridge() {
-	f.mock.ExpectQuery("FROM tenant_data_connections").WithArgs(srTenant, srSourceTenant).
-		WillReturnRows(sqlmock.NewRows([]string{"allowed_fields", "denied_fields", "shared_connection_ids"}).
-			AddRow(nil, nil, nil))
+	srExpectAgreement(f.mock, srSourceTenant).WillReturnRows(srAgreementRows(srSourceConn))
+}
+
+func srExpectAgreement(m sqlmock.Sqlmock, sourceTenant string) *sqlmock.ExpectedQuery {
+	return m.ExpectQuery("FROM tenant_data_connections").WithArgs(srTenant, sourceTenant, "", srSourceConn)
+}
+
+// srAgreementRows is an agreement without field rules that shares one pipeline.
+func srAgreementRows(shared string) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"id", "permission_type", "allowed_fields", "denied_fields", "shared_connection_ids"}).
+		AddRow("agreement-1", "receive", nil, nil, []byte(`["`+shared+`"]`))
 }
 
 func (f *srFixture) activeCount() int {

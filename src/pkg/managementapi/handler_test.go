@@ -867,8 +867,8 @@ func (m *MockRepository) ListDataAccessLog(ctx context.Context, targetTenantID s
 	return []*DataAccessLogEntry{}, 0, nil
 }
 
-func (m *MockRepository) PauseConnectionsByDataConnection(ctx context.Context, tenantID, dataConnectionID string) (int64, error) {
-	return 0, nil
+func (m *MockRepository) PauseConnectionsByDataConnection(ctx context.Context, tenantID, dataConnectionID string) ([]string, error) {
+	return nil, nil
 }
 
 func (m *MockRepository) GetTenantByAPIKeyHash(ctx context.Context, keyHash string) (*Tenant, error) {
@@ -1183,7 +1183,10 @@ func (m *MockRepository) DeleteSecret(ctx context.Context, tenantID, id string) 
 
 func TestFilterFields_Basic(t *testing.T) {
 	data := json.RawMessage(`{"name":"test","email":"a@b.com","password":"secret123","api_key":"abc"}`)
-	result := filterFields(data, nil, nil)
+	result, err := filterFields(data, nil, nil)
+	if err != nil {
+		t.Fatalf("filterFields: %v", err)
+	}
 
 	var obj map[string]json.RawMessage
 	_ = json.Unmarshal(result, &obj)
@@ -1204,7 +1207,10 @@ func TestFilterFields_Basic(t *testing.T) {
 
 func TestFilterFields_AllowedList(t *testing.T) {
 	data := json.RawMessage(`{"name":"test","email":"a@b.com","phone":"123"}`)
-	result := filterFields(data, []string{"name", "email"}, nil)
+	result, err := filterFields(data, []string{"name", "email"}, nil)
+	if err != nil {
+		t.Fatalf("filterFields: %v", err)
+	}
 
 	var obj map[string]json.RawMessage
 	_ = json.Unmarshal(result, &obj)
@@ -1219,7 +1225,10 @@ func TestFilterFields_AllowedList(t *testing.T) {
 
 func TestFilterFields_DeniedList(t *testing.T) {
 	data := json.RawMessage(`{"name":"test","email":"a@b.com","internal_id":"123"}`)
-	result := filterFields(data, nil, []string{"internal_id"})
+	result, err := filterFields(data, nil, []string{"internal_id"})
+	if err != nil {
+		t.Fatalf("filterFields: %v", err)
+	}
 
 	var obj map[string]json.RawMessage
 	_ = json.Unmarshal(result, &obj)
