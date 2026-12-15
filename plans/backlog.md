@@ -1762,7 +1762,8 @@ Last updated 2026-10-28.
     either, is covered by #753's PR (a Salesforce domain, https). Found in
     #753. Filed as #886.
 
-236. **The database editor endpoints ignore `password_secret_id`.**
+236. ~~**The database editor endpoints ignore `password_secret_id`.**~~ (#887,
+    done)
     db-consumer's and db-producer's test-connection, sample-data and schema
     handlers read `password` only, so a saved node whose password became a
     stored secret probably fails Test Connection and the sample. Resolve it
@@ -2239,3 +2240,15 @@ Last updated 2026-10-28.
     node carries no label (the canvas label is not sent). Send the label in
     the node config, or look the name up from the type, so those pages can
     use `refusalMessage`'s node names too. Found in #964.
+325. **Other editor endpoints don't look up a stored credential either.**
+    #887 fixed the database connectors. Still reading only what is typed:
+    sftp-consumer's and cloud-storage-consumer's Test Connection (their
+    sample data does look it up), and both endpoints of kafka-consumer and
+    rabbitmq-consumer and the sample data of api-consumer. A saved node
+    with a stored credential therefore fails there, or says none is set.
+    The builder also leaves the `_secret_id` out for Kafka, RabbitMQ and
+    API in `schemaDiscovery.ts` and `PropertyEditor.tsx`, and
+    `buildTestTarget` drops it for `api`. Reproduce per connector, then
+    move `withStoredPassword` (copied in both database connectors) into a
+    shared package and use it for all of them. Found in #887, from reading
+    the code.

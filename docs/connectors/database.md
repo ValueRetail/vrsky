@@ -75,5 +75,5 @@ When one message goes to several database nodes and one of them fails, the messa
 ## Notes
 
 - **Secrets.** `password` is a secret field. Any characters work in it, spaces and quotes included. You enter it as plaintext in the editor; at deploy it is minted into an encrypted tenant secret and replaced with `password_secret_id`. Stored and example JSON therefore shows only the `_secret_id` form.
-- **Test connection.** Use the **Test Connection** button in the editor to check host, credentials and database before deploying; it lists the tables in `public`.
+- **Test connection.** Use the **Test Connection** button in the editor to check host, credentials and database before deploying; it lists the tables in `public`. On a saved node it signs in with the stored password, as do the sample data and **Discover schema** (#887). Type a new password to test that one instead, before you save it. If a node's JSON has both `password` and `password_secret_id`, the stored one is used, in the editor and when the pipeline runs. `could not read the stored credentials: … stored secret not found` means the secret has been deleted or is not in this workspace: type the password again and deploy.
 - See the [operator troubleshooting guide](../operator/troubleshooting.md#which-failed-messages-reach-the-dlq) for how other destinations treat failures.
