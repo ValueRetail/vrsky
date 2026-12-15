@@ -15,6 +15,12 @@ Scraped from every worker's `/metrics` (port 8080) and the management API
 - `vrsky_messages_dropped_total{connector,reason}` — messages acked without
   being delivered and not kept: `reason` is `permanent` (`sdk.Permanent`) or
   `unparseable_envelope`. No alert yet; a dropped message has no replay
+- `vrsky_dlq_publish_failed_total{pipeline_id,worker}` — messages whose last
+  delivery failed and whose copy to the DLQ failed too (the sixth delivery);
+  they stay only in `VRSKY_DATA`. `connector` is added by the PodMonitor.
+  `DLQCopyFailed` fires on any increase, and on a new series already above
+  0; recovery is in
+  [troubleshooting](troubleshooting.md#a-message-that-could-not-be-dead-lettered)
 - `vrsky_message_processing_seconds` — processing latency histogram
 - `vrsky_retailhero_report_conflicts_total{connector,exported_connector}` —
   409 answers Retailhero gave to Bifrost catalogue reports (a lost or

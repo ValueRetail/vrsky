@@ -477,8 +477,9 @@ ack.
   unacked. It logs `Could not copy the message to the DLQ; it is left
   unacked and stays only in VRSKY_DATA` at error level with `stream_seq`,
   tenant, connection, worker, the last handler error and the DLQ error, and
-  counts it in `vrsky_dlq_publish_failed_total{pipeline_id, worker}`. When
-  its ack wait runs out the server drops it from the durable.
+  counts it in `vrsky_dlq_publish_failed_total{pipeline_id, worker}`, which
+  the `DLQCopyFailed` alert watches. When its ack wait runs out the server
+  drops it from the durable.
 
 The message is then only in `VRSKY_DATA`, at the logged sequence, until the
 stream's 72 h age limit or its size caps remove it. Recovering it is by hand

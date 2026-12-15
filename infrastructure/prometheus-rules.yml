@@ -448,3 +448,47 @@ groups:
         annotations:
           summary: "Retailhero refused a Bifrost catalogue report with 409"
           description: "Retailhero already holds other content under a report's store and seq: Bifrost's report log was lost or replaced. The report is in the DLQ, and its last error names the store and seq. Compare it with Retailhero's record and agree with Bifrost what the new log means before retrying anything (docs/connectors/bifrost-catalogue.md)."
+
+  # Not a vrsky-* group on purpose, like catalogue-reports: a deploy neither
+  # causes nor fixes a lost message, so it must not fail the smoke check. It
+  # reaches Teams through Alertmanager as a platform alert (no tenant_id).
+  - name: dlq-recovery
+    rules:
+      # A message failed its last delivery and its copy to the DLQ failed
+      # too (#833). Since #832 that is the sixth delivery, which only tries
+      # the DLQ copy again; a failed copy on the fifth is not counted, the
+      # message comes back. Counted on the sixth, the server then drops the
+      # message from the durable and it is only in VRSKY_DATA (72 h) until
+      # someone copies it to the DLQ by hand. No "for": one message is
+      # enough, and the 30-minute window keeps it firing long enough for
+      # Alertmanager to send it once. Warning, not critical: a critical
+      # alert fails every deploy's smoke check while it fires.
+      #
+      # Two branches, as in RetailheroReportConflict above. increase() sees
+      # a message on a series that was already scraped; it cannot see
+      # messages lost before a series' first scrape (a worker that starts,
+      # loses one at once, and is first scraped at 1), since that sample has
+      # nothing before it. The second branch catches those: a series above 0
+      # with no sample 30 minutes ago. A series that sits at a non-zero value
+      # for longer drops out of the offset, so the alert resolves; the
+      # counter is never reset by hand, so a pod that lives for days at 1
+      # does not keep it firing.
+      #
+      # The metric carries pipeline_id (the connection id) and worker (the
+      # durable). The vrsky-connectors PodMonitor adds connector from the
+      # pod's app label; the metric has no label of its own by that name, so
+      # nothing becomes exported_connector. The sum folds pods together.
+      - alert: DLQCopyFailed
+        expr: |
+          sum by (pipeline_id, worker) (increase(vrsky_dlq_publish_failed_total[30m])) > 0
+          or
+          sum by (pipeline_id, worker) (
+            vrsky_dlq_publish_failed_total
+              unless
+            vrsky_dlq_publish_failed_total offset 30m
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A message of pipeline {{ $labels.pipeline_id }} is in neither the durable nor the DLQ"
+          description: "Worker {{ $labels.worker }} could not copy a message to the DLQ on its last delivery, and the server has dropped it from the durable. It is only in VRSKY_DATA, for up to 72 hours. Find the error-level log line with its stream_seq and recover it by hand (docs/operator/troubleshooting.md#a-message-that-could-not-be-dead-lettered). Check the NATS pod first."
