@@ -293,6 +293,27 @@ describe('ConnectionsList: stop and start', () => {
   })
 })
 
+describe('ConnectionsList: a refused start (#964)', () => {
+  it('shows each reason the API gives, not only the top-level message', async () => {
+    show()
+    await screen.findByText('Stock out')
+    post.mockRejectedValueOnce(
+      new VRSkyAPIError('pipeline is not fully configured', 'NodeConfigError', {
+        status: 400,
+        details: { errors: ['node n1: no http type selected', 'node n2 (file): path is required'] },
+      }),
+    )
+    fireEvent.click(within(row('Stock out')).getByRole('button', { name: 'Start' }))
+    await waitFor(() =>
+      expect(lastNotification()).toMatchObject({
+        type: 'error',
+        message: 'pipeline is not fully configured:\n• node n1: no http type selected\n• node n2 (file): path is required',
+      }),
+    )
+    expect(within(row('Stock out')).getByText('Stopped')).toBeInTheDocument()
+  })
+})
+
 describe('ConnectionsList: delete', () => {
   it('asks first, then removes the row and refreshes the summary', async () => {
     show()

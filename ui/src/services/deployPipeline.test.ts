@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
   deployPipeline, create, ConnectionGone, deployIdentity, NEW_PIPELINE_DESCRIPTION, deployPlan, deployCanvas, startDeployed, startOutcome,
 } from './deployPipeline'
+import { VRSkyAPIError } from '@/services/api'
 import builderSource from '../pages/PipelineBuilder.tsx?raw'
 
 const post = vi.fn()
@@ -243,6 +244,28 @@ describe('startDeployed (#580)', () => {
     post.mockRejectedValue(undefined)
     await expect(startDeployed(client, 'c1')).resolves.toEqual({ started: false, message: 'An unknown error occurred' })
   })
+
+  // #964: the API refuses a start with the reasons in details.errors.
+  const refusal = (code: string, message: string, errors: string[]) =>
+    new VRSkyAPIError(message, code, { status: 400, error: code, message, details: { errors } })
+
+  it('a 400 NodeConfigError with two errors shows both reasons, with node names', async () => {
+    post.mockRejectedValue(refusal('NodeConfigError', 'pipeline is not fully configured', [
+      'node in-1: no http type selected',
+      'node out-2 (file): path is required',
+    ]))
+    const res = await startDeployed(client, 'c1', { 'in-1': 'Webhook in' })
+    expect(res).toEqual({
+      started: false,
+      message: 'pipeline is not fully configured:\n• node Webhook in: no http type selected\n• node out-2 (file): path is required',
+    })
+    expect(startOutcome('abcdef123456', res).toast.message).toContain('• node out-2 (file): path is required')
+  })
+
+  it("a refusal without details keeps today's message", async () => {
+    post.mockRejectedValue(new VRSkyAPIError('pipeline is not fully configured', 'NodeConfigError'))
+    await expect(startDeployed(client, 'c1')).resolves.toEqual({ started: false, message: 'pipeline is not fully configured' })
+  })
 })
 
 describe('startOutcome (#580)', () => {
@@ -311,7 +334,7 @@ describe('the builder deploys through deployPlan and deployCanvas', () => {
   // decision itself is startOutcome, tested above.
   it('the toast and the status bar come from startOutcome, after startDeployed (#580)', () => {
     const body = bodyOf('const deployPipeline = async')
-    expect(body).toContain('await startDeployed(apiClient, connectionId)')
+    expect(body).toContain('await startDeployed(apiClient, connectionId, canvasNodeNames)')
     expect(body).toContain('startOutcome(connectionId, start,')
     expect(body).toContain('outcome.toast.message')
     expect(body).toContain('bar: outcome.bar')

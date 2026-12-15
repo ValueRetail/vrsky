@@ -39,7 +39,7 @@ function NotificationItem({ notification, onClose }: { notification: Notificatio
 
       <div className="flex-1 min-w-0">
         <h3 className="font-semibold text-sm">{notification.title}</h3>
-        <p className="text-sm opacity-90 mt-0.5">{notification.message}</p>
+        <p className="text-sm opacity-90 mt-0.5 whitespace-pre-line">{notification.message}</p>
       </div>
 
       <button
