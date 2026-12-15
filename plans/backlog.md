@@ -2138,8 +2138,8 @@ Last updated 2026-10-28.
     Touches `.github/workflows/`, so needs a human. Found in #948. Filed as
     #976.
 
-278. **The build-in-progress check may miss a deploy that waits for the
-    `production` group.** `infrastructure/azure/build-in-progress.sh` (used by
+278. ~~**The build-in-progress check may miss a deploy that waits for the
+    `production` group.**~~ (#981) `infrastructure/azure/build-in-progress.sh` (used by
     the Production check's Gate and, since #948, after its five-minute wait)
     counts only build-push runs with status `in_progress`. If GitHub reports
     a run whose only job left is a deploy queued on the group as `waiting`
@@ -2175,6 +2175,46 @@ Last updated 2026-10-28.
     `src/cmd/alert-responder/playbooks.go` runs on platform alerts too, and
     its DLQ retry can't help here: the message is not in the DLQ. Add a note
     that points to the recovery section. Found in the #977 review.
+
+295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
+    catches a failed `/start` and moves on ("best-effort"), so a template
+    that the API refuses to start (`NodeConfigError`) lands the user on the
+    canvas with a stopped pipeline and no reason. Show `refusalMessage`
+    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
+    in #964.
+296. **Saved nodes have no names to show in a refusal.** On the connection
+    list and detail pages a refused start names nodes by id, since a saved
+    node carries no label (the canvas label is not sent). Send the label in
+    the node config, or look the name up from the type, so those pages can
+    use `refusalMessage`'s node names too. Found in #964.
+
+300. **A red or skipping Gate takes the heartbeat and the budget stop with
+    it.** Every later step of the Production check needs the Gate's go, so
+    while a build is in progress, or after the Gate failed on a build run
+    stuck for a day (#981), nobody checks that the monitoring is alive or
+    that the month is within budget. The red run opens an issue, so it isn't
+    silent any more. Let only the drift steps wait for a build, and run the
+    heartbeat and the budget whenever the cluster runs. Touches
+    `.github/workflows/`, so needs a human. Found in #981.
+
+301. **A queued deploy is cancelled when another run joins the `production`
+    queue.** GitHub keeps one pending job per group and a newcomer replaces
+    it, and the deploy job, Catch up, Park and the Production check all use
+    the group. Two cases: a scheduled check, Park or Catch up that queues
+    while a deploy waits takes its place before its own Gate runs, so
+    `build-in-progress.sh` can't prevent it; and with one deploy running and
+    a second waiting, a third merge's deploy cancels the second, while the
+    third's plan only diffs `HEAD^..HEAD` and leaves out what the second
+    changed. No build-push run on main has ended as cancelled so far. GitHub
+    now has `queue: max`, which lets up to 100 wait. Touches
+    `.github/workflows/`, so needs a human. Found in #981. Filed as #986.
+
+302. **`infrastructure/kubernetes/management-api/README.md` applies the
+    manifest without saying where.** Its "Deploy" section runs `kubectl apply
+    -f deployment.yaml`, which works on k3d and not on AKS (#979). Say it is
+    for k3d, and point to `deploy-core-azure.sh` and
+    `docs/operator/billing.md` for production. The guard from #979 reads
+    `docs/` only. Found in #979.
 
 305. **The tenant bridge loses copies that went through a converter or filter
     in the shared pipeline.** `handleSourceMessage`
@@ -2242,15 +2282,3 @@ Last updated 2026-10-28.
     #912). Options: hand the workspace to another owner, refuse like the
     last-owner guard does, or keep deleting with a clearer warning. Once
     decided, an agent can build it. Now issue #920.
-
-295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
-    catches a failed `/start` and moves on ("best-effort"), so a template
-    that the API refuses to start (`NodeConfigError`) lands the user on the
-    canvas with a stopped pipeline and no reason. Show `refusalMessage`
-    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
-    in #964.
-296. **Saved nodes have no names to show in a refusal.** On the connection
-    list and detail pages a refused start names nodes by id, since a saved
-    node carries no label (the canvas label is not sent). Send the label in
-    the node config, or look the name up from the type, so those pages can
-    use `refusalMessage`'s node names too. Found in #964.

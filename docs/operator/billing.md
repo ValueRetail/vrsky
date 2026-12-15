@@ -48,16 +48,39 @@ routes and the two legacy writes (`PUT …/quotas`, `PUT …/plan`). Nobody else
 can, whatever their workspace role — an owner can no longer raise their own
 limits. An empty list means nobody can.
 
-The list lives in `infrastructure/kubernetes/management-api/deployment.yaml`;
-to add an operator, edit it there and apply the file:
+Adding an operator takes two steps: change the running deployment, and
+change the manifest in a PR so the two don't drift.
+
+First read the live list. The new value replaces it, so it has to name
+everyone who should stay an operator:
 
 ```bash
-kubectl apply -n vrsky-platform -f infrastructure/kubernetes/management-api/deployment.yaml
+kubectl -n vrsky-platform get deploy vrsky-management-api \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="management-api")].env[?(@.name=="PLATFORM_OPERATORS")].value}{"\n"}'
+kubectl -n vrsky-platform set env deploy/vrsky-management-api -c management-api \
+  PLATFORM_OPERATORS=first@example.com,second@example.com
+kubectl -n vrsky-platform rollout status deploy/vrsky-management-api
 ```
 
-A `kubectl set env` on the deployment works too, but only until the next
-apply of that file (a rebuild with `deploy-azure.sh`, for one) puts the
-file's list back. A test keeps the file's list non-empty.
+`set env` rolls the API with the image it already runs. The new operator
+reloads the page to see Platform → Workspaces.
+
+Then open a PR that puts the same list in
+`infrastructure/kubernetes/management-api/deployment.yaml`. Merging it does
+not change the live value: the deploy job, Catch up and
+`deploy-core-azure.sh` only set the image. The file's list does replace the
+live one whenever the file is applied, even if the file hasn't changed since
+the last apply. The scripts that apply it are
+`infrastructure/azure/deploy-azure.sh` and the `deploy-vrsky-platform.sh` it
+wraps, which build a new cluster and must not be run on production (see the
+[Deployment guide](../DEPLOYMENT_GUIDE.md)). If the manifest was never
+updated, the operators you added are gone after such a rebuild. A test keeps
+the file's list non-empty.
+
+Don't `kubectl apply -f` the manifest file for this: it names the `ghcr.io`
+image, which this cluster can't pull, so the new pod ends up in
+`ImagePullBackOff` and the rollout hangs
+([install](install.md) has the same warning).
 
 ### Extending a trial
 
