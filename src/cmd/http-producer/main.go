@@ -437,6 +437,17 @@ func (p *httpProducer) Deliver(ctx context.Context, env *envelope.Envelope) erro
 	var failed []error
 	var done []sentKey  // took the message in this delivery or an earlier one
 	var taken []sentKey // took it in this delivery
+	// Unless the delivery completes, remember who took the message: on an
+	// error, and when a later node's send panics (#836). The panic goes on
+	// to the subscriber, which retries it like an error, so without this
+	// every attempt would send to the nodes that had it already. A node is
+	// in taken only once its send returned nil, so one that panicked is not.
+	completed := false
+	defer func() {
+		if !completed {
+			sent.add(at, taken...)
+		}
+	}()
 	for _, httpCfg := range p.eligibleConfigs(httpConfigs, env) {
 		key := sentKey{
 			connID: connectionID, envelopeID: env.ID, nodeID: httpCfg.NodeID,
@@ -456,9 +467,9 @@ func (p *httpProducer) Deliver(ctx context.Context, env *envelope.Envelope) erro
 		taken = append(taken, key)
 	}
 	if len(failed) > 0 {
-		sent.add(at, taken...)
-		return sdk.Retriable(errors.Join(failed...))
+		return sdk.Retriable(errors.Join(failed...)) // taken is added above
 	}
+	completed = true
 	sent.forget(done...)
 	return nil
 }

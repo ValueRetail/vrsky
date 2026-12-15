@@ -154,6 +154,11 @@ type gateway struct {
 	// pending and before its result is handed to the waiting handler: the
 	// window in which a stop's grace can end under an ack being accepted.
 	inResolve func()
+	// beforeTarget is a test seam, nil in production. It runs in the output
+	// handler before each target of a message is looked at, after the
+	// targets before it were enqueued: a panic here is a later target's
+	// panic after an earlier one may have written the file (#836).
+	beforeTarget func(nodeID string)
 }
 
 func newGateway() *gateway {
