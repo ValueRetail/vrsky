@@ -715,17 +715,18 @@ func TestGCSErrors_AnswerHidesTheUploadSession(t *testing.T) {
 			return fmt.Sprintf(`{"error":{"code":403,"message":"no %s","details":[{"url":%q}],"errors":[{"reason":"forbidden","message":"no %s"},{"reason":%q}]}}`,
 				r.RequestURI, r.RequestURI, r.RequestURI, r.RequestURI)
 		}, "forbidden"},
-		{"not http", nil, ""},
+		{"not http", func(r *http.Request) string { return "POST " + r.RequestURI + " HTTP/1.1\r\n\r\n" }, ""},
+		{"not http, id alone", func(*http.Request) string { return "HTTP/1.1 " + session + "\r\n\r\n" }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := rawServer(t, func(r *http.Request) string {
 				if r.URL.Query().Get("upload_id") == "" {
 					return "HTTP/1.1 200 OK\r\nLocation: http://" + r.Host + "/upload/session?uploadType=resumable&upload_id=" + session + "\r\nContent-Length: 0\r\n\r\n"
 				}
-				if tc.answer == nil {
-					return "POST " + r.RequestURI + " HTTP/1.1\r\n\r\n"
-				}
 				body := tc.answer(r)
+				if tc.want == "" {
+					return body
+				}
 				return fmt.Sprintf("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nX-Guploader-Uploadid: %s\r\nContent-Length: %d\r\n\r\n%s", session, len(body), body)
 			})
 			s, err := New(context.Background(), &Config{Provider: ProviderGCS, Bucket: "b", Endpoint: "http://" + host + "/storage/v1/"})

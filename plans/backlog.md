@@ -2180,13 +2180,17 @@ Last updated 2026-10-28.
     its DLQ retry can't help here: the message is not in the DLQ. Add a note
     that points to the recovery section. Found in the #977 review.
 
-310. **The Azure queue client's errors still hold the SAS token in the server
-    log.** Event mode's queue source (`src/cmd/cloud-storage-consumer/events_azure.go`)
-    takes the same connection string as the store, and `service.go` logs its
-    open, receive and ack errors as they come, request query included. No
-    tenant sees them. `pkg/objectstore`'s `cleanErr` does what is needed:
-    export it and use it there, with a test like
-    `TestAzureErrors_TransportHidesSAS`. Found in #872.
+295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
+    catches a failed `/start` and moves on ("best-effort"), so a template
+    that the API refuses to start (`NodeConfigError`) lands the user on the
+    canvas with a stopped pipeline and no reason. Show `refusalMessage`
+    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
+    in #964.
+296. **Saved nodes have no names to show in a refusal.** On the connection
+    list and detail pages a refused start names nodes by id, since a saved
+    node carries no label (the canvas label is not sent). Send the label in
+    the node config, or look the name up from the type, so those pages can
+    use `refusalMessage`'s node names too. Found in #964.
 
 311. **A Google Cloud Storage call to an endpoint that does not answer keeps
     retrying until its context ends.** List and Get against a closed port had
@@ -2194,6 +2198,13 @@ Last updated 2026-10-28.
     the network is down. S3 and Azure give up after three or four attempts.
     Bound it with the client's retry options or a context per call. Found in
     #872.
+
+312. **A cloud-storage source that can't open its store or event queue gives
+    the tenant no reason.** `runPoller` and `runEventLoop`
+    (`src/cmd/cloud-storage-consumer/service.go`) log the error and call
+    `finishConn` with status `error`, which leaves `last_error` empty. Write
+    `safeurl.TenantText(err)` there, as the refused starts do. Since #872 an
+    unusable Azure endpoint ends up here as well. Found in the #988 review.
 
 ## Human
 
@@ -2242,15 +2253,3 @@ Last updated 2026-10-28.
     #912). Options: hand the workspace to another owner, refuse like the
     last-owner guard does, or keep deleting with a clearer warning. Once
     decided, an agent can build it. Now issue #920.
-
-295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
-    catches a failed `/start` and moves on ("best-effort"), so a template
-    that the API refuses to start (`NodeConfigError`) lands the user on the
-    canvas with a stopped pipeline and no reason. Show `refusalMessage`
-    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
-    in #964.
-296. **Saved nodes have no names to show in a refusal.** On the connection
-    list and detail pages a refused start names nodes by id, since a saved
-    node carries no label (the canvas label is not sent). Send the label in
-    the node config, or look the name up from the type, so those pages can
-    use `refusalMessage`'s node names too. Found in #964.

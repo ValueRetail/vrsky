@@ -558,18 +558,28 @@ Central consumers write a failed fetch to the server log only (no connection
 status or event), with `safeurl.Detail`; the API consumer also names its
 endpoint with `safeurl.LogURL` (scheme, host and path).
 
-Errors from the Azure and Google object stores are cleaned where they are made
-(`pkg/objectstore`, #872), so the cloud-storage workers' logs, the DLQ header,
-the editor's answers and `vrsky-cli backup` all get the same safe text. With a
-SAS connection string the request URL's query is the credential. The error
-names scheme, host and path only, and for an answer from Azure also the status,
-error code and request id. The body of the answer is left out, since it can
-describe the signed request. The error is a rebuilt copy, so unwrapping it does
-not bring the query back; `errors.Is` and `errors.As` still find the context
-errors, `*url.Error` and `*azcore.ResponseError`. Google's resumable uploads
-have the same problem with `upload_id`. S3 signs in headers, and its errors hold
-no credential. Event mode's Azure queue client is not covered yet: its errors go
-to the server log only (backlog 310).
+Errors from the Azure and Google object stores and from event mode's Azure
+queue are cleaned where they are made (`pkg/objectstore`, #872), so the
+cloud-storage workers' logs, the DLQ header, the editor's answers and `vrsky-cli
+backup` all get the same safe text. With a SAS connection string the request
+URL's query is the credential. The error names scheme, host and path only, and
+for an answer also the status, the error code or reason and Azure's request id.
+Everything else an answer says is left out, since it can repeat the request in
+any form; where Go's HTTP client quotes an answer it can't read, the error says
+"text left out" and the type. Network errors (refused, DNS, TLS, timeouts) keep
+their text. The error is a rebuilt copy, so unwrapping it does not bring the
+query back; `errors.Is` and `errors.As` still find the context errors,
+`*url.Error`, `*azcore.ResponseError` and `*googleapi.Error`. The Azure clients
+don't follow redirects, which would send the URL along in the `Referer` header.
+Google's resumable uploads have the same problem with `upload_id`. S3 signs in
+headers, and its errors hold no credential. New code that calls an Azure client
+uses `objectstore.AzureClientOptions`, `CheckAzureEndpoint` and `CleanErr`.
+
+If a SAS token has been in a log or a message, a new token is not enough: the
+old one works until it expires. Cancel it by rotating the storage account key
+that signed it (this ends every token signed with that key, and every client
+that uses the key) or, if it was made from a stored access policy, by removing
+that policy. Only a token that expires soon can be left to run out.
 
 Not yet covered: the data-converter, data-filter and remote-agent error
 events (backlog 260).

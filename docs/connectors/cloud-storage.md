@@ -390,7 +390,16 @@ Config bullets:
   and write.
   `blob endpoint is not a valid service URL` means that the account name or the
   connection string's `BlobEndpoint` is wrong, often a SAS token pasted into the
-  endpoint instead of `SharedAccessSignature`. A source then stops with status
-  `error`; correct the secret and start it again.
+  endpoint instead of `SharedAccessSignature` (`queue endpoint` in event mode
+  is the same for the queue). A source then stops with status `error`; correct
+  the secret and start it again. `text left out` means that what answered is not
+  Azure storage, or a proxy changed the answer.
+- **Replacing a SAS token.** Making a new token does not cancel the old one. If
+  a token may have been seen by someone else, rotate the storage account key
+  that signed it, or remove its stored access policy
+  ([SECURITY.md](../SECURITY.md)).
+- **Google errors.** An error from Google names the status and the reason
+  (`403: Forbidden, forbidden`), not Google's longer message (#872). `forbidden`
+  means that the service account lacks a permission on the bucket.
 - Object-format handling and any provider-specific options not listed here are
   configured via the in-app pipeline editor (Property panel).
