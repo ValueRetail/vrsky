@@ -77,7 +77,8 @@ describe('every template is a deployable pipeline', () => {
   // The backend rejects a connection without exactly this shape, but the user
   // only finds out at the end, after filling in credentials.
   each((t) => {
-    expect(t.nodes.filter((n) => n.type === 'consumer').length).toBeGreaterThanOrEqual(1)
+    // One source: the start refuses a second (#973).
+    expect(t.nodes.filter((n) => n.type === 'consumer')).toHaveLength(1)
     expect(t.nodes.filter((n) => n.type === 'producer').length).toBeGreaterThanOrEqual(1)
     expect(t.edges.length).toBeGreaterThanOrEqual(1)
     for (const n of t.nodes) {

@@ -504,7 +504,9 @@ describe('validatePipelineConnections', () => {
       expect(result.errors).toContain('Pipeline must have at least 1 Input')
     })
 
-    it('allows multiple consumers', () => {
+    // Until #973 this said a second input was fine. Production never started
+    // such a pipeline.
+    it('refuses multiple consumers', () => {
       const nodes = [
         createNode('consumer1', 'input'),
         createNode('consumer2', 'input'),
@@ -517,7 +519,7 @@ describe('validatePipelineConnections', () => {
 
       const result = validatePipelineConnections(nodes, edges)
 
-      expect(result.valid).toBe(true)
+      expect(result.valid).toBe(false)
     })
   })
 
@@ -869,12 +871,6 @@ describe('validatePipelineConnections: a vendor output is fed through one branch
       refused: [],
     },
     {
-      name: 'two inputs straight in',
-      spec: { in: ['input'], in2: ['input'], p1: ['output', 'sitoo'] },
-      edges: ['in>p1', 'in2>p1'],
-      refused: [],
-    },
-    {
       name: 'two filters into an http output',
       spec: { in: ['input'], f1: ['filter'], f2: ['filter'], h1: ['output', 'http'] },
       edges: ['in>f1', 'in>f2', 'f1>h1', 'f2>h1'],
@@ -917,6 +913,72 @@ describe('validatePipelineConnections: a vendor output is fed through one branch
       expect(got).toHaveLength(1)
       expect(got[0]).toContain(`The ${label} output P1`)
     }
+  })
+})
+
+// =============================================================================
+// A pipeline has one input (#973)
+// =============================================================================
+
+describe('validatePipelineConnections: a pipeline has one input', () => {
+  const input = (id: string, label: string) => createNode(id, 'input', label)
+  const out = (id: string) => createNode(id, 'output', id.toUpperCase())
+  const conv = createNode('cv', 'converter', 'CV')
+  const two =
+    "The pipeline has 2 inputs ('Orders', 'Stock'); it can have one. Keep one and give each of the others a pipeline of its own"
+  const a = input('a', 'Orders')
+  const b = input('b', 'Stock')
+
+  it.each([
+    { name: 'one input', nodes: [a, out('p1')], edges: ['a>p1'], want: [] },
+    { name: 'one input, two outputs', nodes: [a, out('p1'), out('p2')], edges: ['a>p1', 'a>p2'], want: [] },
+    { name: 'an output each', nodes: [a, b, out('p1'), out('p2')], edges: ['a>p1', 'b>p2'], want: [two] },
+    { name: 'both into one output', nodes: [a, b, out('p1')], edges: ['a>p1', 'b>p1'], want: [two] },
+    { name: 'both into one converter', nodes: [a, b, conv, out('p1')], edges: ['a>cv', 'b>cv', 'cv>p1'], want: [two] },
+    // One reason, not "connect it" as well.
+    { name: 'the second input is not connected', nodes: [a, b, out('p1')], edges: ['a>p1'], want: [two] },
+    {
+      name: 'a node that is not an input is still reported when it leads nowhere',
+      nodes: [a, b, conv, out('p1')],
+      edges: ['a>p1', 'b>cv'],
+      want: [two, 'Orphaned node(s) not connected to data flow: CV'],
+    },
+    {
+      name: 'three inputs',
+      nodes: [a, b, input('c', 'Prices'), out('p1')],
+      edges: ['a>p1', 'b>p1', 'c>p1'],
+      want: [
+        "The pipeline has 3 inputs ('Orders', 'Stock', 'Prices'); it can have one. Keep one and give each of the others a pipeline of its own",
+      ],
+    },
+    // A lone input still hears that it isn't connected.
+    {
+      name: 'one input, not connected',
+      nodes: [a, out('p1')],
+      edges: [],
+      want: [
+        "Input 'Orders' is not connected to any other nodes",
+        "Output 'P1' has no incoming connections",
+        'Orphaned node(s) not connected to data flow: Orders, P1',
+      ],
+    },
+  ])('$name', ({ nodes, edges, want }) => {
+    const result = validatePipelineConnections(
+      nodes,
+      edges.map((e) => {
+        const [s, t] = e.split('>')
+        return createEdge(s, t)
+      })
+    )
+    expect(result.errors).toEqual(want)
+    expect(result.valid).toBe(want.length === 0)
+  })
+
+  it('two inputs straight into a vendor output are refused for the inputs, not as a merge', () => {
+    const visma = out('p1')
+    visma.data.config = { type: 'visma', visma: {} }
+    const result = validatePipelineConnections([a, b, visma], [createEdge('a', 'p1'), createEdge('b', 'p1')])
+    expect(result.errors).toEqual([two])
   })
 })
 
