@@ -57,4 +57,39 @@ describe('Toast with refusal reasons', () => {
     })
     expect(screen.queryByText(/• node b: worse/)).not.toBeInTheDocument()
   })
+
+  it('the same refusal twice gives one toast; two different ones give two', () => {
+    const other = refusalMessage({ message: 'validation failed', code: 'X', details: { details: { errors: ['node c: no'] } } })
+    act(() => {
+      const { showErrorNotification } = useUIStore.getState()
+      showErrorNotification('Error', withReasons)
+      showErrorNotification('Error', withReasons)
+    })
+    expect(useUIStore.getState().notifications).toHaveLength(1)
+    act(() => {
+      useUIStore.getState().showErrorNotification('Error', other)
+    })
+    expect(useUIStore.getState().notifications).toHaveLength(2)
+  })
+
+  it('after a dismiss, the same refusal shows again', () => {
+    act(() => {
+      useUIStore.getState().showErrorNotification('Error', withReasons)
+    })
+    act(() => {
+      useUIStore.getState().removeNotification(useUIStore.getState().notifications[0].id)
+    })
+    act(() => {
+      useUIStore.getState().showErrorNotification('Error', withReasons)
+    })
+    expect(useUIStore.getState().notifications).toHaveLength(1)
+  })
+
+  it('two identical plain toasts still give two', () => {
+    act(() => {
+      useUIStore.getState().showErrorNotification('Error', 'quota reached')
+      useUIStore.getState().showErrorNotification('Error', 'quota reached')
+    })
+    expect(useUIStore.getState().notifications).toHaveLength(2)
+  })
 })

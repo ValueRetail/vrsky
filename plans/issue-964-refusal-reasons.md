@@ -47,6 +47,20 @@ errors). `apiClient` rejects with `VRSkyAPIError` whose `details` is
   before naming.
 - The connection detail page's Start and Clone have page tests.
 
+## Round 3
+
+- `addNotification` does not add a second toast when a sticky one (duration
+  0) with the same type and message is showing; it returns the existing id.
+  Timed toasts are unchanged. The fixed container scrolls past the viewport
+  height; it is `pointer-events-none` and each toast `pointer-events-auto`,
+  so the empty area never blocks the page behind.
+- `nameNodes` also covers `orphaned nodes [a b c]`, `destination nodes (a, b)`
+  and `destination node X is fed through more than one branch (m takes from
+  f1, f2; ...)` (text from `errors.go` and `pkg/onenode`), still one pass and
+  only in those exact shapes.
+- The coverage dip against main is the new ConnectionDetail page test pulling
+  the page and its MetricsDisplay components into the report.
+
 ## Not covered
 
 Onboarding wizard swallows a refused start on purpose ("best-effort"); that is

@@ -119,4 +119,37 @@ describe('refusalReasons / refusalMessage (#964)', () => {
     const err = refused('NodeConfigError', 'm', ['node a: bad', 'node b: bad', 'node a: bad'])
     expect(refusalReasons(err, { a: 'Output', b: 'Output' })).toEqual(['node Output: bad', 'node Output: bad'])
   })
+
+  describe('the other id formats the server writes', () => {
+    const names = { a: 'Input 1', b: 'Filter', c: 'Out', m: 'Merge', f1: 'Feed 1', f2: 'Feed 2' }
+    const name = (text: string) => refusalReasons(refused('DAGValidationError', 'm', [text]), names)[0]
+
+    it('orphaned nodes [a b c]', () => {
+      expect(name('orphaned nodes [a b c]: not on path from consumer to producer')).toBe(
+        'orphaned nodes [Input 1 Filter Out]: not on path from consumer to producer',
+      )
+    })
+
+    it('the pipeline has N destination nodes (a, b)', () => {
+      expect(
+        name('the pipeline has 2 sitoo destination nodes (a, b); it can have one. Keep one and give the others a pipeline each'),
+      ).toBe('the pipeline has 2 sitoo destination nodes (Input 1, Filter); it can have one. Keep one and give the others a pipeline each')
+    })
+
+    it('a destination node fed through more than one branch', () => {
+      expect(
+        name(
+          'the sitoo destination node c is fed through more than one branch (m takes from f1, f2; b takes from a); it can be fed through one, or it writes a record once per branch. Keep one branch, or give each branch a pipeline of its own',
+        ),
+      ).toBe(
+        'the sitoo destination node Out is fed through more than one branch (Merge takes from Feed 1, Feed 2; Filter takes from Input 1); it can be fed through one, or it writes a record once per branch. Keep one branch, or give each branch a pipeline of its own',
+      )
+    })
+
+    it('ordinary text in brackets is not touched', () => {
+      for (const text of ['value is [a b c] here', 'see (a, b); then', 'the list (a takes from b) is odd', 'orphaned thing [a b]']) {
+        expect(name(text)).toBe(text)
+      }
+    })
+  })
 })

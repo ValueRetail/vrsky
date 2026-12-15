@@ -29,7 +29,7 @@ function NotificationItem({ notification, onClose }: { notification: Notificatio
   }
 
   return (
-    <div className={`border rounded-xl p-4 flex items-start gap-3 shadow-lg backdrop-blur-sm animate-slide-in-up transition-all duration-base ${bgColors[notification.type]} ${textColors[notification.type]}`}>
+    <div className={`pointer-events-auto border rounded-xl p-4 flex items-start gap-3 shadow-lg backdrop-blur-sm animate-slide-in-up transition-all duration-base ${bgColors[notification.type]} ${textColors[notification.type]}`}>
       <div className={`flex-shrink-0 mt-0.5 text-lg ${iconColors[notification.type]}`}>
         {notification.type === 'success' && '✓'}
         {notification.type === 'error' && '✕'}
@@ -57,7 +57,7 @@ export default function Toast() {
   const { notifications, removeNotification } = useUIStore()
 
   return (
-    <div className="fixed top-4 right-4 z-40 space-y-2 max-w-md">
+    <div className="fixed top-4 right-4 z-40 space-y-2 max-w-md max-h-[calc(100vh-2rem)] overflow-y-auto pointer-events-none">
       {notifications.map((notification) => (
         <NotificationItem
           key={notification.id}

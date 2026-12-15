@@ -45,6 +45,15 @@ export const useUIStore = create<UIStore>((set, get) => ({
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
 
   addNotification: (notification) => {
+    // A toast that stays until dismissed is not added twice: a repeated
+    // failed click would otherwise stack identical ones.
+    const sticky = (notification.duration ?? (carriesReasons(notification.message) ? 0 : 5000)) === 0
+    if (sticky) {
+      const same = get().notifications.find(
+        (n) => n.duration === 0 && n.type === notification.type && n.message === notification.message,
+      )
+      if (same) return same.id
+    }
     const id = `notification-${Date.now()}-${Math.random()}`
     const newNotification: Notification = {
       ...notification,

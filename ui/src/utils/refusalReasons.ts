@@ -62,9 +62,16 @@ function escapeRegExp(s: string): string {
 
 /**
  * Swaps node ids for the nodes' names, in one pass, so a name that happens to
- * equal another node's id is never replaced again. Only an id written as a
- * node reference is touched (`node X:`, `node X (kind)`, `'X'`), so an id such
- * as `file` is left alone in ordinary text. Unknown ids stay as they are.
+ * equal another node's id is never replaced again. Only an id the server
+ * writes as a node reference is touched, so an id such as `file` is left
+ * alone in ordinary text. The forms, from src/pkg/managementapi and
+ * src/pkg/onenode:
+ *   node X: ...            node X (kind): ...        'X'
+ *   orphaned nodes [a b c]: ...
+ *   ... destination nodes (a, b); ...
+ *   ... destination node X is fed through more than one branch
+ *       (m takes from f1, f2; n takes from f3); ...
+ * Unknown ids stay as they are.
  */
 function nameNodes(reason: string, names: NodeNames | undefined): string {
   if (!names) return reason
@@ -74,8 +81,34 @@ function nameNodes(reason: string, names: NodeNames | undefined): string {
   if (byId.size === 0) return reason
   // Longest id first, so an id that starts another is not cut short.
   const alt = [...byId.keys()].sort((x, y) => y.length - x.length).map(escapeRegExp).join('|')
-  const re = new RegExp(`(node )(${alt})(?=:| \\()|(')(${alt})(?=')`, 'g')
-  return reason.replace(re, (_m, p1, id1, p3, id2) => (p1 ? p1 + byId.get(id1) : p3 + byId.get(id2)))
+  const sw = (id: string) => byId.get(id) ?? id
+  const list = (text: string, sep: string) => text.split(sep).map(sw).join(sep)
+  const re = new RegExp(
+    [
+      `(?<a>node )(?<ai>${alt})(?=:| \\()`,
+      `(?<q>')(?<qi>${alt})(?=')`,
+      `(?<o>orphaned nodes \\[)(?<ol>[^\\]]*)(?=\\]:)`,
+      `(?<d>destination nodes \\()(?<dl>[^)]*)(?=\\);)`,
+      `(?<e>destination node )(?<ei>${alt})(?= is fed through more than one branch)`,
+      `(?<f> is fed through more than one branch \\()(?<fl>[^)]*)(?=\\);)`,
+    ].join('|'),
+    'g',
+  )
+  return reason.replace(re, (...args) => {
+    const g = args[args.length - 1] as Record<string, string | undefined>
+    if (g.a !== undefined) return g.a + sw(g.ai as string)
+    if (g.q !== undefined) return g.q + sw(g.qi as string)
+    if (g.o !== undefined) return g.o + list(g.ol as string, ' ')
+    if (g.d !== undefined) return g.d + list(g.dl as string, ', ')
+    if (g.e !== undefined) return g.e + sw(g.ei as string)
+    // "m takes from f1, f2" parts, joined by "; "
+    const parts = (g.fl as string).split('; ').map((part) => {
+      const i = part.indexOf(' takes from ')
+      if (i < 0) return part
+      return `${sw(part.slice(0, i))} takes from ${list(part.slice(i + ' takes from '.length), ', ')}`
+    })
+    return (g.f as string) + parts.join('; ')
+  })
 }
 
 /** Every reason the API gave, cleaned up, with node ids named when names is given. */
