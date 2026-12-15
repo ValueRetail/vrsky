@@ -464,15 +464,17 @@ groups:
       # Alertmanager to send it once. Warning, not critical: a critical
       # alert fails every deploy's smoke check while it fires.
       #
-      # Two branches, as in RetailheroReportConflict above. increase() sees
-      # a message on a series that was already scraped; it cannot see
-      # messages lost before a series' first scrape (a worker that starts,
-      # loses one at once, and is first scraped at 1), since that sample has
-      # nothing before it. The second branch catches those: a series above 0
-      # with no sample 30 minutes ago. A series that sits at a non-zero value
-      # for longer drops out of the offset, so the alert resolves; the
-      # counter is never reset by hand, so a pod that lives for days at 1
-      # does not keep it firing.
+      # Two branches, and the second is the normal path. The counter is not
+      # initialised to 0, so a pod's first loss per pipeline and worker makes
+      # a new series that starts at 1, where increase() has nothing to compare
+      # with. "A series above 0 that was not there 30 minutes ago" catches it
+      # and resolves once the series is older than that. increase() catches
+      # the second and later losses on a series already scraped.
+      #
+      # last_over_time [5m] and not a bare offset: a failed scrape marks the
+      # series stale, and 30 minutes later a bare offset would find nothing
+      # and fire again for an old loss. Not a longer window either: it would
+      # hide a new loss after a restart that brings the counter back to 1.
       #
       # The metric carries pipeline_id (the connection id) and worker (the
       # durable). The vrsky-connectors PodMonitor adds connector from the
@@ -485,10 +487,10 @@ groups:
           sum by (pipeline_id, worker) (
             vrsky_dlq_publish_failed_total
               unless
-            vrsky_dlq_publish_failed_total offset 30m
+            last_over_time(vrsky_dlq_publish_failed_total[5m] offset 30m)
           ) > 0
         labels:
           severity: warning
         annotations:
           summary: "A message of pipeline {{ $labels.pipeline_id }} is in neither the durable nor the DLQ"
-          description: "Worker {{ $labels.worker }} could not copy a message to the DLQ on its last delivery, and the server has dropped it from the durable. It is only in VRSKY_DATA, for up to 72 hours. Find the error-level log line with its stream_seq and recover it by hand (docs/operator/troubleshooting.md#a-message-that-could-not-be-dead-lettered). Check the NATS pod first."
+          description: "Worker {{ $labels.worker }} could not copy a message to the DLQ on its last delivery, so the server drops it from the durable. It is only in VRSKY_DATA, for up to 72 hours. Find the error-level log line with its stream_seq and recover it by hand (docs/operator/troubleshooting.md#a-message-that-could-not-be-dead-lettered). Check the NATS pod first."

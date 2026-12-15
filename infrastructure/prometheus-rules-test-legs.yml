@@ -38,6 +38,7 @@
   - dlq-copy-failed-first-sample
   - dlq-copy-failed-steady
   - dlq-copy-failed-quiet
+  - dlq-copy-failed-scrape-gap
   - node-cpu-requests-high
   - backup-a-two-failures
   - backup-a-suspended

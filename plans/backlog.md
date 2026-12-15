@@ -2159,6 +2159,17 @@ Last updated 2026-10-28.
     unrecovered. A gauge or a stream-side check (messages in `VRSKY_DATA`
     with no DLQ copy) would need a design decision. Found in #833.
 
+289. **`RetailheroReportConflict` can fire again for an old 409 after a failed
+    scrape.** Its second branch uses a bare `offset 30m`; a failed scrape
+    marks the series stale, so 30 minutes later it looks new. `DLQCopyFailed`
+    uses `last_over_time(...[5m] offset 30m)` and has a test for it; do the
+    same here. Found in the #977 review.
+
+290. **The alert responder has no note for `DLQCopyFailed`.**
+    `src/cmd/alert-responder/playbooks.go` runs on platform alerts too, and
+    its DLQ retry can't help here: the message is not in the DLQ. Add a note
+    that points to the recovery section. Found in the #977 review.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

@@ -21,7 +21,8 @@ to the DLQ by hand. The issue text predates this.
 sum by (pipeline_id, worker) (increase(vrsky_dlq_publish_failed_total[30m])) > 0
 or
 sum by (pipeline_id, worker) (
-  vrsky_dlq_publish_failed_total unless vrsky_dlq_publish_failed_total offset 30m
+  vrsky_dlq_publish_failed_total
+    unless last_over_time(vrsky_dlq_publish_failed_total[5m] offset 30m)
 ) > 0
 ```
 
@@ -33,8 +34,8 @@ already above 0 (a loss before the first scrape of a new pod).
 
 - Labels: the metric has no `connector` label, so the PodMonitor's
   `connector` (pod app label) stays `connector` and nothing is
-  `exported_connector`. The alert keeps `pipeline_id` and `worker`, like
-  `DLQGrowing`, and sums away `pod` and `connector`.
+  `exported_connector`. The alert keeps `pipeline_id` and `worker`
+  (`DLQGrowing` keeps only `pipeline_id`) and sums away `pod` and `connector`.
 - Resolves after the window: a series steady at 1 fires for 30 minutes
   after it first shows or last rises, then stops. The alert is a
   notification, not a gauge of unrecovered messages; the log line and the
@@ -52,12 +53,13 @@ already above 0 (a loss before the first scrape of a new pod).
 ## Files
 
 - `infrastructure/prometheus-rules.yml`: the rule.
-- `infrastructure/prometheus-rules-test.yml`: four groups (first sample
-  already 1; 0 to 1 with a pod gone; steady at 1; stays 0).
+- `infrastructure/prometheus-rules-test.yml`: five groups (first sample
+  already 1; 0 to 1 with a pod gone; steady at 1; stays 0; a failed scrape
+  long after the loss).
 - `infrastructure/prometheus-rules-test-legs.yml`: the groups, in leg 1/4.
 - `docs/operator/troubleshooting.md`, `monitoring.md`,
   `docs/OBSERVABILITY.md`, `docs/NATS_ARCHITECTURE.md`.
-- `plans/backlog.md`: 207 struck, 279 added.
+- `plans/backlog.md`: 207 struck, 279, 289 and 290 added.
 
 ## Verification
 
