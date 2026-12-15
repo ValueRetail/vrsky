@@ -2180,6 +2180,18 @@ Last updated 2026-10-28.
     its DLQ retry can't help here: the message is not in the DLQ. Add a note
     that points to the recovery section. Found in the #977 review.
 
+295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
+    catches a failed `/start` and moves on ("best-effort"), so a template
+    that the API refuses to start (`NodeConfigError`) lands the user on the
+    canvas with a stopped pipeline and no reason. Show `refusalMessage`
+    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
+    in #964.
+296. **Saved nodes have no names to show in a refusal.** On the connection
+    list and detail pages a refused start names nodes by id, since a saved
+    node carries no label (the canvas label is not sent). Send the label in
+    the node config, or look the name up from the type, so those pages can
+    use `refusalMessage`'s node names too. Found in #964.
+
 300. **A red or skipping Gate takes the heartbeat and the budget stop with
     it.** Every later step of the Production check needs the Gate's go, so
     while a build is in progress, or after the Gate failed on a build run
@@ -2255,15 +2267,3 @@ Last updated 2026-10-28.
     #912). Options: hand the workspace to another owner, refuse like the
     last-owner guard does, or keep deleting with a clearer warning. Once
     decided, an agent can build it. Now issue #920.
-
-295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
-    catches a failed `/start` and moves on ("best-effort"), so a template
-    that the API refuses to start (`NodeConfigError`) lands the user on the
-    canvas with a stopped pipeline and no reason. Show `refusalMessage`
-    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
-    in #964.
-296. **Saved nodes have no names to show in a refusal.** On the connection
-    list and detail pages a refused start names nodes by id, since a saved
-    node carries no label (the canvas label is not sent). Send the label in
-    the node config, or look the name up from the type, so those pages can
-    use `refusalMessage`'s node names too. Found in #964.
