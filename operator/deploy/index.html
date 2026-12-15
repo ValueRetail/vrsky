@@ -906,6 +906,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#a-build-run-is-stuck" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A build run is stuck
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-core-service-is-not-running" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2674,6 +2685,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#a-build-run-is-stuck" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A build run is stuck
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-core-service-is-not-running" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2953,6 +2975,25 @@ service is not running</em> below). The run's summary lists the drifted
 services; a clean run says "production is at main". It writes nothing
 else. GitHub pauses scheduled workflows after sixty days without a commit,
 which this repository has never gone.</p>
+<p>A build counts as in progress until its run on <code>main</code> is completed, also
+while its deploy job is only waiting to start (#981). The check then skips
+everything, the budget and monitoring checks included: the run is green with
+the notice <em>Build in progress on main</em>.</p>
+<h3 id="a-build-run-is-stuck">A build run is stuck<a class="headerlink" href="#a-build-run-is-stuck" title="Permanent link">&para;</a></h3>
+<p>A build that still isn't finished 24 hours after it started turns the check
+<strong>red</strong> with <em>Build run … is stuck</em>, and the CI failure alert opens its issue.
+Until that run is gone every check stays red and skips the rest, and Catch
+up is not dispatched. The error names the run. See what it waits for, and
+cancel it if it is stuck:</p>
+<div class="highlight"><pre><span></span><code>gh<span class="w"> </span>run<span class="w"> </span>view<span class="w"> </span>&lt;run<span class="w"> </span>id&gt;
+gh<span class="w"> </span>run<span class="w"> </span>cancel<span class="w"> </span>&lt;run<span class="w"> </span>id&gt;
+gh<span class="w"> </span>run<span class="w"> </span>cancel<span class="w"> </span>--force<span class="w"> </span>&lt;run<span class="w"> </span>id&gt;<span class="w">   </span><span class="c1"># if it is still there a few minutes later</span>
+</code></pre></div>
+<p><code>--force</code> also ends a run that ignores the normal cancel. The next check
+goes on by itself, and dispatches Catch up if the cancelled run left
+production behind on an image. A change that is only in the connector
+manifest, the monitoring setup or the backup job shows no digest drift:
+start Catch up by hand for those, with <em>connectors</em> ticked for the manifest.</p>
 <h3 id="a-core-service-is-not-running">A core service is not running<a class="headerlink" href="#a-core-service-is-not-running" title="Permanent link">&para;</a></h3>
 <p>When a core service has no running pod, the check looks again five
 minutes later. If it is still missing, the run goes <strong>red</strong> with <em>Core

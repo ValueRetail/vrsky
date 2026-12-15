@@ -2765,13 +2765,33 @@ emails. Those users see Platform → Workspaces and may call the <code>/api/v1/p
 routes and the two legacy writes (<code>PUT …/quotas</code>, <code>PUT …/plan</code>). Nobody else
 can, whatever their workspace role — an owner can no longer raise their own
 limits. An empty list means nobody can.</p>
-<p>The list lives in <code>infrastructure/kubernetes/management-api/deployment.yaml</code>;
-to add an operator, edit it there and apply the file:</p>
-<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>apply<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>-f<span class="w"> </span>infrastructure/kubernetes/management-api/deployment.yaml
+<p>Adding an operator takes two steps: change the running deployment, and
+change the manifest in a PR so the two don't drift.</p>
+<p>First read the live list. The new value replaces it, so it has to name
+everyone who should stay an operator:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>get<span class="w"> </span>deploy<span class="w"> </span>vrsky-management-api<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.spec.template.spec.containers[?(@.name=="management-api")].env[?(@.name=="PLATFORM_OPERATORS")].value}{"\n"}'</span>
+kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span><span class="nb">set</span><span class="w"> </span>env<span class="w"> </span>deploy/vrsky-management-api<span class="w"> </span>-c<span class="w"> </span>management-api<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="nv">PLATFORM_OPERATORS</span><span class="o">=</span>first@example.com,second@example.com
+kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>rollout<span class="w"> </span>status<span class="w"> </span>deploy/vrsky-management-api
 </code></pre></div>
-<p>A <code>kubectl set env</code> on the deployment works too, but only until the next
-apply of that file (a rebuild with <code>deploy-azure.sh</code>, for one) puts the
-file's list back. A test keeps the file's list non-empty.</p>
+<p><code>set env</code> rolls the API with the image it already runs. The new operator
+reloads the page to see Platform → Workspaces.</p>
+<p>Then open a PR that puts the same list in
+<code>infrastructure/kubernetes/management-api/deployment.yaml</code>. Merging it does
+not change the live value: the deploy job, Catch up and
+<code>deploy-core-azure.sh</code> only set the image. The file's list does replace the
+live one whenever the file is applied, even if the file hasn't changed since
+the last apply. The scripts that apply it are
+<code>infrastructure/azure/deploy-azure.sh</code> and the <code>deploy-vrsky-platform.sh</code> it
+wraps, which build a new cluster and must not be run on production (see the
+<a href="../../DEPLOYMENT_GUIDE/">Deployment guide</a>). If the manifest was never
+updated, the operators you added are gone after such a rebuild. A test keeps
+the file's list non-empty.</p>
+<p>Don't <code>kubectl apply -f</code> the manifest file for this: it names the <code>ghcr.io</code>
+image, which this cluster can't pull, so the new pod ends up in
+<code>ImagePullBackOff</code> and the rollout hangs
+(<a href="../install/">install</a> has the same warning).</p>
 <h3 id="extending-a-trial">Extending a trial<a class="headerlink" href="#extending-a-trial" title="Permanent link">&para;</a></h3>
 <p>Platform → Workspaces → plan <strong>Trial</strong>, pick a new end date, Save. A
 suspended workspace comes back the same way.</p>

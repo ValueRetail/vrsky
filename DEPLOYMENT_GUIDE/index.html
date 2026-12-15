@@ -3834,8 +3834,9 @@ deploys (the connector manifest names ACR and only
 (in <code>infrastructure/kubernetes/postgresql/</code> or <code>management-api/</code>) still says
 <code>sslmode=disable</code> and is used ahead of the example: change it to
 <code>sslmode=require</code>, or delete it, before deploying.</p>
-<p><code>deploy-vrsky-platform.sh</code> doesn't deploy the UI; apply
-<code>infrastructure/kubernetes/ui/</code> yourself. The pod then runs the image's own
+<p><code>deploy-vrsky-platform.sh</code> doesn't deploy the UI; on k3d, apply
+<code>infrastructure/kubernetes/ui/</code> yourself (never on AKS, which can't pull the
+image it names; see the warning above). The pod then runs the image's own
 nginx config, which serves the SPA but doesn't proxy <code>/api</code> to the management
 API (on AKS <code>deploy-ui-azure.sh</code> mounts one that does). For a UI that talks
 to the API, use the compose options above.</p>
