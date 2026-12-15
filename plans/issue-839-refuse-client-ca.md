@@ -69,14 +69,14 @@ No endpoint changes, so no OpenAPI registry change.
   `WEBHOOK_*`/`WORKER_*`. "Edge" would be wrong in Compose, where mTLS is
   the consumer's direct TLS port, not the ingress.
 - **Explicit `"false"` in the manifest.** `OIDC_SSO_ENABLED` is left
-  unset, but this flag has a rollout step that flips it, and the
-  manifest is what `kubectl apply` and a rebuild put back (the billing
-  page's rule for `PLATFORM_OPERATORS`). A written-out `"false"` with a
+  unset, but this flag has a rollout step that flips it, and a rebuild
+  with `deploy-azure.sh` applies this file. A written-out `"false"` with a
   comment pointing at the rollout is the line to change. A guard test
   pins it, so turning it on is a deliberate change in the rollout PR.
-  The deploy job doesn't apply this file, so merging changes nothing in
-  production: the running API has no such variable, which also reads as
-  off.
+  The deploy job rolls the management API by image only and never applies
+  this file, so the running API won't have the variable after the merge.
+  Unset also means off, so no hand step is needed and the refusal starts
+  with the new image.
 - **Existing connections are refused at start** with the same 400, the
   pattern of #945/#967 (checked in `ValidateNodeConfigs`, the connection
   stays stopped). A connection already running keeps running: nothing
@@ -98,7 +98,7 @@ No endpoint changes, so no OpenAPI registry change.
   in `docs/operator/webhook-mtls.md`.
 - `resumeBillingStoppedPipelines` starts pipelines without any start
   validation (none of the #212 checks run there either). Not changed;
-  noted in the PR.
+  backlog 285.
 
 ## Verification
 

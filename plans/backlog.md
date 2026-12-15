@@ -2153,6 +2153,14 @@ Last updated 2026-10-28.
     pending deploy. Check the status on one real run (a merge while Catch up
     runs), then count those statuses too if needed. Found in #948.
 
+285. **Reactivating a plan starts pipelines without the start checks.**
+    `resumeBillingStoppedPipelines` (`src/pkg/managementapi/billing_handler.go`)
+    starts what a suspension stopped without `ValidateNodeConfigs`, so a
+    pipeline the Start button would refuse (two vendor destinations #945, a
+    webhook client CA while mTLS is off #839) comes back as "running". Run
+    the check there, and leave a refused pipeline stopped with the reason.
+    Found in #839.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource
