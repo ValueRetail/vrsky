@@ -2046,7 +2046,7 @@ Last updated 2026-10-28.
     writes to one. Either fan out like the others (joining errors, as #825
     did) or refuse a second node at start. Found in #827. Now issue #945.
 
-269. **The builder hides why a start was refused.** `startDeployed`
+269. ~~**The builder hides why a start was refused.**~~ (#964) `startDeployed`
     (`ui/src/services/deployPipeline.ts`) reports a refused start with
     `getErrorMessage`, which is the API's top-level `message`. For a
     `NodeConfigError` that is "pipeline is not fully configured"; the actual
@@ -2235,3 +2235,15 @@ Last updated 2026-10-28.
     #912). Options: hand the workspace to another owner, refuse like the
     last-owner guard does, or keep deleting with a clearer warning. Once
     decided, an agent can build it. Now issue #920.
+
+295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
+    catches a failed `/start` and moves on ("best-effort"), so a template
+    that the API refuses to start (`NodeConfigError`) lands the user on the
+    canvas with a stopped pipeline and no reason. Show `refusalMessage`
+    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
+    in #964.
+296. **Saved nodes have no names to show in a refusal.** On the connection
+    list and detail pages a refused start names nodes by id, since a saved
+    node carries no label (the canvas label is not sent). Send the label in
+    the node config, or look the name up from the type, so those pages can
+    use `refusalMessage`'s node names too. Found in #964.

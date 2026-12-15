@@ -9,7 +9,7 @@
  */
 
 import type { AxiosInstance } from 'axios'
-import { getErrorMessage } from '../utils/errors'
+import { refusalMessage, type NodeNames } from '../utils/refusalReasons'
 
 export class ConnectionGone extends Error {
   readonly connectionId: string
@@ -67,14 +67,19 @@ export type StartResult = { started: true } | { started: false; message: string 
 /**
  * Starts a connection that was just saved (#580). A failed start is a result,
  * not an exception and not silence: the pipeline is saved but not running,
- * and the caller has to say so, with the API's own message.
+ * and the caller has to say so, with the API's own message and, when the
+ * start was refused, each reason it gave (#964), named by nodeNames.
  */
-export async function startDeployed(client: Pick<AxiosInstance, 'post'>, connectionId: string): Promise<StartResult> {
+export async function startDeployed(
+  client: Pick<AxiosInstance, 'post'>,
+  connectionId: string,
+  nodeNames?: NodeNames,
+): Promise<StartResult> {
   try {
     await client.post(`/api/v1/connections/${connectionId}/start`)
     return { started: true }
   } catch (err) {
-    return { started: false, message: getErrorMessage(err) }
+    return { started: false, message: refusalMessage(err, nodeNames) }
   }
 }
 

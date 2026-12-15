@@ -51,7 +51,7 @@ vi.mock('@/components/Pipeline/PropertyEditor', () => ({
     ) : null,
 }))
 
-import apiClient from '@/services/api'
+import apiClient, { VRSkyAPIError } from '@/services/api'
 import { useAuthStore } from '@/store/authStore'
 import { useCanvasStore } from '@/store/canvasStore'
 import { useUIStore } from '@/store/uiStore'
@@ -216,6 +216,50 @@ describe('PipelineBuilder deploy', () => {
     expect(notices().some((n) => n.type === 'success')).toBe(false)
     expect(await screen.findByText(/SAVED, NOT STARTED/)).toBeInTheDocument()
     expect(screen.queryByText(/DEPLOYED/)).not.toBeInTheDocument()
+  })
+
+  // #964: a 400 from the API carries its reasons in details.errors.
+  const refused = (code: string, message: string, errors: string[]) =>
+    new VRSkyAPIError(message, code, { status: 400, error: code, message, details: { errors } })
+
+  it('a refused start shows each reason, with the node names from the canvas (#964)', async () => {
+    seed(canvas({}, true))
+    post
+      .mockResolvedValueOnce({ data: { data: { id: CONN } } } as never)
+      .mockRejectedValueOnce(
+        refused('NodeConfigError', 'pipeline is not fully configured', [
+          'node in-1: no http type selected',
+          'node out-1 (file): path is required',
+        ]),
+      )
+    showBuilder()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Deploy' }))
+
+    await waitFor(() => expect(notices()).toHaveLength(1))
+    expect(notices()[0]).toMatchObject({ type: 'error', title: 'Pipeline saved, not started' })
+    expect(notices()[0].message).toContain('• node Input 1: no http type selected')
+    expect(notices()[0].message).toContain('• node Output 1 (file): path is required')
+  })
+
+  it('a refused save shows each reason (#964)', async () => {
+    seed(canvas({}, true))
+    post.mockRejectedValueOnce(
+      refused('DAGValidationError', 'pipeline validation failed', [
+        "consumer node 'in-1' is isolated: no outgoing edges to other nodes",
+        'node out-1: file output path "x" must be an absolute directory',
+      ]),
+    )
+    showBuilder()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Deploy' }))
+
+    await waitFor(() => expect(notices()).toHaveLength(1))
+    expect(notices()[0]).toMatchObject({ type: 'error', title: 'Deployment failed' })
+    expect(notices()[0].message).toContain('pipeline validation failed')
+    expect(notices()[0].message).toContain("• consumer node 'Input 1' is isolated")
+    expect(notices()[0].message).toContain('• node Output 1: file output path')
+    expect(post).toHaveBeenCalledTimes(1)
   })
 
   it('reports a failed create as a failed deploy and never tries to start', async () => {
