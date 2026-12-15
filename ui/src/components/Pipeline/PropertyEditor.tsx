@@ -28,7 +28,7 @@ import * as tenantDataService from '../../services/tenantDataService'
 import type { TenantDataConnection, DataConnectionRequest } from '../../types/models'
 import { SchemaTree } from './SchemaTree'
 import { discoverSchema, type SchemaField } from './schemaDiscovery'
-import { fetchConnectorSample, previewConversion } from './connectorSample'
+import { databaseSettings, fetchConnectorSample, previewConversion } from './connectorSample'
 import { DatabaseConsumerConfig, DatabaseProducerConfig } from './DatabaseConfigEditors'
 import { DIRECT_NO_SAMPLE } from './directSource'
 import { projectSchemaThroughFilter } from './schema'
@@ -1675,9 +1675,7 @@ function ConverterConfig({
       if (consumerType === 'database') {
         const dc = (consumerConfig.database as Record<string, unknown>) || {}
         const data = await fetchConnectorSample('database', {
-          host: dc.host, port: dc.port || 5432, user: dc.user,
-          password: dc.password, database: dc.database,
-          table: dc.table, query: dc.query, limit: 3,
+          ...databaseSettings(dc), table: dc.table, query: dc.query, limit: 3,
         })
         if (data.ok && data.rows) {
           setPreviewInput(JSON.stringify(data.rows, null, 2))

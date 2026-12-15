@@ -2,6 +2,7 @@
 // DB uses the authoritative information_schema endpoint; the other sources reuse
 // the existing /sample-data/ endpoints and infer types client-side.
 import apiClient from '../../services/api'
+import { databaseSettings } from './connectorSample'
 import { inferSchema, fieldsFromColumns, sqlTypeToBadge, sfTypeToBadge, type SchemaField } from './schema'
 
 import { DIRECT_NO_SAMPLE } from './directSource'
@@ -56,8 +57,7 @@ export async function discoverSchema(
       const dc = (consumerConfig.database as Record<string, unknown>) || {}
       if (!dc.host || !dc.table) throw new Error('Set the database host and table on the input first')
       const data = await postJSON(`/api/v1/schema-discovery/database`, {
-        host: dc.host, port: dc.port || 5432, user: dc.user, password: dc.password,
-        database: dc.database, sslmode: dc.sslmode, table: dc.table,
+        ...databaseSettings(dc), table: dc.table,
       })
       if (!data.ok) throw new Error((data.error as string) || 'Schema query failed')
       const cols = (data.fields as DBColumn[] | undefined) || []
