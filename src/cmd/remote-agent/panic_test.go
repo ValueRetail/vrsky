@@ -21,14 +21,15 @@ func TestOutput_PanicKeepsTheWritesAndWithdrawsTheRest(t *testing.T) {
 		// start starts the pipeline; its last node is the one that panics.
 		start func(t *testing.T, e *testEnv, connID string)
 		panic string // the node whose turn panics, on the first delivery
-		// writes: agent A writes its file before the panic.
-		writes bool
+		// answer is agent A's ack before the panic, "" for none.
+		answer string
 		// again is how many deliveries agent A is offered on the redelivery.
 		again int
 	}{
-		{"the first target wrote it before the panic", func(t *testing.T, e *testEnv, c string) { e.startTwoAgentPipeline(t, c, agentA, agentA2) }, "out-" + agentA2, true, 0},
-		{"the first target had not answered", func(t *testing.T, e *testEnv, c string) { e.startTwoAgentPipeline(t, c, agentA, agentA2) }, "out-" + agentA2, false, 1},
-		{"the only target panics", func(t *testing.T, e *testEnv, c string) { e.startOutputPipeline(t, c) }, "", false, 1},
+		{"the first target wrote it before the panic", func(t *testing.T, e *testEnv, c string) { e.startTwoAgentPipeline(t, c, agentA, agentA2) }, "out-" + agentA2, agentproto.AckOK, 0},
+		{"the first target's write failed before the panic", func(t *testing.T, e *testEnv, c string) { e.startTwoAgentPipeline(t, c, agentA, agentA2) }, "out-" + agentA2, agentproto.AckFailed, 1},
+		{"the first target had not answered", func(t *testing.T, e *testEnv, c string) { e.startTwoAgentPipeline(t, c, agentA, agentA2) }, "out-" + agentA2, "", 1},
+		{"the only target panics", func(t *testing.T, e *testEnv, c string) { e.startOutputPipeline(t, c) }, "", "", 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -51,16 +52,16 @@ func TestOutput_PanicKeepsTheWritesAndWithdrawsTheRest(t *testing.T) {
 			acks := e.watchAcks(t, outputDurable(connID))
 			e.publishTo(t, tenant1, connID, `{"order":1}`)
 
-			if c.writes {
+			if c.answer != "" {
 				first := e.pollOne(t, credA)
-				e.ackAs(t, credA, first.ID, agentproto.AckOK)
+				e.ackAs(t, credA, first.ID, c.answer)
 			} else if c.panic != "" {
 				waitFor(t, "A's delivery pending", func() bool { return e.g.pendingCount(agentA) == 1 })
 			}
 			close(release)
 			acks.waitUntil(t, "the NAK after the panic", func(evs []ackEvent) bool { return hasAck(evs, "-NAK", 1) })
 			wantRemembered := 0
-			if c.writes {
+			if c.answer == agentproto.AckOK {
 				wantRemembered = 1
 			}
 			if n := e.g.written.size(); n != wantRemembered {
