@@ -17,7 +17,9 @@ on the public host, with no explanation. This closes that trap.
 2. While it is off, saving (create, update) or starting a pipeline whose
    Webhook (HTTP) source has a client CA answers 400 with "client
    certificates for webhooks are not available on the hosted service yet;
-   use an HMAC signature (http.signature) instead". Save gives
+   remove the client CA and use an HMAC signature (http.signature)
+   instead". That is the issue's text plus "remove the client CA and": a
+   signature next to the client CA is still refused. Save gives
    `DAGValidationError`, start gives `NodeConfigError`, both with the
    message in `details.errors`. A connection refused at start stays
    stopped.
@@ -96,9 +98,14 @@ No endpoint changes, so no OpenAPI registry change.
 - Production may already hold a connection with a client CA. It can't
   be queried from here. The operator check (read-only) is in the PR and
   in `docs/operator/webhook-mtls.md`.
-- `resumeBillingStoppedPipelines` starts pipelines without any start
-  validation (none of the #212 checks run there either). Not changed;
-  backlog 285.
+- `resumeBillingStoppedPipelines` doesn't run `ValidateNodeConfigs`. In
+  production (`ORCHESTRATOR_MODE=k8s`) the orchestrator's `StartPipeline`
+  runs `ValidateDAG` with the same validator, so a client-CA pipeline
+  stays stopped when a workspace is reactivated, but the reason only
+  reaches the API log. Not changed; backlog 285.
+- The builder shows only the top-level `message` of a refusal, not
+  `details.errors`, so this reason doesn't reach a builder user yet
+  (#964).
 
 ## Verification
 

@@ -116,7 +116,7 @@ func TestWebhookClientCA_FlagOnSaveAndStart(t *testing.T) {
 			if body.Error != tt.wantErr {
 				t.Errorf("error %q, want %q", body.Error, tt.wantErr)
 			}
-			want := "node hook (http): " + webhookClientCAUnavailable
+			want := "node hook (http): client certificates for webhooks are not available on the hosted service yet; remove the client CA and use an HMAC signature (http.signature) instead"
 			if len(body.Details.Errors) != 1 || body.Details.Errors[0] != want {
 				t.Errorf("details.errors %q, want [%q]", body.Details.Errors, want)
 			}

@@ -21,8 +21,9 @@ import (
 // Off unless the value is exactly "true", like OIDC_SSO_ENABLED.
 const webhookMTLSEnv = "WEBHOOK_MTLS_ENABLED"
 
-// webhookClientCAUnavailable is the reason given while the flag is off.
-const webhookClientCAUnavailable = "client certificates for webhooks are not available on the hosted service yet; use an HMAC signature (http.signature) instead"
+// webhookClientCAUnavailable is the reason given while the flag is off. It
+// says to remove the client CA: a signature next to it is still refused.
+const webhookClientCAUnavailable = "client certificates for webhooks are not available on the hosted service yet; remove the client CA and use an HMAC signature (http.signature) instead"
 
 // WebhookMTLSFromEnv reads WEBHOOK_MTLS_ENABLED and logs one line saying
 // whether webhook client certificates are accepted.

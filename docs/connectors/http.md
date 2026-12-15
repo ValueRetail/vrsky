@@ -91,8 +91,9 @@ Other request handling options not listed here are set via the in-app pipeline e
     The hosted service can't take client certificates until its mTLS edge is
     rolled out (#839). Until then, saving or starting a webhook source with
     `tls.client_ca_secret_id` answers 400: "client certificates for webhooks
-    are not available on the hosted service yet; use an HMAC signature
-    (http.signature) instead". Local Compose has it on. Operators turn it on
+    are not available on the hosted service yet; remove the client CA and use
+    an HMAC signature (http.signature) instead". Adding a signature while the
+    client CA stays is still refused. Local Compose has it on. Operators turn it on
     with the rollout steps in
     [Inbound webhook mTLS](../operator/webhook-mtls.md) and
     `WEBHOOK_MTLS_ENABLED=true` on the management API.

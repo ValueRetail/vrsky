@@ -10,7 +10,7 @@ connection's own CA (#454).
 **Off until rolled out.** The steps below haven't been run on the hosted
 service: no tenant needs inbound mTLS yet (#839). Until then the management
 API refuses a webhook source with a client CA, on save and on start, with a
-400 that points to an HMAC signature instead. The switch is
+400 that says to remove the client CA and use an HMAC signature. The switch is
 `WEBHOOK_MTLS_ENABLED` on the management API: on only when it is exactly
 `true`, `"false"` in
 `infrastructure/kubernetes/management-api/deployment.yaml`, `"true"` in
@@ -140,23 +140,30 @@ through: from here tenants can save and start webhook sources with a client
 CA.
 
 1. In a PR, set `WEBHOOK_MTLS_ENABLED` to `"true"` in
-   `infrastructure/kubernetes/management-api/deployment.yaml` and in
-   `TestWebhookMTLSFlagPerDeployment`, and drop the "not available yet"
-   notes: the one at the top of this page, the one in
-   [HTTP & webhooks](../connectors/http.md#mutual-tls-client-certificates)
-   and the one in the builder (`WebhookSignatureConfig.tsx`). The file is
-   what a rebuild with `deploy-azure.sh` applies.
-2. The deploy job rolls the management API by image only, so set the variable
-   on the running deployment by hand too. Don't `kubectl apply` the file: it
-   names an image this cluster can't pull
-   ([install](install.md#the-worker-aux-token-secret)).
+    `infrastructure/kubernetes/management-api/deployment.yaml` and in
+    `TestWebhookMTLSFlagPerDeployment`. The manifest is what a rebuild with
+    `deploy-azure.sh` applies. In the same PR, drop the "not available yet"
+    texts:
 
-   ```bash
-   kubectl -n vrsky-platform set env deploy/vrsky-management-api WEBHOOK_MTLS_ENABLED=true
-   kubectl -n vrsky-platform rollout status deploy/vrsky-management-api
-   kubectl -n vrsky-platform logs deploy/vrsky-management-api | grep 'webhook client certificates'
-   # want: "webhook client certificates (mTLS) are enabled"
-   ```
+    - the paragraph at the top of this page
+    - both in [HTTP & webhooks](../connectors/http.md#mutual-tls-client-certificates):
+        the note under Mutual TLS, and the last sentence of
+        `tls.client_ca_secret_id` in the source's config reference
+    - the one under "Config surface" in
+        [SECURITY.md](../SECURITY.md#config-surface)
+    - the note in the builder (`WebhookSignatureConfig.tsx`), and its two
+        tests in `WebhookSignatureConfig.test.tsx`, which fail without it
+2. The deploy job rolls the management API by image only, so set the variable
+    on the running deployment by hand too. Don't `kubectl apply` the file: it
+    names an image this cluster can't pull
+    ([install](install.md#the-worker-aux-token-secret)).
+
+    ```bash
+    kubectl -n vrsky-platform set env deploy/vrsky-management-api WEBHOOK_MTLS_ENABLED=true
+    kubectl -n vrsky-platform rollout status deploy/vrsky-management-api
+    kubectl -n vrsky-platform logs deploy/vrsky-management-api | grep 'webhook client certificates'
+    # want: "webhook client certificates (mTLS) are enabled"
+    ```
 
 **7. Checks.** Make two throwaway CAs and a client certificate from each, on
 your machine:
@@ -227,19 +234,31 @@ keeps running and keeps answering 401 to every request: the workers restore
 running pipelines without asking the management API. The next start is
 refused with the same 400, and the connection stays stopped until the client
 CA is removed or the switch is on. Any save of it, a rename included, is
-refused too.
+refused too. If a suspended workspace gets its plan back, such a pipeline
+stays stopped, and only the API log says why (`billing: resume pipeline
+failed`).
 
 To see whether there are any, read-only, on the management database:
 
 ```sql
-SELECT c.tenant_id, c.id, c.name, c.status
-FROM connections c, jsonb_array_elements(c.nodes) n
+SELECT DISTINCT c.tenant_id, c.id, c.name, c.status
+FROM connections c,
+  jsonb_array_elements(CASE WHEN jsonb_typeof(c.nodes) = 'array' THEN c.nodes ELSE '[]' END) n,
+  jsonb_each(CASE WHEN jsonb_typeof(n->'config') = 'object' THEN n->'config' ELSE '{}' END) cfg,
+  jsonb_each_text(CASE WHEN jsonb_typeof(cfg.value) = 'object' THEN cfg.value ELSE '{}' END) tls
 WHERE n->>'type' = 'consumer'
   AND n->'config'->>'type' = 'http'
-  AND (n->'config'->'tls' ? 'client_ca_secret_id' OR n->'config'->'tls' ? 'client_ca');
+  AND lower(cfg.key) = 'tls'
+  AND lower(tls.key) IN ('client_ca', 'client_ca_secret_id')
+  AND tls.value <> '';
 ```
 
-Tell those tenants to use an HMAC signature instead, or run the rollout.
+Like the API, it matches the keys in any case and skips empty values. It can
+list one the API accepts: a `_secret_id` ending that isn't in lowercase, or a
+value that isn't a string.
+
+Tell those tenants to remove the client CA and use an HMAC signature, or run
+the rollout.
 
 ## Rollback
 
