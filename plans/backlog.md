@@ -1534,11 +1534,9 @@ Last updated 2026-10-28.
     (`plans/issue-811-last-delivery-dlq.md`). New advisory consumer or
     consumer config: needs a human decision. Found in #811. Filed as #832.
 
-207. **No alert on `vrsky_dlq_publish_failed_total`.** The counter from #811
-    marks a message that is in neither its durable nor the DLQ. Add a rule
-    to `infrastructure/prometheus-rules.yml` (any increase, platform
-    targets like `DLQGrowing`) with a `promtool test rules` case. Found
-    in #811. Filed as #833.
+207. ~~**No alert on `vrsky_dlq_publish_failed_total`.**~~ (#833, `DLQCopyFailed`)
+    The counter from #811 marks a message that is in neither its durable
+    nor the DLQ. Found in #811.
 
 208. **A collecting step for sources that emit one message per page.** The
     Bifrost catalogue producer imports one message at a time (#815), so a
@@ -2153,6 +2151,14 @@ Last updated 2026-10-28.
     pending deploy. Check the status on one real run (a merge while Catch up
     runs), then count those statuses too if needed. Found in #948.
 
+279. **`DLQCopyFailed` cannot see a worker killed during the sixth delivery.**
+    That case leaves no log line and no count, only NATS's `MAX_DELIVERIES`
+    advisory for the stream sequence (#832 chose not to build a listener).
+    The alert also resolves 30 minutes after the increase whether or not
+    the message was recovered, so nothing shows how many are still
+    unrecovered. A gauge or a stream-side check (messages in `VRSKY_DATA`
+    with no DLQ copy) would need a design decision. Found in #833.
+
 285. **Reactivating a plan skips some start checks, and nobody is told what
     stayed stopped.** `resumeBillingStoppedPipelines`
     (`src/pkg/managementapi/billing_handler.go`) doesn't run
@@ -2162,6 +2168,17 @@ Last updated 2026-10-28.
     log. What only `ValidateNodeConfigs` refuses, such as two vendor
     destinations (#945), comes back as "running". Run the check there too,
     and store the reason on a pipeline that stays stopped. Found in #839.
+
+289. **`RetailheroReportConflict` can fire again for an old 409 after a failed
+    scrape.** Its second branch uses a bare `offset 30m`; a failed scrape
+    marks the series stale, so 30 minutes later it looks new. `DLQCopyFailed`
+    uses `last_over_time(...[5m] offset 30m)` and has a test for it; do the
+    same here. Found in the #977 review.
+
+290. **The alert responder has no note for `DLQCopyFailed`.**
+    `src/cmd/alert-responder/playbooks.go` runs on platform alerts too, and
+    its DLQ retry can't help here: the message is not in the DLQ. Add a note
+    that points to the recovery section. Found in the #977 review.
 
 ## Human
 
