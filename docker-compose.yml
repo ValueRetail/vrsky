@@ -348,6 +348,11 @@ services:
       # over http, which breaks the cookie-based OAuth/OIDC callback. Disable the
       # Secure flag for the dev stack. (Leave unset / true behind HTTPS in prod.)
       COOKIE_SECURE: "false"
+
+      # Webhook client certificates (#839): on here, since the webhook consumer
+      # takes them on its own TLS port (WORKER_MTLS_PORT, 9101). Off on the
+      # hosted service until its mTLS edge is rolled out.
+      WEBHOOK_MTLS_ENABLED: "true"
       
       # Database configuration - Matches config.go: MGMT_API_DB_URL
       MGMT_API_DB_URL: "postgres://postgres:management_password@postgres-management:5432/management_db?sslmode=disable"
