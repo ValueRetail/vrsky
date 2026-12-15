@@ -2159,6 +2159,16 @@ Last updated 2026-10-28.
     unrecovered. A gauge or a stream-side check (messages in `VRSKY_DATA`
     with no DLQ copy) would need a design decision. Found in #833.
 
+285. **Reactivating a plan skips some start checks, and nobody is told what
+    stayed stopped.** `resumeBillingStoppedPipelines`
+    (`src/pkg/managementapi/billing_handler.go`) doesn't run
+    `ValidateNodeConfigs`. In production the orchestrator's `StartPipeline`
+    runs `ValidateDAG`, so what a save refuses stays stopped (a webhook
+    client CA while mTLS is off, #839), but the reason only goes to the API
+    log. What only `ValidateNodeConfigs` refuses, such as two vendor
+    destinations (#945), comes back as "running". Run the check there too,
+    and store the reason on a pipeline that stays stopped. Found in #839.
+
 289. **`RetailheroReportConflict` can fire again for an old 409 after a failed
     scrape.** Its second branch uses a bare `offset 30m`; a failed scrape
     marks the series stale, so 30 minutes later it looks new. `DLQCopyFailed`
@@ -2199,9 +2209,11 @@ Last updated 2026-10-28.
    2026-11-03 for #733: `$orderby=lastModifiedDateTime asc` keeps its order
    across 40 server pages with no duplicates, at about the same cost)
 13. **Roll out inbound webhook mTLS at the edge** (#454). DNS record for
-   `mtls.vrsky.valueretail.no`, the cert-manager resources, the CA bundle
-   Secret, the Ingress, and the curl checks, in that order:
-   `docs/operator/webhook-mtls.md`. Also say whether the cluster enforces
+   `mtls.vrsky.valueretail.no`, the cert-manager resources, the Ingress,
+   the CA bundle Secret, `WEBHOOK_MTLS_ENABLED=true` on the management API
+   (off until then, so a webhook client CA is refused, #839), and the curl
+   checks, in that order: `docs/operator/webhook-mtls.md`. Parked until a
+   tenant needs inbound mTLS (decided 2026-11-10). Also say whether the cluster enforces
    NetworkPolicy (`az aks show --query networkProfile.networkPolicy`),
    which decides whether the optional policy there does anything.
 14. ~~**Add `WORKER_AUX_TOKEN` to the running management API, once**~~

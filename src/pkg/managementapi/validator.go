@@ -11,6 +11,9 @@ import (
 // Validator provides configuration validation
 type Validator struct {
 	schemaCompiler *jsonschema.Compiler
+	// webhookMTLS: webhook client certificates can reach the consumer on
+	// this deployment (WEBHOOK_MTLS_ENABLED, #839). Off by default.
+	webhookMTLS bool
 }
 
 // NewValidator creates a new validator
@@ -177,6 +180,11 @@ func (v *Validator) ValidateDAG(conn *Connection) error {
 	// user has supplied, and never a legitimate one.
 	for _, node := range conn.Nodes {
 		errors = append(errors, validateSecretPlaceholders(node)...)
+	}
+	// A webhook client CA while the deployment can't deliver client
+	// certificates (#839). On save too: the connection could never work.
+	for _, node := range conn.Nodes {
+		errors = append(errors, v.validateWebhookClientCA(node)...)
 	}
 
 	if len(errors) > 0 {

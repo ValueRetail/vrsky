@@ -106,7 +106,45 @@ func (s *gateway) outputHandler(sess *connSession, scope outputScope) messaging.
 		var waiting []*delivery
 		var keys []writtenKey    // keys[i] is waiting[i]'s write
 		var skipped []writtenKey // written in an earlier delivery
+		var wrote []bool         // wrote[i]: the agent confirmed waiting[i]'s write
+		// Unless the message is done, it is NAK'd (an error) or retried like
+		// one (a panic, #836, which goes on to the subscriber): remember who
+		// wrote it, so the redelivery skips them. Not on the last attempt:
+		// the subscriber moves the message to the dead-letter queue instead,
+		// and a retry from there is a new message, so nothing would ever look
+		// the entries up. After a panic the deliveries are handled as for a
+		// scope that ended: the ones still pending are withdrawn, so no agent
+		// writes a file nobody waits for, and one with no answer is not
+		// written. On an error return every delivery was answered or already
+		// withdrawn, so that changes nothing there.
+		completed := false
+		defer func() {
+			if completed {
+				return
+			}
+			s.dequeue(waiting...)
+			var done []writtenKey
+			for i, d := range waiting {
+				if i < len(wrote) && wrote[i] {
+					done = append(done, keys[i])
+					continue
+				}
+				select {
+				case err := <-d.result:
+					if err == nil {
+						done = append(done, keys[i])
+					}
+				default:
+				}
+			}
+			if tracked && meta.NumDelivered < messaging.MaxDeliveryAttempts && len(done) > 0 {
+				s.written.add(s.now(), done...)
+			}
+		}()
 		for _, t := range targets {
+			if s.beforeTarget != nil {
+				s.beforeTarget(t.node.NodeID)
+			}
 			n := t.node
 			name := agentproto.GenerateFilename(n.FilenamePattern, env.ID, env.ContentType, env.Source, metaName, converted, env.CreatedAt)
 			if err := agentproto.ValidFilename(name); err != nil {
@@ -150,7 +188,7 @@ func (s *gateway) outputHandler(sess *connSession, scope outputScope) messaging.
 		}
 
 		var firstErr error
-		wrote := make([]bool, len(waiting)) // the agent confirmed waiting[i]'s write
+		wrote = make([]bool, len(waiting))
 		take := func(i int, err error) {
 			wrote[i] = err == nil
 			if err != nil && firstErr == nil {
@@ -189,25 +227,7 @@ func (s *gateway) outputHandler(sess *connSession, scope outputScope) messaging.
 			firstErr = errSessionEnded
 		}
 		if firstErr != nil {
-			// NAK'd: remember who wrote it, so the redelivery skips them. Not
-			// on the last attempt: the subscriber moves the message to the
-			// dead-letter queue instead of NAK'ing it, and a retry from there
-			// is a new message, so nothing would ever look the entries up.
-			if tracked && meta.NumDelivered < messaging.MaxDeliveryAttempts {
-				var done []writtenKey
-				for i := range waiting {
-					if wrote[i] {
-						done = append(done, keys[i])
-					}
-				}
-				if len(done) > 0 {
-					s.written.add(s.now(), done...)
-				}
-			}
-			return firstErr
-		}
-		if len(skipped) > 0 {
-			s.written.forget(skipped...)
+			return firstErr // NAK'd; who wrote it is remembered above
 		}
 		for _, d := range waiting {
 			s.events.emit(sess.connID, event{Type: "delivered", Filename: d.wire.Filename, EnvelopeID: env.ID, Agent: s.agentName(d.agentID)})
@@ -216,6 +236,10 @@ func (s *gateway) outputHandler(sess *connSession, scope outputScope) messaging.
 		// was not done.
 		for _, k := range skipped {
 			s.events.emit(sess.connID, event{Type: "delivered", Filename: k.filename, EnvelopeID: env.ID, Agent: s.agentName(k.agentID)})
+		}
+		completed = true
+		if len(skipped) > 0 {
+			s.written.forget(skipped...)
 		}
 		return nil
 	}
