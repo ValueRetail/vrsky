@@ -2188,6 +2188,13 @@ Last updated 2026-10-28.
     doesn't go through the management API's start path. Read from the code,
     not reproduced. Found in #973. Filed as #985.
 
+320. **Two nodes with the same id pass the save check.** `ValidateDAG`
+    (`src/pkg/managementapi/validator.go`) doesn't refuse duplicate node
+    ids. The builder can't draw them, only the API can save them, and a
+    pipeline whose one source is listed twice is then refused at start with
+    a reason that names the same id twice. Refuse duplicates on save. Found
+    in the review of #987.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource
