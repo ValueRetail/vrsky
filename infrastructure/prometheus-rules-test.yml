@@ -1446,3 +1446,162 @@ tests:
       - eval_time: 130m
         alertname: RetailheroReportConflict
         exp_alerts: []
+
+  # DLQCopyFailed (#833). The series carry the labels production gives them:
+  # the metric's pipeline_id and worker, and connector from the PodMonitor.
+  #
+  # 0 -> 1: a pod scraped at 0 loses one message at minute 10. It fires
+  # at once and for the 30-minute window; an old pod that goes away and a
+  # new one that starts at 0 do not fire.
+  - name: dlq-copy-failed
+    interval: 1m
+    input_series:
+      - series: 'vrsky_dlq_publish_failed_total{connector="vrsky-db-producer",pipeline_id="p1",worker="db-producer",pod="a"}'
+        values: '0x10 1x60'
+      - series: 'vrsky_dlq_publish_failed_total{connector="vrsky-db-producer",pipeline_id="p1",worker="db-producer",pod="old"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: DLQCopyFailed
+        exp_alerts:
+          - exp_labels:
+              alertname: DLQCopyFailed
+              severity: warning
+              pipeline_id: p1
+              worker: db-producer
+            exp_annotations:
+              summary: "A message of pipeline p1 is in neither the durable nor the DLQ"
+              description: "Worker db-producer could not copy a message to the DLQ on its last delivery, so the server drops it from the durable. It is only in VRSKY_DATA, for up to 72 hours. Find the error-level log line with its stream_seq and recover it by hand (docs/operator/troubleshooting.md#a-message-that-could-not-be-dead-lettered). Check the NATS pod first."
+      - eval_time: 39m
+        alertname: DLQCopyFailed
+        exp_alerts:
+          - exp_labels:
+              alertname: DLQCopyFailed
+              severity: warning
+              pipeline_id: p1
+              worker: db-producer
+            exp_annotations:
+              summary: "A message of pipeline p1 is in neither the durable nor the DLQ"
+              description: "Worker db-producer could not copy a message to the DLQ on its last delivery, so the server drops it from the durable. It is only in VRSKY_DATA, for up to 72 hours. Find the error-level log line with its stream_seq and recover it by hand (docs/operator/troubleshooting.md#a-message-that-could-not-be-dead-lettered). Check the NATS pod first."
+      - eval_time: 45m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+
+  # First sample already 1: the worker lost a message before its first
+  # scrape (the series appears at minute 10 at 1). increase() sees nothing;
+  # the new-series branch fires until the series is 30 minutes old, then the
+  # alert resolves although the value is still 1.
+  - name: dlq-copy-failed-first-sample
+    interval: 1m
+    input_series:
+      - series: 'vrsky_dlq_publish_failed_total{connector="vrsky-db-producer",pipeline_id="p1",worker="db-producer",pod="b"}'
+        values: '_x10 1x120'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: DLQCopyFailed
+        exp_alerts:
+          - exp_labels:
+              alertname: DLQCopyFailed
+              severity: warning
+              pipeline_id: p1
+              worker: db-producer
+            exp_annotations:
+              summary: "A message of pipeline p1 is in neither the durable nor the DLQ"
+              description: "Worker db-producer could not copy a message to the DLQ on its last delivery, so the server drops it from the durable. It is only in VRSKY_DATA, for up to 72 hours. Find the error-level log line with its stream_seq and recover it by hand (docs/operator/troubleshooting.md#a-message-that-could-not-be-dead-lettered). Check the NATS pod first."
+      - eval_time: 39m
+        alertname: DLQCopyFailed
+        exp_alerts:
+          - exp_labels:
+              alertname: DLQCopyFailed
+              severity: warning
+              pipeline_id: p1
+              worker: db-producer
+            exp_annotations:
+              summary: "A message of pipeline p1 is in neither the durable nor the DLQ"
+              description: "Worker db-producer could not copy a message to the DLQ on its last delivery, so the server drops it from the durable. It is only in VRSKY_DATA, for up to 72 hours. Find the error-level log line with its stream_seq and recover it by hand (docs/operator/troubleshooting.md#a-message-that-could-not-be-dead-lettered). Check the NATS pod first."
+      - eval_time: 45m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+
+  # Steady at 1 for two hours after one loss: it fires for the window, then
+  # is quiet. The message is in the log and the issue; the alert is not a
+  # gauge of unrecovered messages.
+  - name: dlq-copy-failed-steady
+    interval: 1m
+    input_series:
+      - series: 'vrsky_dlq_publish_failed_total{connector="vrsky-db-producer",pipeline_id="p1",worker="db-producer",pod="c"}'
+        values: '0x10 1x120'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: DLQCopyFailed
+        exp_alerts:
+          - exp_labels:
+              alertname: DLQCopyFailed
+              severity: warning
+              pipeline_id: p1
+              worker: db-producer
+            exp_annotations:
+              summary: "A message of pipeline p1 is in neither the durable nor the DLQ"
+              description: "Worker db-producer could not copy a message to the DLQ on its last delivery, so the server drops it from the durable. It is only in VRSKY_DATA, for up to 72 hours. Find the error-level log line with its stream_seq and recover it by hand (docs/operator/troubleshooting.md#a-message-that-could-not-be-dead-lettered). Check the NATS pod first."
+      - eval_time: 45m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+
+  # Never lost one: the counter stays at 0, including a pod that starts at 0.
+  - name: dlq-copy-failed-quiet
+    interval: 1m
+    input_series:
+      - series: 'vrsky_dlq_publish_failed_total{connector="vrsky-db-producer",pipeline_id="p1",worker="db-producer",pod="d"}'
+        values: '0x60'
+      - series: 'vrsky_dlq_publish_failed_total{connector="vrsky-db-producer",pipeline_id="p1",worker="db-producer",pod="e"}'
+        values: '_x20 0x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 59m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+
+  # A failed scrape marks the series stale at minute 50, long after its one
+  # loss. Thirty minutes later, at 80m, a bare "offset 30m" would find
+  # nothing there and fire again for the old loss.
+  - name: dlq-copy-failed-scrape-gap
+    interval: 1m
+    input_series:
+      - series: 'vrsky_dlq_publish_failed_total{connector="vrsky-db-producer",pipeline_id="p1",worker="db-producer",pod="f"}'
+        values: '1x49 stale 1x80'
+    alert_rule_test:
+      - eval_time: 49m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: DLQCopyFailed
+        exp_alerts: []
+      - eval_time: 81m
+        alertname: DLQCopyFailed
+        exp_alerts: []
