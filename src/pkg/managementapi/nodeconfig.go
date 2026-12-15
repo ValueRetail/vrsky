@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/onenode"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
@@ -190,6 +191,7 @@ func (v *Validator) ValidateNodeConfigs(conn *Connection) error {
 		}
 	}
 	errors = append(errors, validateOneVendorNode(conn.Nodes)...)
+	errors = append(errors, validateVendorBranches(conn)...)
 
 	if len(errors) > 0 {
 		return &DAGValidationError{Errors: errors}
@@ -227,6 +229,53 @@ func validateOneVendorNode(nodes []*Node) []string {
 		if ids := byKind[kind]; len(ids) > 1 {
 			errs = append(errs, onenode.Reason(kind, ids))
 		}
+	}
+	return errs
+}
+
+// validateVendorBranches refuses a destination node of a one-node kind that
+// is fed through more than one branch: two incoming edges, or a converter or
+// filter above it with two (#967). Converters and filters take a copy from
+// every incoming edge, so the vendor would get a record once per branch; the
+// worker dead-letters such copies, and this tells the user at start. Two
+// sources straight into the node are one branch. Not on save, like
+// validateOneVendorNode.
+func validateVendorBranches(conn *Connection) []string {
+	var edges []noderoute.Edge
+	for _, e := range conn.Edges {
+		if e != nil {
+			edges = append(edges, noderoute.Edge{Source: e.Source, Target: e.Target})
+		}
+	}
+	var sources []string
+	for _, n := range conn.Nodes {
+		if n != nil && n.Type == "consumer" {
+			sources = append(sources, n.ID)
+		}
+	}
+	g := noderoute.NewGraph(edges, sources)
+	var errs []string
+	for _, node := range conn.Nodes {
+		if node == nil || node.Type != "producer" {
+			continue
+		}
+		var raw map[string]json.RawMessage
+		if json.Unmarshal(node.Config, &raw) != nil {
+			continue
+		}
+		kind := stringField(raw, "type")
+		if !onenode.Only(kind) {
+			continue
+		}
+		merges := g.Merges(node.ID)
+		if len(merges) == 0 {
+			continue
+		}
+		feeders := make(map[string][]string, len(merges))
+		for _, m := range merges {
+			feeders[m] = g.Feeders(m)
+		}
+		errs = append(errs, onenode.MergedReason(kind, node.ID, merges, feeders))
 	}
 	return errs
 }

@@ -23,6 +23,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/oauthtoken"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
@@ -94,14 +95,15 @@ type HTTPEvent struct {
 }
 
 type HTTPConfig struct {
-	NodeID         string            // the producer node's id in the connection
-	URL            string            `json:"url"`
-	Method         string            `json:"method"`
-	Headers        map[string]string `json:"headers"`
-	AuthType       string            `json:"auth_type"`      // "", "none", "oauth" or "bearer"
-	OAuthGrantID   string            `json:"oauth_grant_id"` // grant id when auth_type=oauth
-	PredecessorID  string
-	PredIsConsumer bool
+	NodeID       string            // the producer node's id in the connection
+	URL          string            `json:"url"`
+	Method       string            `json:"method"`
+	Headers      map[string]string `json:"headers"`
+	AuthType     string            `json:"auth_type"`      // "", "none", "oauth" or "bearer"
+	OAuthGrantID string            `json:"oauth_grant_id"` // grant id when auth_type=oauth
+	// Route is which copies the node takes: those from any of its incoming
+	// edges (pkg/noderoute, #435, #967).
+	Route noderoute.Route
 
 	// bearerToken is the token of an auth_type=bearer node, resolved from its
 	// stored secret (http.token_secret_id, #850). It goes out as
@@ -430,19 +432,12 @@ func (p *httpProducer) Deliver(ctx context.Context, env *envelope.Envelope) erro
 		return nil
 	}
 
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
 	sent := p.sentSet()
 	at := time.Now()
 	var failed []error
 	var done []sentKey  // took the message in this delivery or an earlier one
 	var taken []sentKey // took it in this delivery
-	for _, httpCfg := range p.eligibleConfigs(httpConfigs, lastProcessedBy) {
+	for _, httpCfg := range p.eligibleConfigs(httpConfigs, env) {
 		key := sentKey{
 			connID: connectionID, envelopeID: env.ID, nodeID: httpCfg.NodeID,
 			target: targetHash(httpCfg.Method, httpCfg.URL),
@@ -508,14 +503,7 @@ func (p *httpProducer) DeliverStream(ctx context.Context, env *envelope.Envelope
 		return nil
 	}
 
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
-	eligible := p.eligibleConfigs(httpConfigs, lastProcessedBy)
+	eligible := p.eligibleConfigs(httpConfigs, env)
 	if len(eligible) == 0 {
 		return nil
 	}
@@ -528,18 +516,14 @@ func (p *httpProducer) DeliverStream(ctx context.Context, env *envelope.Envelope
 	return nil
 }
 
-// eligibleConfigs drops the endpoints whose predecessor predicate doesn't match
-// this envelope. Shared by the buffered and streaming paths.
-func (p *httpProducer) eligibleConfigs(configs []*HTTPConfig, lastProcessedBy string) []*HTTPConfig {
+// eligibleConfigs drops the endpoints whose route doesn't take this envelope.
+// Shared by the buffered and streaming paths.
+func (p *httpProducer) eligibleConfigs(configs []*HTTPConfig, env *envelope.Envelope) []*HTTPConfig {
 	out := make([]*HTTPConfig, 0, len(configs))
 	for _, httpCfg := range configs {
-		if httpCfg.PredIsConsumer && lastProcessedBy != "" {
-			continue
+		if httpCfg.Route.Accepts(env) {
+			out = append(out, httpCfg)
 		}
-		if !httpCfg.PredIsConsumer && httpCfg.PredecessorID != "" && lastProcessedBy != httpCfg.PredecessorID {
-			continue
-		}
-		out = append(out, httpCfg)
 	}
 	return out
 }
@@ -847,13 +831,7 @@ func (p *httpProducer) getHTTPConfigs(ctx context.Context, connectionID, tenantI
 		return nil, fmt.Errorf("failed to parse nodes: %w", err)
 	}
 
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if edgesJSON != nil {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
 	reader := crypto.NewSQLSecretReader(p.db)
 	var configs []*HTTPConfig
@@ -907,30 +885,14 @@ func (p *httpProducer) getHTTPConfigs(ctx context.Context, connectionID, tenantI
 			continue
 		}
 
-		var predID string
-		var predIsConsumer bool
-		for _, e := range edges {
-			if e.Target == node.ID {
-				predID = e.Source
-				for _, n := range nodes {
-					if n.ID == predID && n.Type == "consumer" {
-						predIsConsumer = true
-						break
-					}
-				}
-				break
-			}
-		}
-
 		cfg := &HTTPConfig{
-			NodeID:         node.ID,
-			URL:            nodeConfig.HTTP.URL,
-			Method:         nodeConfig.HTTP.Method,
-			Headers:        nodeConfig.HTTP.Headers,
-			AuthType:       nodeConfig.HTTP.AuthType,
-			OAuthGrantID:   nodeConfig.HTTP.OAuthGrantID,
-			PredecessorID:  predID,
-			PredIsConsumer: predIsConsumer,
+			NodeID:       node.ID,
+			URL:          nodeConfig.HTTP.URL,
+			Method:       nodeConfig.HTTP.Method,
+			Headers:      nodeConfig.HTTP.Headers,
+			AuthType:     nodeConfig.HTTP.AuthType,
+			OAuthGrantID: nodeConfig.HTTP.OAuthGrantID,
+			Route:        graph.To(node.ID),
 		}
 		switch {
 		case inlineToken:

@@ -12,6 +12,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/claimcheck"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
@@ -23,7 +24,7 @@ func throughNode(t *testing.T, store objectstore.ObjectStore, in *envelope.Envel
 	nc, js, cleanup := harness.StartEmbeddedJetStream(t)
 	defer cleanup()
 
-	s := newTestFilterService(store, &FilterEntry{NodeID: "n1", Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "status", Operator: "equals", Value: "active"}}}, PredIsConsumer: true})
+	s := newTestFilterService(store, &FilterEntry{NodeID: "n1", Config: &FilterNodeConfig{Rules: []FilterRule{{Field: "status", Operator: "equals", Value: "active"}}}, Route: noderoute.Source()})
 	s.nc = nc
 	s.pub = messaging.NewPublisher(js)
 	if err := s.Start(context.Background()); err != nil {

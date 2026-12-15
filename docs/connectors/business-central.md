@@ -287,6 +287,28 @@ and get it a second time. Retry only if those targets can take a repeat.
 Otherwise discard the messages from the DLQ and send them to Business Central through a
 pipeline whose only destination is the Business Central node.
 
+### One branch into the Business Central node
+
+The Business Central node must be fed through one branch: one incoming arrow, and no
+converter or filter above it with two (#967). A node takes a copy from every
+arrow into it, so with two branches Business Central would get each record once per
+branch, and with the source drawn straight in next to a converter it would
+get the raw page as well as the converted one. Two sources straight into the
+node count as one branch. Before #967 the node took the first arrow's copies
+and acked the rest without a word.
+
+The builder flags it on Deploy, and starting the pipeline is refused with the
+reason (`NodeConfigError`), naming each node that merges and what feeds it. A
+pipeline already running that way sends the copies the node would take to
+the DLQ on their first attempt, with nothing written and the reason in
+`X-Vrsky-Last-Error`; the other copies are acked. Stop the pipeline, remove
+the extra arrows, start it again, then retry from the DLQ only the copies
+whose `_last_processed_by` names the node now in front of the Business Central node (empty
+if that is the source); the rest came through a branch you removed. When the
+merge was in a converter or filter above the node, every copy names that same
+converter or filter, and a record that came down both branches is in the DLQ
+twice: drop the repeats before you retry.
+
 ## Templates: Sitoo ⇄ Business Central (beta)
 
 Two onboarding templates connect Business Central to Sitoo POS through a

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
@@ -136,7 +137,7 @@ func TestDeliverStream_PartialWriteLeavesNoFile(t *testing.T) {
 func TestDeliverStream_NoEligibleConfigIsNoOp(t *testing.T) {
 	out := t.TempDir()
 	p := newStreamingFileProducer(t, out, []*ConnectionConfig{
-		{OutputPath: out, PredecessorID: "other-node"},
+		{OutputPath: out, Route: noderoute.After("other-node")},
 	})
 	if err := p.DeliverStream(context.Background(), streamedEnv(1), bytes.NewReader([]byte("x"))); err != nil {
 		t.Fatalf("expected a no-op, got %v", err)

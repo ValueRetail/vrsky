@@ -27,6 +27,19 @@ Drag from a node's output dot to the next node's input dot to draw a
 connection. Data flows along the arrows, left to right. To remove a node or a
 connection, select it and press delete (or use its right-click menu).
 
+A node can have more than one arrow into it. It then takes what comes down
+each of them: two filters into one HTTP output send it every message that
+passes either filter (one that passes both arrives twice), and an input drawn
+straight to an output next to a converter sends it the raw message as well as
+the converted one. Before #967 only the first arrow counted and the others were
+dropped without a word.
+
+The Sitoo, Front Systems, Visma, Brightpearl, Business Central and SAP S/4HANA
+outputs are the exception. Their APIs mostly can't tell a repeat from a new
+record, so each must be fed through one branch: one arrow in, and no converter
+or filter above it with two. Two inputs straight into one of them are fine.
+The builder flags anything else on Deploy, and the start is refused.
+
 ## 3. Configure each node
 
 Select a node to open the **Property panel** on the right. What you see depends

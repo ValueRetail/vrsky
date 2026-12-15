@@ -24,6 +24,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
 
@@ -325,7 +326,7 @@ func TestCheckRequired(t *testing.T) {
 func TestConverter_StreamedRecordWithoutRequiredFieldFails(t *testing.T) {
 	store := newMemStore()
 	cfg := &ConverterNodeConfig{DropUnmapped: true, Mappings: []FieldMapping{{Type: "to_string", Source: "n", Target: "pos", Required: true}}}
-	s := newTestConverterService(store, &ConverterEntry{NodeID: "cv1", Config: cfg, PredIsConsumer: true})
+	s := newTestConverterService(store, &ConverterEntry{NodeID: "cv1", Config: cfg, Route: noderoute.Source()})
 	s.rehydrateMax = 10 // below the payload: the streaming path
 	msg := refEnvelopeMsg(t, store, []byte(`[{"n":1},{"other":2}]`))
 	err := s.handleMessage(context.Background(), msg)
@@ -343,8 +344,8 @@ func TestConverter_RequiredFailureStopsSiblingBranches(t *testing.T) {
 	strict := &ConverterNodeConfig{DropUnmapped: true, Mappings: []FieldMapping{{Type: "to_string", Source: "n", Target: "pos", Required: true}}}
 	loose := &ConverterNodeConfig{DropUnmapped: true, Mappings: []FieldMapping{{Type: "rename", Source: "x", Target: "y"}}}
 	s := newTestConverterService(newMemStore(),
-		&ConverterEntry{NodeID: "loose", Config: loose, PredIsConsumer: true},
-		&ConverterEntry{NodeID: "strict", Config: strict, PredIsConsumer: true})
+		&ConverterEntry{NodeID: "loose", Config: loose, Route: noderoute.Source()},
+		&ConverterEntry{NodeID: "strict", Config: strict, Route: noderoute.Source()})
 	s.nc = nc
 	s.pub = messaging.NewPublisher(js)
 

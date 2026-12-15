@@ -87,7 +87,8 @@ func (p *brightpearlProducer) Configure(ctx context.Context, res *sdk.Resources)
 // once, for a replay once the node is fixed (#734, #827).
 //
 // A pipeline with two Brightpearl nodes is sdk.DeadLetter as well, and nothing is
-// sent to either (#945).
+// sent to either (#945). So is a Brightpearl node fed through more than one
+// branch (#967).
 func (p *brightpearlProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -102,7 +103,7 @@ func (p *brightpearlProducer) Deliver(ctx context.Context, env *envelope.Envelop
 			// (#945, #965).
 			return nil
 		}
-		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
+		if sdk.IsConfigUnavailable(err) || onenode.Refused(err) {
 			return err // not acked: retried or dead-lettered
 		}
 		p.logger.Debug("No Brightpearl producer config", "connection_id", env.IntegrationID, "error", err)
@@ -255,6 +256,12 @@ func (p *brightpearlProducer) getConfig(ctx context.Context, connectionID, tenan
 		return nil, noderoute.Route{}, sdk.DeadLetter(sev)
 	}
 	n := mine[0]
+	// One branch into the node: fed through two, it would write a record
+	// once per branch. The DLQ at once, nothing sent (#967).
+	g := noderoute.Parse(nodesJSON, edgesJSON)
+	if err := noderoute.Merged("brightpearl", n.ID, g); err != nil {
+		return nil, noderoute.Route{}, sdk.DeadLetter(err)
+	}
 	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
 	if rerr != nil {
 		return nil, noderoute.Route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
@@ -263,7 +270,7 @@ func (p *brightpearlProducer) getConfig(ctx context.Context, connectionID, tenan
 	if err := json.Unmarshal(resolved, &nc); err != nil || nc.Brightpearl == nil {
 		return nil, noderoute.Route{}, errors.New("no brightpearl producer node found")
 	}
-	return nc.Brightpearl, noderoute.To(n.ID, nodesJSON, edgesJSON), nil
+	return nc.Brightpearl, g.To(n.ID), nil
 }
 
 // ServesConnection reports whether this connection has a Brightpearl destination —
@@ -275,6 +282,7 @@ func (p *brightpearlProducer) ServesConnection(ctx context.Context, tenantID, co
 	}
 	_, _, err := p.getConfig(ctx, connectionID, tenantID)
 	// A failed read answers true so Deliver runs and returns it (#704), and so
-	// does a second Brightpearl node, which Deliver dead-letters (#945).
-	return err == nil || sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral)
+	// does a second Brightpearl node or a node fed through two
+	// branches, which Deliver dead-letters (#945, #967).
+	return err == nil || sdk.IsConfigUnavailable(err) || onenode.Refused(err)
 }

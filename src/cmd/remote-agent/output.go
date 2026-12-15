@@ -222,16 +222,9 @@ func (s *gateway) outputHandler(sess *connSession, scope outputScope) messaging.
 }
 
 // eligible reports whether an output node takes a message at this step: from
-// the input directly, from its predecessor, or — with no incoming edge — any.
-// The same rule as file-producer's eligibleConfigs.
+// any of its incoming edges, or — with no incoming edge — any (pkg/noderoute).
 func eligible(n remoteNode, lastProcessedBy string) bool {
-	if n.PredIsConsumer {
-		return lastProcessedBy == ""
-	}
-	if n.PredecessorID != "" {
-		return lastProcessedBy == n.PredecessorID
-	}
-	return true
+	return n.Route.Takes(lastProcessedBy)
 }
 
 type outputBody struct {

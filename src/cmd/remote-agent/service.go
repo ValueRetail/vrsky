@@ -25,6 +25,7 @@ import (
 	// and dead-letters after five attempts, about three minutes. Same shape as
 	// tenant-consumer's per-bridge durable; see output.go.
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 	"github.com/nats-io/nats.go"
@@ -185,8 +186,9 @@ type remoteNode struct {
 
 	// Output only.
 	FilenamePattern string
-	PredecessorID   string
-	PredIsConsumer  bool
+	// Route is which copies the output takes: those from any of its incoming
+	// edges (pkg/noderoute, #435, #967).
+	Route noderoute.Route
 }
 
 // connSession is one running pipeline that has remote_agent nodes.
@@ -838,17 +840,7 @@ func parseRemoteNodes(nodesJSON, edgesJSON []byte) (inputs, outputs []remoteNode
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, nil, err
 	}
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if len(edgesJSON) > 0 {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
-	kindOf := map[string]string{}
-	for _, n := range nodes {
-		kindOf[n.ID] = n.Type
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
 	for _, n := range nodes {
 		var cfg struct {
@@ -886,13 +878,7 @@ func parseRemoteNodes(nodesJSON, edgesJSON []byte) (inputs, outputs []remoteNode
 			inputs = append(inputs, rn)
 		case "producer":
 			rn.FilenamePattern = cfg.RemoteAgent.FilenamePattern
-			for _, e := range edges {
-				if e.Target == n.ID {
-					rn.PredecessorID = e.Source
-					rn.PredIsConsumer = kindOf[e.Source] == "consumer"
-					break
-				}
-			}
+			rn.Route = graph.To(n.ID)
 			outputs = append(outputs, rn)
 		}
 	}
@@ -906,8 +892,8 @@ func fingerprint(inputs, outputs []remoteNode) string {
 		parts = append(parts, fmt.Sprintf("in|%s|%s|%s|%s|%s|%s", n.NodeID, n.Target, n.AgentID, n.Group, n.Directory, n.After))
 	}
 	for _, n := range outputs {
-		parts = append(parts, fmt.Sprintf("out|%s|%s|%s|%s|%s|%s|%s|%t", n.NodeID, n.Target, n.AgentID, n.Group, n.Directory,
-			n.FilenamePattern, n.PredecessorID, n.PredIsConsumer))
+		parts = append(parts, fmt.Sprintf("out|%s|%s|%s|%s|%s|%s|%s", n.NodeID, n.Target, n.AgentID, n.Group, n.Directory,
+			n.FilenamePattern, n.Route))
 	}
 	sort.Strings(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))

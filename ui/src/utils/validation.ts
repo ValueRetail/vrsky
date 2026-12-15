@@ -15,6 +15,7 @@
  * 7. No orphaned nodes (nodes not on path from consumer to producer)
  * 8. At most one output of each vendor kind that writes to one node only
  *    (ONE_NODE_OUTPUTS)
+ * 9. Such an output is fed through one branch (findMerges)
  */
 
 import type { Node, Edge } from '../types/pipeline'
@@ -251,6 +252,33 @@ export const ONE_NODE_OUTPUTS: Readonly<Record<string, string>> = {
 }
 
 /**
+ * The nodes at or above nodeId that take copies from more than one place,
+ * nodeId first (#967; the server's rule is Graph.Merges in src/pkg/noderoute).
+ * A node takes a copy from every incoming edge, so a merge sends the same
+ * record on once per branch. Edges from inputs count as one place: every
+ * input leaves the copy unmarked, so two inputs straight into a node are one
+ * branch. Empty when the node is fed through a single branch.
+ */
+export function findMerges(nodeId: string, nodes: Node[], edges: Edge[]): string[] {
+  const inputs = new Set(nodes.filter((n) => n.type === 'input').map((n) => n.id))
+  const places = (id: string) =>
+    new Set(edges.filter((e) => e.target === id && e.source).map((e) => (inputs.has(e.source) ? '' : e.source)))
+  const merges: string[] = []
+  const seen = new Set<string>()
+  const queue = [nodeId]
+  while (queue.length > 0) {
+    const id = queue.shift()!
+    if (seen.has(id) || inputs.has(id)) continue
+    seen.add(id)
+    if (places(id).size > 1) merges.push(id)
+    for (const e of edges) {
+      if (e.target === id && e.source) queue.push(e.source)
+    }
+  }
+  return merges
+}
+
+/**
  * Get a user-friendly label for a node
  */
 function getNodeLabel(node: Node): string {
@@ -379,6 +407,26 @@ export function validatePipelineConnections(nodes: Node[], edges: Edge[]): Valid
       `A pipeline can have one ${ONE_NODE_OUTPUTS[kind]} output, this one has ${outs.length} ` +
         `(${outs.map(getNodeLabel).join(', ')}). Keep one and give the others a pipeline each`
     )
+  }
+
+  // A one-node vendor output is fed through one branch (#967)
+  const labelOf = (id: string) => {
+    const node = nodes.find((n) => n.id === id)
+    return node ? getNodeLabel(node) : id
+  }
+  for (const [kind, outs] of outputsByKind) {
+    for (const out of outs) {
+      const merges = findMerges(out.id, nodes, edges)
+      if (merges.length === 0) continue
+      const parts = merges.map((m) => {
+        const feeders = [...new Set(edges.filter((e) => e.target === m && e.source).map((e) => e.source))]
+        return `${labelOf(m)} takes from ${feeders.map(labelOf).join(', ')}`
+      })
+      errors.push(
+        `The ${ONE_NODE_OUTPUTS[kind]} output ${getNodeLabel(out)} can be fed through one branch, or it writes a record once per branch: ` +
+          `${parts.join('; ')}. Keep one branch, or give each branch a pipeline of its own`
+      )
+    }
   }
 
   return {

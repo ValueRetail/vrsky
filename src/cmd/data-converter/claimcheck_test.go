@@ -16,6 +16,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/claimcheck"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
@@ -132,9 +133,9 @@ func TestConverter_RehydratesInputAndOffloadsOutput(t *testing.T) {
 
 	store := newMemStore()
 	entry := &ConverterEntry{
-		NodeID:         "cv1",
-		Config:         &ConverterNodeConfig{Mappings: []FieldMapping{{Source: "name", Target: "full_name", Type: "rename"}}},
-		PredIsConsumer: true,
+		NodeID: "cv1",
+		Config: &ConverterNodeConfig{Mappings: []FieldMapping{{Source: "name", Target: "full_name", Type: "rename"}}},
+		Route:  noderoute.Source(),
 	}
 	s := newTestConverterService(store, entry)
 	s.nc = nc
@@ -197,7 +198,7 @@ func streamThrough(t *testing.T, cfg *ConverterNodeConfig, payload []byte) []byt
 	defer cleanup()
 
 	store := newMemStore()
-	entry := &ConverterEntry{NodeID: "cv1", Config: cfg, PredIsConsumer: true}
+	entry := &ConverterEntry{NodeID: "cv1", Config: cfg, Route: noderoute.Source()}
 	s := newTestConverterService(store, entry)
 	s.nc = nc
 	s.pub = messaging.NewPublisher(js)
@@ -306,7 +307,7 @@ func TestConverter_StreamedCSVMatchesBuffered(t *testing.T) {
 // (phase-C error policy) instead of producing wrong output.
 func TestConverter_StreamingDeclinesXML(t *testing.T) {
 	store := newMemStore()
-	entry := &ConverterEntry{NodeID: "cv1", Config: &ConverterNodeConfig{OutputFormat: "xml"}, PredIsConsumer: true}
+	entry := &ConverterEntry{NodeID: "cv1", Config: &ConverterNodeConfig{OutputFormat: "xml"}, Route: noderoute.Source()}
 	s := newTestConverterService(store, entry)
 	s.rehydrateMax = 100
 
@@ -326,7 +327,7 @@ func bufferedThrough(t *testing.T, cfg *ConverterNodeConfig, contentType string,
 	defer cleanup()
 
 	store := newMemStore()
-	entry := &ConverterEntry{NodeID: "cv1", Config: cfg, PredIsConsumer: true}
+	entry := &ConverterEntry{NodeID: "cv1", Config: cfg, Route: noderoute.Source()}
 	s := newTestConverterService(store, entry)
 	s.nc = nc
 	s.pub = messaging.NewPublisher(js)
