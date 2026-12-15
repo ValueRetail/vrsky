@@ -34,6 +34,11 @@
   - retailhero-report-conflict
   - retailhero-report-conflict-first-sample
   - retailhero-report-conflict-steady
+  - dlq-copy-failed
+  - dlq-copy-failed-first-sample
+  - dlq-copy-failed-steady
+  - dlq-copy-failed-quiet
+  - dlq-copy-failed-scrape-gap
   - node-cpu-requests-high
   - backup-a-two-failures
   - backup-a-suspended

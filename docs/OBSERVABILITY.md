@@ -74,6 +74,7 @@ reachable by port-forward only.
 | `ConnectionInError` | a pipeline has been in status `error` for 10 min | critical | the workspace |
 | `RemoteAgentOffline` | a registered agent has not polled for 1 h (its data waits 72 h) | warning | the workspace |
 | `DLQGrowing` | messages dead-lettered in the last 10 min | warning | platform |
+| `DLQCopyFailed` | a message's last delivery failed and its DLQ copy failed too, so it is only in `VRSKY_DATA` and needs recovering by hand; fires for 30 min after the increase | warning | platform |
 | `PipelineDown` | a polled source that published in the previous 6 h publishes nothing for 1 h, and its counter was scraped for that whole hour, so a start after `az aks stop` does not page (webhook and queue sources are exempt) | critical | the workspace |
 | `ConnectorUnavailable` | a `vrsky-*` Deployment has 0 available replicas for 10 min | critical | platform |
 | `MgmtAPIErrorRate`, `DiskUsageHigh`, `CertExpirySoon`, `NATSInstanceApproachingCapacity`, `JetStreamLagHigh` | see the rules file | — | platform / workspace |
