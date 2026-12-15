@@ -39,7 +39,7 @@ asked for. The issue's stamping criteria are replaced by the ones here.
   let through. Only the API can save it. It is now refused.
 - **Billing reactivation** calls the orchestrator directly, not this check. In
   production a two-source pipeline stays stopped, as before. Without the
-  orchestrator it resumes. #978 adds that gap to the backlog as 285.
+  orchestrator it resumes. That gap is backlog 285.
 - **The tenant bridge's re-run request** doesn't use the start path: #985.
 - **Workers starting up** restore what the row says is running, two sources or
   not.
