@@ -3,11 +3,13 @@ package managementapi
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // These tests run infrastructure/azure/build-in-progress.sh, on its own and
@@ -45,11 +47,25 @@ jq -c --arg s "$status" --argjson n "$limit" '[.[] | select($s == "" or .status 
   jq -r "${query:-.}"
 `
 
-// buildRuns is the stub's fixture: one run per status, newest first.
+// ghZeroTime is what gh prints for a run without a start time.
+const ghZeroTime = "0001-01-01T00:00:00Z"
+
+// hoursAgo is a gh timestamp relative to now, so the fixtures don't age.
+func hoursAgo(h int) string {
+	return time.Now().Add(-time.Duration(h) * time.Hour).UTC().Format(time.RFC3339)
+}
+
+// buildRun is one run as `gh run list --json` prints it.
+func buildRun(id int, status, startedAt, createdAt string) string {
+	return fmt.Sprintf(`{"databaseId":%d,"status":%q,"startedAt":%q,"createdAt":%q}`, id, status, startedAt, createdAt)
+}
+
+// buildRuns is the stub's fixture: one run per status, newest first, all
+// started an hour ago.
 func buildRuns(statuses ...string) string {
 	runs := make([]string, len(statuses))
 	for i, s := range statuses {
-		runs[i] = `{"databaseId":1,"status":"` + s + `"}`
+		runs[i] = buildRun(len(statuses)-i, s, hoursAgo(1), hoursAgo(1))
 	}
 	return "[" + strings.Join(runs, ",") + "]"
 }
@@ -182,6 +198,54 @@ func TestBuildInProgressScript(t *testing.T) {
 	}
 }
 
+// An unfinished run that started more than a day ago is stuck. It must fail
+// the step and say which run, or the Production check would skip behind green
+// runs until GitHub cancels it after 35 days. The ::error has to be on stderr:
+// both callers capture stdout, so the runner would never see it there.
+func TestBuildInProgressScriptStuckRun(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		runs  []string
+		want  string   // stdout; "" = the script must fail
+		stuck []string // run ids it must name
+	}{
+		{"started 23 hours ago", []string{buildRun(7, "queued", hoursAgo(23), hoursAgo(23))}, "1", nil},
+		{"queued, started 25 hours ago", []string{buildRun(7, "queued", hoursAgo(25), hoursAgo(25))}, "", []string{"7"}},
+		{"in progress, started 25 hours ago", []string{buildRun(7, "in_progress", hoursAgo(25), hoursAgo(25))}, "", []string{"7"}},
+		{"a fresh re-run of an old run", []string{buildRun(7, "queued", hoursAgo(1), hoursAgo(20*24))}, "1", nil},
+		{"a re-run that is stuck", []string{buildRun(7, "queued", hoursAgo(25), hoursAgo(20*24))}, "", []string{"7"}},
+		{"never started, created an hour ago", []string{buildRun(7, "queued", ghZeroTime, hoursAgo(1))}, "1", nil},
+		{"never started, created 25 hours ago", []string{buildRun(7, "queued", ghZeroTime, hoursAgo(25))}, "", []string{"7"}},
+		{"no startedAt, created an hour ago", []string{`{"databaseId":7,"status":"queued","startedAt":null,"createdAt":"` + hoursAgo(1) + `"}`}, "1", nil},
+		{"no startedAt, created 25 hours ago", []string{`{"databaseId":7,"status":"queued","createdAt":"` + hoursAgo(25) + `"}`}, "", []string{"7"}},
+		{"an old completed run", []string{buildRun(7, "completed", hoursAgo(90*24), hoursAgo(90*24))}, "0", nil},
+		{"two stuck runs behind a new build", []string{buildRun(9, "in_progress", hoursAgo(0), hoursAgo(0)),
+			buildRun(8, "queued", hoursAgo(30), hoursAgo(30)), buildRun(7, "waiting", hoursAgo(50), hoursAgo(50))}, "", []string{"8", "7"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runBuildCheck(t, "infrastructure/azure/build-in-progress.sh",
+				map[string]string{"runs.json": "[" + strings.Join(tc.runs, ",") + "]"})
+			if tc.want != "" {
+				if r.code != 0 || r.stdout != tc.want+"\n" || r.stderr != "" {
+					t.Errorf("exit %d, stdout %q, stderr %q; want 0 and %q alone", r.code, r.stdout, r.stderr, tc.want)
+				}
+				return
+			}
+			if r.code == 0 || r.stdout != "" {
+				t.Errorf("exit %d, stdout %q; a stuck run must fail the script and print no number", r.code, r.stdout)
+			}
+			if got := strings.Count(r.stderr, "::error "); got != len(tc.stuck) {
+				t.Errorf("%d ::error lines on stderr, want %d:\n%s", got, len(tc.stuck), r.stderr)
+			}
+			for _, id := range tc.stuck {
+				if !strings.Contains(r.stderr, "::error title=Build run "+id+" is stuck::") || !strings.Contains(r.stderr, "gh run cancel "+id+" ") {
+					t.Errorf("stderr doesn't name run %s and how to cancel it:\n%s", id, r.stderr)
+				}
+			}
+		})
+	}
+}
+
 // The Gate step itself, with the cluster running: it lets the check go on
 // only when every build on main is completed, and fails when it can't tell.
 func TestDriftGateStepWaitsForABuild(t *testing.T) {
@@ -202,6 +266,7 @@ func TestDriftGateStepWaitsForABuild(t *testing.T) {
 		{"a deploy waiting to start", map[string]string{"runs.json": buildRuns("queued", "completed")}, "go=false\n"},
 		{"a build running", map[string]string{"runs.json": buildRuns("in_progress", "completed")}, "go=false\n"},
 		{"every build completed", map[string]string{"runs.json": buildRuns("completed", "completed")}, "go=true\n"},
+		{"a build stuck for a day", map[string]string{"runs.json": "[" + buildRun(7, "queued", hoursAgo(25), hoursAgo(25)) + "]"}, ""},
 		{"gh fails", nil, ""},
 		{"gh answers nothing", map[string]string{"raw": ""}, ""},
 	} {

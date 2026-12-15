@@ -2740,9 +2740,10 @@ func TestDriftCompareStep(t *testing.T) {
 		return `[{"createdAt":"` + time.Now().Add(-d).UTC().Format(time.RFC3339) + `"}]`
 	}
 	const fail = "FAIL"
-	const built = `[{"status":"completed"},{"status":"completed"}]`
-	const inProgress = `[{"status":"in_progress"},{"status":"completed"}]`
-	const deployQueued = `[{"status":"queued"},{"status":"completed"}]` // only its deploy job is left, waiting to start (#981)
+	built := buildRuns("completed", "completed")
+	inProgress := buildRuns("in_progress", "completed")
+	deployQueued := buildRuns("queued", "completed") // only its deploy job is left, waiting to start (#981)
+	stuck := "[" + buildRun(7, "queued", hoursAgo(25), hoursAgo(25)) + "]"
 	cases := []struct {
 		name     string
 		running  string
@@ -2782,6 +2783,8 @@ func TestDriftCompareStep(t *testing.T) {
 			building: deployQueued, exit: 0, out: "A build started on main"},
 		{name: "absent only, a deploy is waiting to start after the wait: red, no dispatch", running: noAlert, second: noAlert,
 			catchUps: "[]", building: deployQueued, exit: 1, out: "A build started on main"},
+		{name: "mixed, a build is stuck for a day: red, no dispatch", running: mixed, second: connBehind, building: stuck,
+			exit: 1, out: "::error title=Build run 7 is stuck::"},
 		{name: "mixed, the build check fails: red, no dispatch", running: mixed, second: connBehind, building: fail,
 			exit: 1, out: "::error title=Build check failed::"},
 	}
@@ -2827,7 +2830,7 @@ func TestDriftCompareStep(t *testing.T) {
 echo "$*" >> "$STUB_DIR/gh.log"
 case "$*" in
   "workflow run catch-up.yml "*) echo "$*" >> "$STUB_DIR/dispatch.log" ;;
-  "run list --repo ValueRetail/vrsky --workflow build-push.yml --branch main "*"--json status")
+  "run list --repo ValueRetail/vrsky --workflow build-push.yml --branch main "*"--json "*)
     echo x >> "$STUB_DIR/build-check.log"
     [ -f "$STUB_DIR/building" ] || { echo "gh: HTTP 502" >&2; exit 1; }
     cat "$STUB_DIR/building" ;;

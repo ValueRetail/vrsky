@@ -207,17 +207,29 @@ else. GitHub pauses scheduled workflows after sixty days without a commit,
 which this repository has never gone.
 
 A build counts as in progress until its run on `main` is completed, also
-while its deploy job is only waiting to start (#981). So a run that hangs
-makes every Production check skip, the budget and monitoring checks
-included, with a green run and the notice *Build in progress on main*.
-GitHub ends a running job after 6 hours and a whole run after 35 days. If
-the notice doesn't go away, find the run, and cancel it if it is stuck:
+while its deploy job is only waiting to start (#981). The check then skips
+everything, the budget and monitoring checks included: the run is green with
+the notice *Build in progress on main*.
+
+### A build run is stuck
+
+A build that still isn't finished 24 hours after it started turns the check
+**red** with *Build run … is stuck*, and the CI failure alert opens its issue.
+Until that run is gone every check stays red and skips the rest, and Catch
+up is not dispatched. The error names the run. See what it waits for, and
+cancel it if it is stuck:
 
 ```bash
-gh run list --workflow build-push.yml --branch main -L 1000 \
-  --json databaseId,status,createdAt -q '.[] | select(.status != "completed")'
-gh run cancel <databaseId>
+gh run view <run id>
+gh run cancel <run id>
+gh run cancel --force <run id>   # if it is still there a few minutes later
 ```
+
+`--force` also ends a run that ignores the normal cancel. The next check
+goes on by itself, and dispatches Catch up if the cancelled run left
+production behind on an image. A change that is only in the connector
+manifest, the monitoring setup or the backup job shows no digest drift:
+start Catch up by hand for those, with *connectors* ticked for the manifest.
 
 ### A core service is not running
 

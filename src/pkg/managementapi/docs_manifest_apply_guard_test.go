@@ -14,8 +14,9 @@ var (
 	kubectlApplyRE = regexp.MustCompile("kubectl\\b[^|;&`]*?\\bapply\\b[^|;&`]*")
 	// The repo paths in it: -f x, -f=x, --filename x, -k x.
 	applyPathRE = regexp.MustCompile(`(?:^|\s)(?:-f|-k|--filename|--kustomize)[=\s]\s*(?:\./)?(infrastructure/kubernetes/[^\s"'),]*)`)
-	// "Don't", "do not", "never" earlier in the same sentence of prose.
-	saysNotToRE    = regexp.MustCompile(`(?i)\b(don't|do not|never|must not)\b[^.!?]*$`)
+	// "Don't", "do not" or "never" right before the command, with no more
+	// than "run" or "use" between: "Don't forget to run" is an instruction.
+	saysNotToRE    = regexp.MustCompile("(?i)\\b(?:don['’]t|do not|never|must not)(?:\\s+(?:ever\\s+)?(?:run|use))?\\s+[`'\"]?$")
 	manifestImgRE  = regexp.MustCompile(`(?mi)^[ \t-]*image(?:Name)?:[ \t]*["']?(ghcr\.io/\S+?)["']?[ \t]*(?:#.*)?$`)
 	continuationRE = regexp.MustCompile(`\\\n\s*`)
 )
@@ -28,7 +29,7 @@ var publicGHCR = []string{"ghcr.io/cloudnative-pg/"}
 // badApplies returns the `kubectl apply`s in a docs page that name a manifest
 // the cluster can't run. images lists the ghcr.io images behind a repo path.
 // In a code block every command counts, comments don't; in prose a command
-// the sentence says not to run is allowed.
+// right after "don't", "never" or the like is allowed.
 func badApplies(page string, images func(path string) []string) []string {
 	var bad []string
 	check := func(text string, prose bool) {
@@ -115,8 +116,11 @@ func TestDocsNeverApplyAGHCRManifest(t *testing.T) {
 		{"second of two files", "```\nkubectl apply -f infrastructure/kubernetes/management-api/pdb.yaml -f " + api + "\n```\n", 1},
 		{"a code span", "To add one, run\n`kubectl apply -f\n" + api + "`.\n", 1},
 		{"a warning about something else", "Don't edit the pod. Run `kubectl apply -f " + api + "`.\n", 1},
+		{"don't forget to", "Don't forget to run `kubectl apply -f " + api + "`.\n", 1},
+		{"don't just", "Don't just edit the file: run `kubectl apply -f " + api + "`.\n", 1},
 		{"prose that says not to", "Don't\n`kubectl apply -f " + api + "` here.\n", 0},
 		{"prose that says never to", "Never run `kubectl apply -f infrastructure/kubernetes/ui/`.\n", 0},
+		{"prose that says do not run", "Do not run `kubectl apply -f " + api + "`.\n", 0},
 		{"a comment in a block", "```\n# not: kubectl apply -f " + api + "\n```\n", 0},
 		{"an ACR image", "```\nkubectl apply -f infrastructure/kubernetes/alert-responder/deployment.yaml\n```\n", 0},
 		{"a manifest without an image", "```\nkubectl apply -f infrastructure/kubernetes/management-api/pdb.yaml\n```\n", 0},

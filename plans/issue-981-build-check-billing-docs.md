@@ -22,11 +22,12 @@ Written 2026-12-15. Two small operator-tooling fixes in one PR.
 
 ## #981: the query
 
-One listing with the status in it, and `jq` counts what isn't `completed`:
+One listing with the status and the start time in it. `jq` counts what isn't
+`completed`, and an unfinished run that started more than 24 hours ago fails
+the script instead:
 
 ```bash
-runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-push.yml --branch main -L 1000 --json status)
-jq -e '[.[] | select(.status != "completed")] | length' <<<"$runs"
+runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-push.yml --branch main -L 1000 --json databaseId,status,startedAt,createdAt)
 ```
 
 - Not one query per status: a run that goes from `in_progress` to `queued`
@@ -34,12 +35,12 @@ jq -e '[.[] | select(.status != "completed")] | length' <<<"$runs"
 - An unknown or new status counts as unfinished. A wrong "in progress" skips
   one check; a wrong "nothing" can cost a deploy.
 - `-L 1000` is the most the API returns for a filtered listing. Runs come
-  newest first, so an unfinished run is missed only with 1000 newer ones.
-  GitHub cancels a run after 35 days and allows a re-run for 30 days after
-  the first one, so that takes 15 merges a day for 65 days; the last 65 days
-  had 162. The 342 runs there are today take four requests, about 7 seconds.
-- `jq -e` fails on an empty answer. The Gate compares with `!= 0`, so an
-  empty string would read as "build in progress" and skip in silence.
+  newest first, so an unfinished run is missed only with 1000 newer ones
+  before it turns the check red. Re-runs are allowed for 30 days, so that
+  takes over 30 merges a day for a month; the last 65 days had 162 in all.
+  The 342 runs there are today take four requests, about 7 seconds.
+- `jq -e` fails on an empty answer, which the Gate would otherwise read as
+  "build in progress" and skip in silence.
 
 ### The callers (`drift-check.yml`, unchanged)
 
@@ -65,15 +66,29 @@ From GitHub's documentation (Actions limits, read 2026-12-15):
   itself, since it uses the same environment;
 - a whole run is cancelled after 35 days, waiting included.
 
-So in theory a hung `queued` run could keep the check off for 35 days: drift,
-heartbeat and budget, with green runs. `in_progress` alone had a bound of
-hours per job.
+So a hung `queued` run could keep the check off for 35 days, heartbeat and
+budget stop included, behind green runs. The first version of this PR left
+that to the operator page; the review asked for a bound, and it is in now:
 
-No bound was added. None of the 342 runs on main is stuck, the issue asks for
-every unfinished run, and a bound in the script would bring back the wrong
-answer it fixes. The operator page says what to do about the notice, and
-backlog 300 has the real fix (the Gate shouldn't take the heartbeat and the
-budget down with it), which is in the workflow.
+- An unfinished run that started more than 24 hours ago fails the script with
+  an `::error` that names it and says how to cancel it. The Gate goes red and
+  the CI failure alert opens an issue. Compare goes red and dispatches
+  nothing, as for any failed build check. A normal run takes minutes, and the
+  longest legitimate wait is a 6-hour job ahead of it.
+- Failing beats both alternatives: counting it is the silent skip, and
+  ignoring it could let Catch up take a real deploy's place.
+- The age is from `startedAt`, which is `run_started_at`: the start of the
+  latest attempt. A re-run keeps the `createdAt` of the first one (checked on
+  two re-runs from main). A `queued` run has a `run_started_at` equal to its
+  `created_at` (checked on two). gh prints `0001-01-01T00:00:00Z` when the API
+  gives none (its field is a plain Go time), and then `createdAt` counts.
+  With neither, `jq` fails and so does the script.
+- The `::error` goes to stderr. Both callers capture stdout, and the runner
+  looks for workflow commands in both streams (`ScriptHandler.cs` in
+  actions/runner gives each its own `OutputManager`).
+
+What is left is backlog 300: a red Gate still skips the heartbeat and the
+budget. That is in the workflow.
 
 ## #979: the docs
 
@@ -102,8 +117,9 @@ manifest's list matters when a cluster is built again.
 The guard reads every `kubectl apply` with a path under
 `infrastructure/kubernetes` in `docs/`, opens the manifest (or every one in
 the directory) and fails on a `ghcr.io` image, with `ghcr.io/cloudnative-pg/`
-excepted. In a code block every command counts; in prose one that the
-sentence says not to run is allowed. It doesn't see relative paths or a
+excepted. In a code block every command counts; in prose one right after
+"don't", "do not" or "never" (with at most "run" or "use" between) is allowed,
+so "Don't forget to run …" is still caught. It doesn't see relative paths or a
 manifest piped through `sed`; no page has the first, and the one that pipes
 (`cost-parking.md`) uses an image from Microsoft's registry.
 
@@ -117,7 +133,8 @@ manifest piped through `sed`; no page has the first, and the one that pipes
 - `src/pkg/managementapi/docs_manifest_apply_guard_test.go` (new)
 - `src/pkg/managementapi/nodeconfig_test.go`: `TestDriftCheckWorkflow` pinned
   the old query; `TestDriftCompareStep`'s stub answered a ready-made count and
-  now answers a list of runs, with two new cases for a waiting deploy
+  now answers a list of runs, with two new cases for a waiting deploy and
+  one for a stuck run
 - `plans/backlog.md`: 278 struck, 300 to 302 added
 
 Not touched: `.github/workflows/`, the management API manifest (#978 has it
@@ -128,4 +145,5 @@ open), Go code outside tests.
 - The Production check skips a little more often, for the minutes a deploy
   waits. The next scheduled run looks again (every half hour on paper, two
   or three times a day in practice, see #948).
-- A hung run, above.
+- A hung build turns every Production check red until someone cancels it.
+  That is meant: before, it would have been silent.

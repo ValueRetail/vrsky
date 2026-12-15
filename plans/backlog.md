@@ -2170,24 +2170,26 @@ Last updated 2026-10-28.
     its DLQ retry can't help here: the message is not in the DLQ. Add a note
     that points to the recovery section. Found in the #977 review.
 
-300. **A build-push run that hangs turns the whole Production check off.**
-    The Gate skips everything while a run on main isn't completed, the
-    monitoring heartbeat and the budget stop included, and the run is green.
-    GitHub only ends a run after 35 days. None of the 342 runs on main up to
-    2026-12-15 was stuck, and `docs/operator/deploy.md` says how to find and
-    cancel one. If it happens: let only the drift steps wait for a build, or
-    turn the check red when the run has been unfinished for a day. Touches
+300. **A red or skipping Gate takes the heartbeat and the budget stop with
+    it.** Every later step of the Production check needs the Gate's go, so
+    while a build is in progress, or after the Gate failed on a build run
+    stuck for a day (#981), nobody checks that the monitoring is alive or
+    that the month is within budget. The red run opens an issue, so it isn't
+    silent any more. Let only the drift steps wait for a build, and run the
+    heartbeat and the budget whenever the cluster runs. Touches
     `.github/workflows/`, so needs a human. Found in #981.
 
-301. **A queued Production check, Park or Catch up cancels a deploy that is
-    waiting for the `production` group.** GitHub keeps one pending job per
-    group and a newcomer replaces it, and all four workflows use the group.
-    A scheduled check that queues while another job holds the group takes
-    the waiting deploy's place before its own Gate runs, so
-    `build-in-progress.sh` can't prevent it. No build-push run on main has
-    ended as cancelled so far. GitHub now has `queue: max` next to
-    `cancel-in-progress: false`, which lets up to 100 wait. Touches
-    `.github/workflows/`, so needs a human. Found in #981.
+301. **A queued deploy is cancelled when another run joins the `production`
+    queue.** GitHub keeps one pending job per group and a newcomer replaces
+    it, and the deploy job, Catch up, Park and the Production check all use
+    the group. Two cases: a scheduled check, Park or Catch up that queues
+    while a deploy waits takes its place before its own Gate runs, so
+    `build-in-progress.sh` can't prevent it; and with one deploy running and
+    a second waiting, a third merge's deploy cancels the second, while the
+    third's plan only diffs `HEAD^..HEAD` and leaves out what the second
+    changed. No build-push run on main has ended as cancelled so far. GitHub
+    now has `queue: max`, which lets up to 100 wait. Touches
+    `.github/workflows/`, so needs a human. Found in #981. Filed as #986.
 
 302. **`infrastructure/kubernetes/management-api/README.md` applies the
     manifest without saying where.** Its "Deploy" section runs `kubectl apply
