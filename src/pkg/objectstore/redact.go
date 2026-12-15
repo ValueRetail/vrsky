@@ -39,23 +39,17 @@ func cleanErr(err error) error {
 
 // cleanTree is cleanErr, and reports whether anything had to be rebuilt.
 func cleanTree(err error) (error, bool) {
-	if err == nil {
-		return nil, false
+	if isNil(err) {
+		return err, false
 	}
 	switch e := err.(type) {
 	case *url.Error:
-		if e == nil {
-			return err, false
-		}
 		return cleanURLError(e), true
 	case *azcore.ResponseError:
-		if e == nil {
-			return err, false
-		}
 		return cleanResponseError(e), true
 	case *googleapi.Error:
 		// Google's own answer, not the request. Its text may hold a help link
-		// whose query belongs there.
+		// whose query belongs there, and gcsCondErr looks for this type.
 		return err, false
 	}
 
@@ -64,7 +58,9 @@ func cleanTree(err error) (error, bool) {
 	case interface{ Unwrap() []error }:
 		causes = w.Unwrap()
 	case interface{ Unwrap() error }:
-		causes = []error{w.Unwrap()}
+		if c := w.Unwrap(); c != nil {
+			causes = []error{c}
+		}
 	}
 	if len(causes) == 0 {
 		// A leaf: the SDK may have put the URL in plain text.
@@ -77,25 +73,28 @@ func cleanTree(err error) (error, bool) {
 	}
 
 	text := err.Error()
+	own := text // the wrapper's own words
 	var kept []error
 	changed, reworded := false, false
 	for _, c := range causes {
-		cc, ch := cleanTree(c)
-		if cc == nil {
+		if isNil(c) {
 			continue
 		}
+		raw := c.Error()
+		own = strings.ReplaceAll(own, raw, "")
+		cc, ch := cleanTree(c)
 		kept = append(kept, cc)
 		if !ch {
 			continue
 		}
 		changed = true
-		if raw := c.Error(); strings.Contains(text, raw) {
+		if strings.Contains(text, raw) {
 			text = strings.ReplaceAll(text, raw, cc.Error())
 		} else {
 			reworded = true
 		}
 	}
-	if !changed {
+	if !changed && dropQueries(own) == own {
 		return err, false
 	}
 	if reworded {
@@ -107,6 +106,16 @@ func cleanTree(err error) (error, bool) {
 		text = strings.Join(texts, "; ")
 	}
 	return &cleanedError{text: dropQueries(text), causes: kept, match: matcher(err)}, true
+}
+
+// isNil reports nil, and a nil pointer held in an error: its Error and Unwrap
+// panic.
+func isNil(err error) bool {
+	if err == nil {
+		return true
+	}
+	v := reflect.ValueOf(err)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // cleanedError stands in for a wrapper or a plain text error that quoted a

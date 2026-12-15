@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -416,43 +417,54 @@ func TestAzureEndpoint_ValidOnesOpen(t *testing.T) {
 }
 
 // The URL of a resumable upload's session holds upload_id, which is enough to
-// write to it. The SDK quotes that URL when a chunk fails.
+// write to it. The SDK quotes that URL when a chunk fails. The first chunk
+// fails while the body is written, the last one when the writer is closed.
 func TestGCSErrors_HideTheUploadSession(t *testing.T) {
-	const session = "MADEUPsession"
-	var chunks int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		if r.URL.Query().Get("upload_id") == "" {
-			w.Header().Set("Location", "http://"+r.Host+"/upload/session?uploadType=resumable&upload_id="+session)
-			return
-		}
-		chunks++
-		c, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			return
-		}
-		_, _ = io.WriteString(c, "garbage\r\n\r\n") // not retried by the SDK
-		_ = c.Close()
-	}))
-	t.Cleanup(srv.Close)
-	s, err := New(context.Background(), &Config{Provider: ProviderGCS, Bucket: "b", Endpoint: srv.URL + "/storage/v1/"})
-	if err != nil {
-		t.Fatal(err)
+	const session, chunk = "MADEUPsession", 16 << 20
+	body := make([]byte, chunk+1)
+	puts := map[string]func(ObjectStore) error{
+		"Put": func(s ObjectStore) error { return s.Put(context.Background(), "in/a.bin", body, "") },
+		"PutStream": func(s ObjectStore) error {
+			return s.PutStream(context.Background(), "in/a.bin", bytes.NewReader(body), "")
+		},
 	}
-	t.Cleanup(func() { _ = s.Close() })
-	body := make([]byte, 17<<20) // over one chunk, so the upload is resumable
-	for name, put := range map[string]func() error{
-		"Put":       func() error { return s.Put(context.Background(), "in/a.bin", body, "") },
-		"PutStream": func() error { return s.PutStream(context.Background(), "in/a.bin", bytes.NewReader(body), "") },
-	} {
-		chunks = 0
-		err := put()
-		if chunks == 0 {
-			t.Fatalf("%s never reached the upload session: %v", name, err)
-		}
-		assertNoLeak(t, err, []string{session, "upload_id"})
-		if !strings.Contains(err.Error(), srv.URL+"/upload/session") {
-			t.Errorf("%s: error %q lost the host and path", name, err)
+	for _, failAt := range []int32{1, 2} {
+		for name, put := range puts {
+			t.Run(fmt.Sprintf("%s/chunk %d", name, failAt), func(t *testing.T) {
+				var chunks atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					if r.URL.Query().Get("upload_id") == "" {
+						w.Header().Set("Location", "http://"+r.Host+"/upload/session?uploadType=resumable&upload_id="+session)
+						return
+					}
+					if chunks.Add(1) < failAt {
+						w.Header().Set("X-Http-Status-Code-Override", "308")
+						w.Header().Set("Range", fmt.Sprintf("bytes=0-%d", chunk-1))
+						return
+					}
+					c, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						return
+					}
+					_, _ = io.WriteString(c, "garbage\r\n\r\n") // not retried by the SDK
+					_ = c.Close()
+				}))
+				t.Cleanup(srv.Close)
+				s, err := New(context.Background(), &Config{Provider: ProviderGCS, Bucket: "b", Endpoint: srv.URL + "/storage/v1/"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				err = put(s)
+				if got := chunks.Load(); got != failAt {
+					t.Fatalf("%d chunks sent, want %d: %v", got, failAt, err)
+				}
+				assertNoLeak(t, err, []string{session, "upload_id"})
+				if !strings.Contains(err.Error(), srv.URL+"/upload/session") {
+					t.Errorf("error %q lost the host and path", err)
+				}
+			})
 		}
 	}
 }
@@ -523,6 +535,12 @@ type rewordWrap struct{ cause error }
 func (e rewordWrap) Error() string { return "could not call the service with sig=MADEUP" }
 func (e rewordWrap) Unwrap() error { return e.cause }
 
+// emptyWrap has an Unwrap with nothing behind it.
+type emptyWrap struct{ text string }
+
+func (e emptyWrap) Error() string { return e.text }
+func (e emptyWrap) Unwrap() error { return nil }
+
 // uncomparable panics when compared with ==.
 type uncomparable []string
 
@@ -549,7 +567,9 @@ func TestCleanErr(t *testing.T) {
 		{"wrapper with its own Is", sentinelWrap{context.Canceled, transport()}, `retry failed; last error: Get "` + shown + `": context deadline exceeded`, []error{context.Canceled, context.DeadlineExceeded}},
 		{"wrapper with other words", rewordWrap{transport()}, `Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
 		{"flattened text", fmt.Errorf("upload to %s not sent", raw), "upload to " + shown + " not sent", nil},
+		{"flattened text with an empty Unwrap", emptyWrap{"upload to " + raw + ": not sent"}, "upload to " + shown + ": not sent", nil},
 		{"flattened next to a cause", fmt.Errorf("GET %s: %w", raw, transport()), "GET " + shown + `: Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
+		{"flattened next to a clean cause", fmt.Errorf("GET %s: %w", raw, io.ErrUnexpectedEOF), "GET " + shown + ": unexpected EOF", []error{io.ErrUnexpectedEOF}},
 		{"user name and password", &url.Error{Op: "Get", URL: "https://MADEUP:pw@h.example/c", Err: plain}, `Get "https://xxxxx@h.example/c": plain`, []error{plain}},
 		{"parse", &url.Error{Op: "parse", URL: "https://h:" + testSAS, Err: fmt.Errorf("invalid port %q after host", ":"+testSAS)}, `parse "invalid-URL": ` + errNotAURL.Error(), nil},
 		{"not parsable", &url.Error{Op: "Get", URL: "https://h\x7f/?" + testSAS, Err: plain}, `Get "invalid-URL": plain`, []error{plain}},
@@ -590,12 +610,13 @@ func TestCleanErr(t *testing.T) {
 func TestCleanErr_LeavesOthersAlone(t *testing.T) {
 	var nilURL *url.Error
 	var nilResp *azcore.ResponseError
+	var nilOp *net.OpError
 	help := &googleapi.Error{Code: 403, Message: "enable it at https://console.example/apis?project=1"}
 	for _, err := range []error{
 		nil, context.Canceled, io.ErrUnexpectedEOF, ErrNotFound,
 		fmt.Errorf("a: %w", io.EOF), errors.Join(io.EOF, context.Canceled),
 		help, fmt.Errorf("gcs: %w", help),
-		nilURL, nilResp,
+		nilURL, nilResp, nilOp, fmt.Errorf("x: %w", nilURL),
 	} {
 		if got := cleanErr(err); got != err {
 			t.Errorf("cleanErr(%T) = %T, want the same value", err, got)
