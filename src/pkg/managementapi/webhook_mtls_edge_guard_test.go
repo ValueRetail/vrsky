@@ -453,3 +453,46 @@ func TestWebhookClientCAExampleHasNoMaterial(t *testing.T) {
 		t.Error("webhook-client-ca.example.yaml holds PEM material; it is an example only")
 	}
 }
+
+// WEBHOOK_MTLS_ENABLED (#839) is written out as "false" in the production
+// manifest until the mTLS edge is rolled out, so a webhook client CA is
+// refused there instead of answering 401 to everything, and "true" in
+// Compose, where the consumer takes certificates on its own TLS port. Turning
+// production on is step 6 of docs/operator/webhook-mtls.md and changes this
+// test in the same PR.
+func TestWebhookMTLSFlagPerDeployment(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+
+	manifest := filepath.Join(root, "infrastructure", "kubernetes", "management-api", "deployment.yaml")
+	var got []any
+	for _, doc := range edgeDocs(t, manifest) {
+		for _, c := range edgeList(edgeDig(doc, "spec", "template", "spec", "containers")) {
+			for _, e := range edgeList(edgeDig(c, "env")) {
+				if edgeDig(e, "name") == webhookMTLSEnv {
+					got = append(got, edgeDig(e, "value"))
+				}
+			}
+		}
+	}
+	if len(got) != 1 || got[0] != "false" {
+		t.Errorf("%s: %s is %q, want one entry \"false\" until the edge is rolled out (docs/operator/webhook-mtls.md)", manifest, webhookMTLSEnv, got)
+	}
+
+	compose := filepath.Join(root, "docker-compose.yml")
+	docs := edgeDocs(t, compose)
+	if len(docs) != 1 {
+		t.Fatalf("%s: %d documents, want 1", compose, len(docs))
+	}
+	if v := edgeDig(docs[0], "services", "management-api", "environment", webhookMTLSEnv); v != "true" {
+		t.Errorf("%s: management-api %s is %v, want \"true\"", compose, webhookMTLSEnv, v)
+	}
+
+	// The flag reaches the validator the handler uses.
+	main, err := os.ReadFile(filepath.Join("..", "..", "cmd", "management-api", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(main), "validator.SetWebhookMTLS(managementapi.WebhookMTLSFromEnv(") {
+		t.Errorf("cmd/management-api/main.go does not pass %s to the validator", webhookMTLSEnv)
+	}
+}
