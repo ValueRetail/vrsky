@@ -7,6 +7,16 @@ AKS the certificate is checked by ingress-nginx on its own host,
 `mtls.vrsky.valueretail.no`, and again by the webhook consumer against the
 connection's own CA (#454).
 
+**Off until rolled out.** The steps below haven't been run on the hosted
+service: no tenant needs inbound mTLS yet (#839). Until then the management
+API refuses a webhook source with a client CA, on save and on start, with a
+400 that points to an HMAC signature instead. The switch is
+`WEBHOOK_MTLS_ENABLED` on the management API: on only when it is exactly
+`true`, `"false"` in
+`infrastructure/kubernetes/management-api/deployment.yaml`, `"true"` in
+Compose. Turning it on is step 6, after the edge works. The API logs which
+way it is set at startup.
+
 ```
 caller --TLS + client cert--> ingress-nginx, host mtls.vrsky.valueretail.no
          checks it against the Secret webhook-client-ca (every tenant's CA)
@@ -47,7 +57,7 @@ az aks show -g vrsky-prod -n vrsky-prod --query networkProfile.networkPolicy -o 
 The NetworkPolicy file assumes namespace `ingress-nginx` and the label
 `app.kubernetes.io/name=ingress-nginx`; fix it if the first command says
 otherwise. If the last command prints nothing or `none`, the cluster enforces
-no NetworkPolicy and step 7 changes nothing (the mTLS hop to the worker is the
+no NetworkPolicy and step 8 changes nothing (the mTLS hop to the worker is the
 boundary either way).
 
 **1. DNS.** Point `mtls.vrsky.valueretail.no` at the same address as
@@ -125,7 +135,30 @@ and its root in the bundle, and tell the tenant their connection's client CA
 must include the intermediate: the ingress forwards only the leaf, so the
 webhook service can't build the chain from the root alone.
 
-**6. Checks.** Make two throwaway CAs and a client certificate from each, on
+**6. Turn it on in the management API.** Only now, when a certificate gets
+through: from here tenants can save and start webhook sources with a client
+CA.
+
+1. In a PR, set `WEBHOOK_MTLS_ENABLED` to `"true"` in
+   `infrastructure/kubernetes/management-api/deployment.yaml` and in
+   `TestWebhookMTLSFlagPerDeployment`, and drop the "not available yet"
+   notes: the one at the top of this page, the one in
+   [HTTP & webhooks](../connectors/http.md#mutual-tls-client-certificates)
+   and the one in the builder (`WebhookSignatureConfig.tsx`). The file is
+   what a rebuild with `deploy-azure.sh` applies.
+2. The deploy job rolls the management API by image only, so set the variable
+   on the running deployment by hand too. Don't `kubectl apply` the file: it
+   names an image this cluster can't pull
+   ([install](install.md#the-worker-aux-token-secret)).
+
+   ```bash
+   kubectl -n vrsky-platform set env deploy/vrsky-management-api WEBHOOK_MTLS_ENABLED=true
+   kubectl -n vrsky-platform rollout status deploy/vrsky-management-api
+   kubectl -n vrsky-platform logs deploy/vrsky-management-api | grep 'webhook client certificates'
+   # want: "webhook client certificates (mTLS) are enabled"
+   ```
+
+**7. Checks.** Make two throwaway CAs and a client certificate from each, on
 your machine:
 
 ```bash
@@ -176,7 +209,7 @@ the certificate, and `webhook_client_cert_failures_total` counts them by
 reason. Delete the test pipeline and take `ca-a`/`ca-b` out of the bundle
 (step 5) afterwards.
 
-**7. Optional: the NetworkPolicy**, if step 0 showed an enforcing engine:
+**8. Optional: the NetworkPolicy**, if step 0 showed an enforcing engine:
 
 ```bash
 kubectl apply -f infrastructure/kubernetes/ingress/webhook-consumer-networkpolicy.yaml
@@ -186,7 +219,33 @@ Then repeat the `202` check and an ordinary webhook to
 `https://vrsky.valueretail.no/webhook/<id>`, and check the management API can
 still reach the consumer (the webhook source panel's sample data loads).
 
+## Connections saved before the switch
+
+A connection that got a client CA before the API refused one (or while the
+switch was on, if you turn it back off) stays as it is. If it is running it
+keeps running and keeps answering 401 to every request: the workers restore
+running pipelines without asking the management API. The next start is
+refused with the same 400, and the connection stays stopped until the client
+CA is removed or the switch is on. Any save of it, a rename included, is
+refused too.
+
+To see whether there are any, read-only, on the management database:
+
+```sql
+SELECT c.tenant_id, c.id, c.name, c.status
+FROM connections c, jsonb_array_elements(c.nodes) n
+WHERE n->>'type' = 'consumer'
+  AND n->'config'->>'type' = 'http'
+  AND (n->'config'->'tls' ? 'client_ca_secret_id' OR n->'config'->'tls' ? 'client_ca');
+```
+
+Tell those tenants to use an HMAC signature instead, or run the rollout.
+
 ## Rollback
+
+First turn the switch off again, so nobody saves a connection that can't
+work: `kubectl -n vrsky-platform set env deploy/vrsky-management-api
+WEBHOOK_MTLS_ENABLED=false`, and revert the PR from step 6. Then:
 
 ```bash
 kubectl -n vrsky-platform delete ingress vrsky-webhooks-mtls

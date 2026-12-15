@@ -147,6 +147,14 @@ export default function WebhookSignatureConfig({ http, onChange }: WebhookSignat
         </div>
       )}
 
+      {/* The builder has no client-CA field (#798), and the management API
+          refuses one on the hosted service until its mTLS edge is rolled out
+          (#839, WEBHOOK_MTLS_ENABLED). Drop this note with that rollout. */}
+      <div style={{ fontSize: '11px', color: '#6b7280', marginTop: '4px', marginBottom: sig ? '8px' : 0 }}>
+        Client certificates (mutual TLS) for webhooks are not available on the hosted service yet. Use an HMAC
+        signature instead.
+      </div>
+
       {sig && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {preset === 'Custom' ? (

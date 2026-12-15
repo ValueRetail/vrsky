@@ -90,6 +90,14 @@ spec:
         # header. Without it, password reset answers "not available".
         - name: PUBLIC_URL
           value: "https://vrsky.valueretail.no"
+        # Whether a webhook caller's client certificate can get through (#839).
+        # Off until the mTLS edge is rolled out: saving or starting a webhook
+        # source with a client CA is refused meanwhile, since it would answer
+        # 401 to every request. Turn it on as step 6 of
+        # docs/operator/webhook-mtls.md, here and in the guard test
+        # (TestWebhookMTLSFlagPerDeployment). Anything but "true" is off.
+        - name: WEBHOOK_MTLS_ENABLED
+          value: "false"
         # The platform mail identity, used by alert e-mail targets and the
         # password-reset mail (docs/operator/mail.md). The secret is optional
         # so the pod starts without it; until it exists the API logs

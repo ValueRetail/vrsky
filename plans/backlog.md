@@ -2182,9 +2182,11 @@ Last updated 2026-10-28.
    2026-11-03 for #733: `$orderby=lastModifiedDateTime asc` keeps its order
    across 40 server pages with no duplicates, at about the same cost)
 13. **Roll out inbound webhook mTLS at the edge** (#454). DNS record for
-   `mtls.vrsky.valueretail.no`, the cert-manager resources, the CA bundle
-   Secret, the Ingress, and the curl checks, in that order:
-   `docs/operator/webhook-mtls.md`. Also say whether the cluster enforces
+   `mtls.vrsky.valueretail.no`, the cert-manager resources, the Ingress,
+   the CA bundle Secret, `WEBHOOK_MTLS_ENABLED=true` on the management API
+   (off until then, so a webhook client CA is refused, #839), and the curl
+   checks, in that order: `docs/operator/webhook-mtls.md`. Parked until a
+   tenant needs inbound mTLS (decided 2026-11-10). Also say whether the cluster enforces
    NetworkPolicy (`az aks show --query networkProfile.networkPolicy`),
    which decides whether the optional policy there does anything.
 14. ~~**Add `WORKER_AUX_TOKEN` to the running management API, once**~~
