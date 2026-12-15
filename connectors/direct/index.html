@@ -2690,6 +2690,9 @@ and destinations process whatever arrives on the subject, whatever the
 connection's status; with other sources, stop works by stopping VRSky's own
 connector, and here there is none. To stop deliveries, stop the publisher (for
 Basket, stop its VRSky publishing) or delete the connection.</p>
+<p>A pipeline has one source, so a <code>direct</code> source next to another one is refused
+at start. What the publisher sends is still processed, as above, so take the
+extra source out rather than leaving the pipeline saved.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>No sample data.</strong> VRSky keeps a preview of a source's last message only
