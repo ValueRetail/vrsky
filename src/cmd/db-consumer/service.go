@@ -69,9 +69,9 @@ func (s *dbConsumer) Configure(ctx context.Context, res *sdk.Resources) error {
 	}
 
 	s.RegisterHTTPHandler("/events/", s.handleEvents())
-	s.RegisterInternalHTTPHandler("/test-connection/", handleTestConnection())
-	s.RegisterInternalHTTPHandler("/sample-data/", handleSampleData())
-	s.RegisterInternalHTTPHandler("/schema/", handleSchema())
+	s.RegisterInternalHTTPHandler("/test-connection/", withStoredPassword(s.db, handleTestConnection()))
+	s.RegisterInternalHTTPHandler("/sample-data/", withStoredPassword(s.db, handleSampleData()))
+	s.RegisterInternalHTTPHandler("/schema/", withStoredPassword(s.db, handleSchema()))
 
 	res.Health.SetReady(true)
 	return nil
