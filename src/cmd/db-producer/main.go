@@ -361,6 +361,18 @@ func (p *dbProducer) Deliver(ctx context.Context, env *envelope.Envelope) error 
 	var failed []error
 	var done []writtenKey // committed in this delivery or an earlier one
 	var committed []writtenKey
+	// Unless the delivery completes, remember who committed: on an error,
+	// and when a later target's write panics (#836). The panic goes on to
+	// the subscriber, which retries it like an error, so without this every
+	// attempt would write to the targets that had it already. A target is in
+	// committed only once writeTarget returned nil, so one that panicked is
+	// not.
+	completed := false
+	defer func() {
+		if !completed {
+			written.add(at, committed...)
+		}
+	}()
 	for _, tc := range routed {
 		key := writtenKey{
 			connID: connectionID, envelopeID: env.ID, nodeID: tc.NodeID,
@@ -387,9 +399,9 @@ func (p *dbProducer) Deliver(ctx context.Context, env *envelope.Envelope) error 
 		committed = append(committed, key)
 	}
 	if len(failed) > 0 {
-		written.add(at, committed...)
-		return sdk.Retriable(errors.Join(failed...))
+		return sdk.Retriable(errors.Join(failed...)) // committed is added above
 	}
+	completed = true
 	written.forget(done...)
 	return nil
 }
