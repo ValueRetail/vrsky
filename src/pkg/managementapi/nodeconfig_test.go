@@ -2590,8 +2590,8 @@ func TestDriftCheckWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(building), "--workflow build-push.yml --branch main --status in_progress") {
-		t.Error("build-in-progress.sh must count build-push.yml runs in progress on main")
+	if !strings.Contains(string(building), "--workflow build-push.yml --branch main ") || strings.Contains(string(building), "--status") {
+		t.Error("build-in-progress.sh must list build-push.yml runs on main, unfiltered by status (#981); build_in_progress_script_test.go runs it")
 	}
 	for i, st := range job.Steps {
 		if st.Run == "" || i == gate {
@@ -2740,12 +2740,15 @@ func TestDriftCompareStep(t *testing.T) {
 		return `[{"createdAt":"` + time.Now().Add(-d).UTC().Format(time.RFC3339) + `"}]`
 	}
 	const fail = "FAIL"
+	const built = `[{"status":"completed"},{"status":"completed"}]`
+	const inProgress = `[{"status":"in_progress"},{"status":"completed"}]`
+	const deployQueued = `[{"status":"queued"},{"status":"completed"}]` // only its deploy job is left, waiting to start (#981)
 	cases := []struct {
 		name     string
 		running  string
 		second   string // what the second look reads; "" = must not happen, fail = in-cluster.sh fails
 		catchUps string // gh run list --workflow catch-up.yml; "" = must not be asked, fail = gh fails
-		building string // build-in-progress.sh after the wait; "" = must not be asked, fail = gh fails
+		building string // gh run list --workflow build-push.yml after the wait; "" = must not be asked, fail = gh fails
 		exit     int
 		dispatch string // connectors value of the one dispatch, "" = no dispatch
 		out      string // must be in the step's output
@@ -2755,9 +2758,9 @@ func TestDriftCompareStep(t *testing.T) {
 		{name: "connector behind", running: connBehind, exit: 0, dispatch: "true"},
 		{name: "absent, then running: a pod still starting", running: noAlert, second: atMain, exit: 0, out: "production is at main"},
 		{name: "absent only, no Catch up in six hours: red, one dispatch", running: noAlert, second: noAlert,
-			catchUps: "[]", building: "0", exit: 1, dispatch: "false", out: "::error title=Core service not running::alert-responder"},
+			catchUps: "[]", building: built, exit: 1, dispatch: "false", out: "::error title=Core service not running::alert-responder"},
 		{name: "absent only, Catch up seven hours ago: red, one dispatch", running: noAlert, second: noAlert,
-			catchUps: ago(7 * time.Hour), building: "0", exit: 1, dispatch: "false"},
+			catchUps: ago(7 * time.Hour), building: built, exit: 1, dispatch: "false"},
 		{name: "absent only, Catch up an hour ago: red, no dispatch", running: noAlert, second: noAlert,
 			catchUps: ago(time.Hour), exit: 1, out: "already ran in the last six hours"},
 		{name: "every core service absent, Catch up an hour ago", running: onlyConn, second: onlyConn,
@@ -2766,15 +2769,19 @@ func TestDriftCompareStep(t *testing.T) {
 			catchUps: fail, exit: 1, out: "::warning title=Catch up runs unknown::"},
 		{name: "absent only, the second look fails: red, no dispatch", running: noAlert, second: fail, exit: 1,
 			out: "::warning title=Second look failed::"},
-		{name: "mixed, still absent: dispatch and red", running: mixed, second: mixed, building: "0", exit: 1, dispatch: "true"},
-		{name: "mixed core behind, still absent", running: mixedCore, second: mixedCore, building: "0", exit: 1, dispatch: "false"},
-		{name: "mixed, the absent pod comes up", running: mixed, second: connBehind, building: "0", exit: 0, dispatch: "true"},
+		{name: "mixed, still absent: dispatch and red", running: mixed, second: mixed, building: built, exit: 1, dispatch: "true"},
+		{name: "mixed core behind, still absent", running: mixedCore, second: mixedCore, building: built, exit: 1, dispatch: "false"},
+		{name: "mixed, the absent pod comes up", running: mixed, second: connBehind, building: built, exit: 0, dispatch: "true"},
 		{name: "mixed, the second look fails: the first look's drift is dispatched, red", running: mixed, second: fail,
-			building: "0", exit: 1, dispatch: "true"},
-		{name: "mixed, a build started during the wait: no dispatch", running: mixed, second: connBehind, building: "1",
+			building: built, exit: 1, dispatch: "true"},
+		{name: "mixed, a build started during the wait: no dispatch", running: mixed, second: connBehind, building: inProgress,
 			exit: 0, out: "A build started on main"},
 		{name: "absent only, a build started during the wait: red, no dispatch", running: noAlert, second: noAlert,
-			catchUps: "[]", building: "1", exit: 1, out: "A build started on main"},
+			catchUps: "[]", building: inProgress, exit: 1, out: "A build started on main"},
+		{name: "mixed, a deploy is waiting to start after the wait: no dispatch", running: mixed, second: connBehind,
+			building: deployQueued, exit: 0, out: "A build started on main"},
+		{name: "absent only, a deploy is waiting to start after the wait: red, no dispatch", running: noAlert, second: noAlert,
+			catchUps: "[]", building: deployQueued, exit: 1, out: "A build started on main"},
 		{name: "mixed, the build check fails: red, no dispatch", running: mixed, second: connBehind, building: fail,
 			exit: 1, out: "::error title=Build check failed::"},
 	}
@@ -2820,7 +2827,7 @@ func TestDriftCompareStep(t *testing.T) {
 echo "$*" >> "$STUB_DIR/gh.log"
 case "$*" in
   "workflow run catch-up.yml "*) echo "$*" >> "$STUB_DIR/dispatch.log" ;;
-  "run list --repo ValueRetail/vrsky --workflow build-push.yml --branch main --status in_progress --json databaseId -q length")
+  "run list --repo ValueRetail/vrsky --workflow build-push.yml --branch main "*"--json status")
     echo x >> "$STUB_DIR/build-check.log"
     [ -f "$STUB_DIR/building" ] || { echo "gh: HTTP 502" >&2; exit 1; }
     cat "$STUB_DIR/building" ;;

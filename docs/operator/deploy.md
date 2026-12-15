@@ -206,6 +206,19 @@ services; a clean run says "production is at main". It writes nothing
 else. GitHub pauses scheduled workflows after sixty days without a commit,
 which this repository has never gone.
 
+A build counts as in progress until its run on `main` is completed, also
+while its deploy job is only waiting to start (#981). So a run that hangs
+makes every Production check skip, the budget and monitoring checks
+included, with a green run and the notice *Build in progress on main*.
+GitHub ends a running job after 6 hours and a whole run after 35 days. If
+the notice doesn't go away, find the run, and cancel it if it is stuck:
+
+```bash
+gh run list --workflow build-push.yml --branch main -L 1000 \
+  --json databaseId,status,createdAt -q '.[] | select(.status != "completed")'
+gh run cancel <databaseId>
+```
+
 ### A core service is not running
 
 When a core service has no running pod, the check looks again five
