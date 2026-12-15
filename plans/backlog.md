@@ -2228,6 +2228,20 @@ Last updated 2026-10-28.
     doesn't go through the management API's start path. Read from the code,
     not reproduced. Found in #973. Filed as #985.
 
+311. **A Google Cloud Storage call to an endpoint that does not answer keeps
+    retrying until its context ends.** List and Get against a closed port had
+    returned nothing after 60 s, so a poll cycle hangs without a log line while
+    the network is down. S3 and Azure give up after three or four attempts.
+    Bound it with the client's retry options or a context per call. Found in
+    #872.
+
+312. **A cloud-storage source that can't open its store or event queue gives
+    the tenant no reason.** `runPoller` and `runEventLoop`
+    (`src/cmd/cloud-storage-consumer/service.go`) log the error and call
+    `finishConn` with status `error`, which leaves `last_error` empty. Write
+    `safeurl.TenantText(err)` there, as the refused starts do. Since #872 an
+    unusable Azure endpoint ends up here as well. Found in the #988 review.
+
 320. **Two nodes with the same id pass the save check.** `ValidateDAG`
     (`src/pkg/managementapi/validator.go`) doesn't refuse duplicate node
     ids. The builder can't draw them, only the API can save them, and a
