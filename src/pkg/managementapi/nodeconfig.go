@@ -186,6 +186,7 @@ func (v *Validator) ValidateNodeConfigs(conn *Connection) error {
 		switch node.Type {
 		case "consumer", "producer":
 			errors = append(errors, validateEdgeNodeConfig(node)...)
+			errors = append(errors, v.validateWebhookClientCA(node)...)
 		case "filter", "converter":
 			errors = append(errors, validateTransformNodeConfig(node)...)
 		}

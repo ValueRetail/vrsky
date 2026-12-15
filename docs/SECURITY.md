@@ -807,7 +807,10 @@ Example consumer node config (after the CA secret is stored):
 ```
 
 The `tls` block is settable today via the connections API; UI cert pickers are a
-follow-up. The webhook consumer's own server identity comes from
+follow-up. On the hosted service a consumer `client_ca_secret_id` is refused
+(400, on save and on start) until the mTLS edge is rolled out: the management
+API takes it only with `WEBHOOK_MTLS_ENABLED=true` (#839,
+[`docs/operator/webhook-mtls.md`](operator/webhook-mtls.md)). The webhook consumer's own server identity comes from
 `WEBHOOK_TLS_CERT_FILE` / `WEBHOOK_TLS_KEY_FILE`; if unset it generates a
 self-signed cert (dev only) — mTLS security here comes from verifying the
 **client** cert, not from the client trusting the server cert.
