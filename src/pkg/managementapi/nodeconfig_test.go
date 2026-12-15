@@ -2830,7 +2830,7 @@ func TestDriftCompareStep(t *testing.T) {
 echo "$*" >> "$STUB_DIR/gh.log"
 case "$*" in
   "workflow run catch-up.yml "*) echo "$*" >> "$STUB_DIR/dispatch.log" ;;
-  "run list --repo ValueRetail/vrsky --workflow build-push.yml --branch main "*"--json "*)
+  "run list --repo ValueRetail/vrsky --workflow build-push.yml --branch main -L 1000 --json databaseId,status,startedAt,createdAt")
     echo x >> "$STUB_DIR/build-check.log"
     [ -f "$STUB_DIR/building" ] || { echo "gh: HTTP 502" >&2; exit 1; }
     cat "$STUB_DIR/building" ;;
