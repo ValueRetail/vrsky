@@ -1264,6 +1264,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#connections-saved-before-the-switch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connections saved before the switch
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#rollback" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2579,6 +2590,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#connections-saved-before-the-switch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connections saved before the switch
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#rollback" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2624,6 +2646,15 @@ present a client certificate signed by that CA
 AKS the certificate is checked by ingress-nginx on its own host,
 <code>mtls.vrsky.valueretail.no</code>, and again by the webhook consumer against the
 connection's own CA (#454).</p>
+<p><strong>Off until rolled out.</strong> The steps below haven't been run on the hosted
+service: no tenant needs inbound mTLS yet (#839). Until then the management
+API refuses a webhook source with a client CA, on save and on start, with a
+400 that says to remove the client CA and use an HMAC signature. The switch is
+<code>WEBHOOK_MTLS_ENABLED</code> on the management API: on only when it is exactly
+<code>true</code>, <code>"false"</code> in
+<code>infrastructure/kubernetes/management-api/deployment.yaml</code>, <code>"true"</code> in
+Compose. Turning it on is step 6, after the edge works. The API logs which
+way it is set at startup.</p>
 <div class="highlight"><pre><span></span><code>caller --TLS + client cert--&gt; ingress-nginx, host mtls.vrsky.valueretail.no
          checks it against the Secret webhook-client-ca (every tenant's CA)
          writes it into ssl-client-cert, replacing any copy the caller sent
@@ -2674,7 +2705,7 @@ az<span class="w"> </span>aks<span class="w"> </span>show<span class="w"> </span
 <p>The NetworkPolicy file assumes namespace <code>ingress-nginx</code> and the label
 <code>app.kubernetes.io/name=ingress-nginx</code>; fix it if the first command says
 otherwise. If the last command prints nothing or <code>none</code>, the cluster enforces
-no NetworkPolicy and step 7 changes nothing (the mTLS hop to the worker is the
+no NetworkPolicy and step 8 changes nothing (the mTLS hop to the worker is the
 boundary either way).</p>
 <p><strong>1. DNS.</strong> Point <code>mtls.vrsky.valueretail.no</code> at the same address as
 <code>vrsky.valueretail.no</code> (the ingress LoadBalancer):</p>
@@ -2730,7 +2761,38 @@ tenant's client certificates come from an intermediate, put the intermediate
 and its root in the bundle, and tell the tenant their connection's client CA
 must include the intermediate: the ingress forwards only the leaf, so the
 webhook service can't build the chain from the root alone.</p>
-<p><strong>6. Checks.</strong> Make two throwaway CAs and a client certificate from each, on
+<p><strong>6. Turn it on in the management API.</strong> Only now, when a certificate gets
+through: from here tenants can save and start webhook sources with a client
+CA.</p>
+<ol>
+<li>
+<p>In a PR, set <code>WEBHOOK_MTLS_ENABLED</code> to <code>"true"</code> in
+    <code>infrastructure/kubernetes/management-api/deployment.yaml</code> and in
+    <code>TestWebhookMTLSFlagPerDeployment</code>. The manifest is what a rebuild with
+    <code>deploy-azure.sh</code> applies. In the same PR, drop the "not available yet"
+    texts:</p>
+<ul>
+<li>the paragraph at the top of this page</li>
+<li>both in <a href="../../connectors/http/#mutual-tls-client-certificates">HTTP &amp; webhooks</a>:
+    the note under Mutual TLS, and the last sentence of
+    <code>tls.client_ca_secret_id</code> in the source's config reference</li>
+<li>the one under "Config surface" in
+    <a href="../../SECURITY/#config-surface">SECURITY.md</a></li>
+<li>the note in the builder (<code>WebhookSignatureConfig.tsx</code>), and its two
+    tests in <code>WebhookSignatureConfig.test.tsx</code>, which fail without it</li>
+<li>The deploy job rolls the management API by image only, so set the variable
+on the running deployment by hand too. Don't <code>kubectl apply</code> the file: it
+names an image this cluster can't pull
+(<a href="../install/#the-worker-aux-token-secret">install</a>).</li>
+</ul>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span><span class="nb">set</span><span class="w"> </span>env<span class="w"> </span>deploy/vrsky-management-api<span class="w"> </span><span class="nv">WEBHOOK_MTLS_ENABLED</span><span class="o">=</span><span class="nb">true</span>
+kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>rollout<span class="w"> </span>status<span class="w"> </span>deploy/vrsky-management-api
+kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>logs<span class="w"> </span>deploy/vrsky-management-api<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'webhook client certificates'</span>
+<span class="c1"># want: "webhook client certificates (mTLS) are enabled"</span>
+</code></pre></div>
+</li>
+</ol>
+<p><strong>7. Checks.</strong> Make two throwaway CAs and a client certificate from each, on
 your machine:</p>
 <div class="highlight"><pre><span></span><code><span class="k">for</span><span class="w"> </span>n<span class="w"> </span><span class="k">in</span><span class="w"> </span>a<span class="w"> </span>b<span class="p">;</span><span class="w"> </span><span class="k">do</span>
 <span class="w">  </span>openssl<span class="w"> </span>req<span class="w"> </span>-x509<span class="w"> </span>-newkey<span class="w"> </span>ec<span class="w"> </span>-pkeyopt<span class="w"> </span>ec_paramgen_curve:P-256<span class="w"> </span>-nodes<span class="w"> </span>-days<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
@@ -2771,13 +2833,43 @@ image with curl the cluster can pull will do):</p>
 the certificate, and <code>webhook_client_cert_failures_total</code> counts them by
 reason. Delete the test pipeline and take <code>ca-a</code>/<code>ca-b</code> out of the bundle
 (step 5) afterwards.</p>
-<p><strong>7. Optional: the NetworkPolicy</strong>, if step 0 showed an enforcing engine:</p>
+<p><strong>8. Optional: the NetworkPolicy</strong>, if step 0 showed an enforcing engine:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>apply<span class="w"> </span>-f<span class="w"> </span>infrastructure/kubernetes/ingress/webhook-consumer-networkpolicy.yaml
 </code></pre></div>
 <p>Then repeat the <code>202</code> check and an ordinary webhook to
 <code>https://vrsky.valueretail.no/webhook/&lt;id&gt;</code>, and check the management API can
 still reach the consumer (the webhook source panel's sample data loads).</p>
+<h2 id="connections-saved-before-the-switch">Connections saved before the switch<a class="headerlink" href="#connections-saved-before-the-switch" title="Permanent link">&para;</a></h2>
+<p>A connection that got a client CA before the API refused one (or while the
+switch was on, if you turn it back off) stays as it is. If it is running it
+keeps running and keeps answering 401 to every request: the workers restore
+running pipelines without asking the management API. The next start is
+refused with the same 400, and the connection stays stopped until the client
+CA is removed or the switch is on. Any save of it, a rename included, is
+refused too. If a suspended workspace gets its plan back, such a pipeline
+stays stopped, and only the API log says why (<code>billing: resume pipeline
+failed</code>).</p>
+<p>To see whether there are any, read-only, on the management database:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="k">DISTINCT</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">tenant_id</span><span class="p">,</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">status</span>
+<span class="k">FROM</span><span class="w"> </span><span class="n">connections</span><span class="w"> </span><span class="k">c</span><span class="p">,</span>
+<span class="w">  </span><span class="n">jsonb_array_elements</span><span class="p">(</span><span class="k">CASE</span><span class="w"> </span><span class="k">WHEN</span><span class="w"> </span><span class="n">jsonb_typeof</span><span class="p">(</span><span class="k">c</span><span class="p">.</span><span class="n">nodes</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'array'</span><span class="w"> </span><span class="k">THEN</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">nodes</span><span class="w"> </span><span class="k">ELSE</span><span class="w"> </span><span class="s1">'[]'</span><span class="w"> </span><span class="k">END</span><span class="p">)</span><span class="w"> </span><span class="n">n</span><span class="p">,</span>
+<span class="w">  </span><span class="n">jsonb_each</span><span class="p">(</span><span class="k">CASE</span><span class="w"> </span><span class="k">WHEN</span><span class="w"> </span><span class="n">jsonb_typeof</span><span class="p">(</span><span class="n">n</span><span class="o">-&gt;</span><span class="s1">'config'</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'object'</span><span class="w"> </span><span class="k">THEN</span><span class="w"> </span><span class="n">n</span><span class="o">-&gt;</span><span class="s1">'config'</span><span class="w"> </span><span class="k">ELSE</span><span class="w"> </span><span class="s1">'{}'</span><span class="w"> </span><span class="k">END</span><span class="p">)</span><span class="w"> </span><span class="n">cfg</span><span class="p">,</span>
+<span class="w">  </span><span class="n">jsonb_each_text</span><span class="p">(</span><span class="k">CASE</span><span class="w"> </span><span class="k">WHEN</span><span class="w"> </span><span class="n">jsonb_typeof</span><span class="p">(</span><span class="n">cfg</span><span class="p">.</span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'object'</span><span class="w"> </span><span class="k">THEN</span><span class="w"> </span><span class="n">cfg</span><span class="p">.</span><span class="n">value</span><span class="w"> </span><span class="k">ELSE</span><span class="w"> </span><span class="s1">'{}'</span><span class="w"> </span><span class="k">END</span><span class="p">)</span><span class="w"> </span><span class="n">tls</span>
+<span class="k">WHERE</span><span class="w"> </span><span class="n">n</span><span class="o">-&gt;&gt;</span><span class="s1">'type'</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'consumer'</span>
+<span class="w">  </span><span class="k">AND</span><span class="w"> </span><span class="n">n</span><span class="o">-&gt;</span><span class="s1">'config'</span><span class="o">-&gt;&gt;</span><span class="s1">'type'</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'http'</span>
+<span class="w">  </span><span class="k">AND</span><span class="w"> </span><span class="k">lower</span><span class="p">(</span><span class="n">cfg</span><span class="p">.</span><span class="k">key</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'tls'</span>
+<span class="w">  </span><span class="k">AND</span><span class="w"> </span><span class="k">lower</span><span class="p">(</span><span class="n">tls</span><span class="p">.</span><span class="k">key</span><span class="p">)</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="p">(</span><span class="s1">'client_ca'</span><span class="p">,</span><span class="w"> </span><span class="s1">'client_ca_secret_id'</span><span class="p">)</span>
+<span class="w">  </span><span class="k">AND</span><span class="w"> </span><span class="n">tls</span><span class="p">.</span><span class="n">value</span><span class="w"> </span><span class="o">&lt;&gt;</span><span class="w"> </span><span class="s1">''</span><span class="p">;</span>
+</code></pre></div>
+<p>Like the API, it matches the keys in any case and skips empty values. It can
+list one the API accepts: a <code>_secret_id</code> ending that isn't in lowercase, or a
+value that isn't a string.</p>
+<p>Tell those tenants to remove the client CA and use an HMAC signature, or run
+the rollout.</p>
 <h2 id="rollback">Rollback<a class="headerlink" href="#rollback" title="Permanent link">&para;</a></h2>
+<p>First turn the switch off again, so nobody saves a connection that can't
+work: <code>kubectl -n vrsky-platform set env deploy/vrsky-management-api
+WEBHOOK_MTLS_ENABLED=false</code>, and revert the PR from step 6. Then:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>delete<span class="w"> </span>ingress<span class="w"> </span>vrsky-webhooks-mtls
 kubectl<span class="w"> </span>-n<span class="w"> </span>vrsky-platform<span class="w"> </span>delete<span class="w"> </span>networkpolicy<span class="w"> </span>vrsky-webhook-consumer-edge<span class="w"> </span>--ignore-not-found
 </code></pre></div>

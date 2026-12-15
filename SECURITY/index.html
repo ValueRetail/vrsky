@@ -3846,7 +3846,10 @@ key with the de-suffixed key, e.g. <code>cert_secret_id</code> → <code>cert</c
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http"</span><span class="p">,</span><span class="w"> </span><span class="nt">"tls"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"client_ca_secret_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;secret-uuid&gt;"</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
 <p>The <code>tls</code> block is settable today via the connections API; UI cert pickers are a
-follow-up. The webhook consumer's own server identity comes from
+follow-up. On the hosted service a consumer <code>client_ca_secret_id</code> is refused
+(400, on save and on start) until the mTLS edge is rolled out: the management
+API takes it only with <code>WEBHOOK_MTLS_ENABLED=true</code> (#839,
+<a href="../operator/webhook-mtls/"><code>docs/operator/webhook-mtls.md</code></a>). The webhook consumer's own server identity comes from
 <code>WEBHOOK_TLS_CERT_FILE</code> / <code>WEBHOOK_TLS_KEY_FILE</code>; if unset it generates a
 self-signed cert (dev only) — mTLS security here comes from verifying the
 <strong>client</strong> cert, not from the client trusting the server cert.</p>
