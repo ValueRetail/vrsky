@@ -465,7 +465,11 @@ If the copy fails on the sixth delivery too (#811):
   `connection_id`, `durable`, `stream_seq`, `last_error` (why the delivery
   failed) and `error` (why the DLQ copy failed).
 - `vrsky_dlq_publish_failed_total{pipeline_id, worker}` goes up, once per
-  message. No alert is wired to it yet.
+  message, and the `DLQCopyFailed` alert fires (it names the pipeline and the
+  worker, and points here). It fires for 30 minutes after the increase, or
+  after the series first appears with a value above 0, and then resolves
+  whether or not the message has been recovered: this section and the log
+  line are the record of what is left to do.
 - The message is not retried again: NATS never delivers a message to the
   same worker more than six times. Usually it is not in the DLQ view
   either (but see below).
