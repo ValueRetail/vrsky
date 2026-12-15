@@ -2704,6 +2704,13 @@ filter/converter transforms or drops them; the producer sends the result on.</p>
 </code></pre></div>
 <p>You can chain several of them, and order matters: each node receives the
 output of the previous one.</p>
+<p>A filter or converter with several arrows into it processes what comes down
+each of them, once per arrow (#967): with two filters in front of a converter,
+a message that passes both is converted twice. Before, only the first arrow in
+the pipeline's edge list counted. The vendor outputs that write to one node
+(Sitoo, Front Systems, Visma, Brightpearl, Business Central, SAP S/4HANA) don't
+take a merge anywhere above them; see
+<a href="../../guide/building-a-pipeline/#2-connect-the-nodes">Building a pipeline</a>.</p>
 <h2 id="filter-node">Filter node<a class="headerlink" href="#filter-node" title="Permanent link">&para;</a></h2>
 <p>A filter node (<code>type: filter</code>) decides, per message, whether to keep or drop
 it based on rules. Use it to route only the records you care about downstream

@@ -1844,6 +1844,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#one-branch-into-the-sitoo-node" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One branch into the Sitoo node
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-base-url" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2741,6 +2752,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#one-branch-into-the-sitoo-node" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One branch into the Sitoo node
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-base-url" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3007,6 +3029,25 @@ node next to the two Sitoo nodes, say), they took the message the first time
 and get it a second time. Retry only if those targets can take a repeat.
 Otherwise discard the messages from the DLQ and send them to Sitoo through a
 pipeline whose only destination is the Sitoo node.</p>
+<h3 id="one-branch-into-the-sitoo-node">One branch into the Sitoo node<a class="headerlink" href="#one-branch-into-the-sitoo-node" title="Permanent link">&para;</a></h3>
+<p>The Sitoo node must be fed through one branch: one incoming arrow, and no
+converter or filter above it with two (#967). A node takes a copy from every
+arrow into it, so with two branches Sitoo would get each record once per
+branch, and with the source drawn straight in next to a converter it would
+get the raw page as well as the converted one. Two sources straight into the
+node count as one branch. Before #967 the node took the first arrow's copies
+and acked the rest without a word.</p>
+<p>The builder flags it on Deploy, and starting the pipeline is refused with the
+reason (<code>NodeConfigError</code>), naming each node that merges and what feeds it. A
+pipeline already running that way sends the copies the node would take to
+the DLQ on their first attempt, with nothing written and the reason in
+<code>X-Vrsky-Last-Error</code>; the other copies are acked. Stop the pipeline, remove
+the extra arrows, start it again, then retry from the DLQ only the copies
+whose <code>_last_processed_by</code> names the node now in front of the Sitoo node (empty
+if that is the source); the rest came through a branch you removed. When the
+merge was in a converter or filter above the node, every copy names that same
+converter or filter, and a record that came down both branches is in the DLQ
+twice: drop the repeats before you retry.</p>
 <h3 id="the-base-url">The base URL<a class="headerlink" href="#the-base-url" title="Permanent link">&para;</a></h3>
 <p>Every request carries the node's API ID and password, and <code>base_url</code> is set in
 the node, so the connector only calls addresses it can trust:</p>
