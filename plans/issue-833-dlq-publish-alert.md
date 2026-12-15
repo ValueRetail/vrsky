@@ -26,9 +26,16 @@ sum by (pipeline_id, worker) (
 ) > 0
 ```
 
-Same shape as `RetailheroReportConflict`: the first branch sees an increase
-on a series already scraped, the second a series whose first sample is
-already above 0 (a loss before the first scrape of a new pod).
+The second branch is the normal path: the counter is not initialised to 0,
+so a pod's first loss per pipeline and worker starts a new series at 1.
+`increase()` catches the second and later losses on a series already
+scraped. `last_over_time [5m]` keeps one failed scrape from making an old
+series look new 30 minutes later.
+
+Known limit: if a container restarts in place and loses a message again
+within about five minutes, with the counter back at the same value, that
+loss gets no alert of its own. If the earlier loss was under 30 minutes ago
+the alert is already firing, and the error log line is written either way.
 
 ## Decisions
 
