@@ -27,6 +27,7 @@ import {
   getReachableNodes,
   getNodesReachingTarget,
   ONE_NODE_OUTPUTS,
+  findMerges,
 } from './validation'
 
 // =============================================================================
@@ -836,5 +837,108 @@ describe('validatePipelineConnections: one output per vendor kind', () => {
     expect(Object.keys(ONE_NODE_OUTPUTS).sort()).toEqual(
       ['brightpearl', 'business_central', 'front_systems', 'sap_s4hana', 'sitoo', 'visma']
     )
+  })
+})
+
+// =============================================================================
+// A vendor output is fed through one branch (#967)
+// =============================================================================
+
+describe('validatePipelineConnections: a vendor output is fed through one branch', () => {
+  // nodes: id -> [type, output kind]; edges: "source>target".
+  function build(spec: Record<string, ['input' | 'filter' | 'converter' | 'output', string?]>, edgeSpec: string[]) {
+    const nodes = Object.entries(spec).map(([id, [type, kind]]) => {
+      const n = createNode(id, type, id.toUpperCase())
+      n.data.config = kind ? { type: kind, [kind]: {} } : { type: 'http' }
+      return n
+    })
+    const edges = edgeSpec.map((e) => {
+      const [s, t] = e.split('>')
+      return createEdge(s, t)
+    })
+    return { nodes, edges }
+  }
+  const branchErrors = (r: { errors: string[] }) => r.errors.filter((e) => e.includes('fed through one branch'))
+
+  it.each([
+    { name: 'source straight in', spec: { in: ['input'], p1: ['output', 'visma'] }, edges: ['in>p1'], refused: [] },
+    {
+      name: 'converter in front',
+      spec: { in: ['input'], cv: ['converter'], p1: ['output', 'visma'] },
+      edges: ['in>cv', 'cv>p1'],
+      refused: [],
+    },
+    {
+      name: 'two inputs straight in',
+      spec: { in: ['input'], in2: ['input'], p1: ['output', 'sitoo'] },
+      edges: ['in>p1', 'in2>p1'],
+      refused: [],
+    },
+    {
+      name: 'two filters into an http output',
+      spec: { in: ['input'], f1: ['filter'], f2: ['filter'], h1: ['output', 'http'] },
+      edges: ['in>f1', 'in>f2', 'f1>h1', 'f2>h1'],
+      refused: [],
+    },
+    {
+      name: 'two filters into the vendor output',
+      spec: { in: ['input'], f1: ['filter'], f2: ['filter'], p1: ['output', 'visma'] },
+      edges: ['in>f1', 'in>f2', 'f1>p1', 'f2>p1'],
+      refused: ['The Visma output P1 can be fed through one branch', 'P1 takes from F1, F2'],
+    },
+    {
+      name: 'the input and a converter into the vendor output',
+      spec: { in: ['input'], cv: ['converter'], p1: ['output', 'business_central'] },
+      edges: ['in>p1', 'in>cv', 'cv>p1'],
+      refused: ['The Business Central output P1', 'P1 takes from IN, CV'],
+    },
+    {
+      name: 'two filters into the converter in front',
+      spec: { in: ['input'], f1: ['filter'], f2: ['filter'], cv: ['converter'], p1: ['output', 'sap_s4hana'] },
+      edges: ['in>f1', 'in>f2', 'f1>cv', 'f2>cv', 'cv>p1'],
+      refused: ['The SAP S/4HANA output P1', 'CV takes from F1, F2'],
+    },
+  ] as const)('$name', ({ spec, edges, refused }) => {
+    const { nodes, edges: es } = build(spec as never, [...edges])
+    const result = validatePipelineConnections(nodes, es)
+    const got = branchErrors(result)
+    expect(got).toHaveLength(refused.length === 0 ? 0 : 1)
+    for (const r of refused) expect(got[0]).toContain(r)
+    expect(result.valid).toBe(refused.length === 0)
+  })
+
+  it('refuses fan-in into every one-node kind, by its own name', () => {
+    for (const [kind, label] of Object.entries(ONE_NODE_OUTPUTS)) {
+      const { nodes, edges } = build(
+        { in: ['input'], f1: ['filter'], f2: ['filter'], p1: ['output', kind] },
+        ['in>f1', 'in>f2', 'f1>p1', 'f2>p1']
+      )
+      const got = branchErrors(validatePipelineConnections(nodes, edges))
+      expect(got).toHaveLength(1)
+      expect(got[0]).toContain(`The ${label} output P1`)
+    }
+  })
+})
+
+describe('findMerges', () => {
+  const n = (id: string, type: 'input' | 'filter' | 'converter' | 'output') => createNode(id, type)
+  const nodes = [n('in', 'input'), n('in2', 'input'), n('a', 'filter'), n('b', 'filter'), n('c', 'converter'), n('p', 'output')]
+
+  it.each([
+    { edges: ['in>p'], want: [] },
+    { edges: ['in>p', 'in2>p'], want: [] },
+    { edges: ['in>a', 'in>b', 'a>p', 'b>p'], want: ['p'] },
+    { edges: ['in>a', 'in>b', 'a>c', 'b>c', 'c>p', 'in>p'], want: ['p', 'c'] },
+    { edges: ['in>a', 'a>p', 'a>p'], want: [] },
+    // A merge on another path is not this node's.
+    { edges: ['in>p', 'in>a', 'in>b', 'a>c', 'b>c'], want: [] },
+    // A cycle ends.
+    { edges: ['in>a', 'b>a', 'a>b', 'a>p'], want: ['a'] },
+  ])('$edges', ({ edges, want }) => {
+    const es = edges.map((e) => {
+      const [s, t] = e.split('>')
+      return createEdge(s, t)
+    })
+    expect(findMerges('p', nodes, es)).toEqual(want)
   })
 })

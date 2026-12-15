@@ -19,6 +19,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/connectorurl"
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/safeurl"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
@@ -96,7 +97,7 @@ type node struct {
 type boundNode struct {
 	id  string
 	cfg *CatalogueConfig
-	rt  route
+	rt  noderoute.Route // which copies the node takes (pkg/noderoute, #435, #967)
 	// plainToken: the node holds the token in the clear (token, not
 	// token_secret_id). badBlock: the settings block does not parse.
 	plainToken bool
@@ -164,13 +165,13 @@ func (p *catalogueProducer) Deliver(ctx context.Context, env *envelope.Envelope)
 
 	var eligible []boundNode
 	for _, n := range nodes.catalogue {
-		if n.rt.accepts(env) {
+		if n.rt.Accepts(env) {
 			eligible = append(eligible, n)
 		}
 	}
 	var reports []reportNode
 	for _, n := range nodes.reports {
-		if n.rt.accepts(env) {
+		if n.rt.Accepts(env) {
 			reports = append(reports, n)
 		}
 	}
@@ -511,6 +512,7 @@ func (p *catalogueProducer) getNodes(ctx context.Context, connectionID, tenantID
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, fmt.Errorf("parse nodes: %w", err)
 	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 	reader := crypto.NewSQLSecretReader(p.db)
 	out := &connNodes{}
 	for _, n := range nodes {
@@ -530,7 +532,7 @@ func (p *catalogueProducer) getNodes(ctx context.Context, connectionID, tenantID
 		switch nc.Type {
 		case "bifrost_catalogue":
 			cfg := &CatalogueConfig{}
-			bn := boundNode{id: n.ID, cfg: cfg, rt: routeTo(n.ID, nodes, edgesJSON)}
+			bn := boundNode{id: n.ID, cfg: cfg, rt: graph.To(n.ID)}
 			token, err := readNodeBlock(ctx, reader, tenantID, nc.Bifrost, cfg, &bn.plainToken, &bn.badBlock)
 			if err != nil {
 				return nil, err
@@ -541,7 +543,7 @@ func (p *catalogueProducer) getNodes(ctx context.Context, connectionID, tenantID
 			out.catalogue = append(out.catalogue, bn)
 		case reportNodeType:
 			cfg := &ReportConfig{}
-			rn := reportNode{id: n.ID, cfg: cfg, rt: routeTo(n.ID, nodes, edgesJSON)}
+			rn := reportNode{id: n.ID, cfg: cfg, rt: graph.To(n.ID)}
 			token, err := readNodeBlock(ctx, reader, tenantID, nc.Report, cfg, &rn.plainToken, &rn.badBlock)
 			if err != nil {
 				// Held on the report node alone (retried, then the DLQ for a
@@ -602,50 +604,6 @@ func (p *catalogueProducer) ServesConnection(ctx context.Context, tenantID, conn
 	_, err := p.getNodes(ctx, connectionID, tenantID)
 	// A failed read answers true so Deliver runs and returns it (#704).
 	return err == nil || sdk.IsConfigUnavailable(err)
-}
-
-// route is where the destination node sits in its pipeline: which node's
-// output it takes. Every node of a pipeline publishes on the same subject, so
-// with a converter in front of this destination it receives the source's raw
-// page as well as the converter's result, and must take only the latter
-// (#435). Same rule as the other producers.
-type route struct {
-	predecessorID  string
-	predIsConsumer bool
-}
-
-func (r route) accepts(env *envelope.Envelope) bool {
-	last, _ := env.Metadata["_last_processed_by"].(string)
-	if r.predIsConsumer {
-		return last == ""
-	}
-	if r.predecessorID != "" {
-		return last == r.predecessorID
-	}
-	return true
-}
-
-func routeTo(nodeID string, nodes []node, edgesJSON []byte) route {
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if len(edgesJSON) > 0 {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
-	for _, e := range edges {
-		if e.Target != nodeID {
-			continue
-		}
-		r := route{predecessorID: e.Source}
-		for _, m := range nodes {
-			if m.ID == e.Source && m.Type == "consumer" {
-				r.predIsConsumer = true
-			}
-		}
-		return r
-	}
-	return route{}
 }
 
 // hasPlaintextToken reports a token stored in the clear in the node's block,

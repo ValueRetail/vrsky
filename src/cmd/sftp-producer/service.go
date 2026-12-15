@@ -18,6 +18,7 @@ import (
 
 	"github.com/ValueRetail/vrsky/pkg/crypto"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 )
 
@@ -63,9 +64,8 @@ type SFTPConfig struct {
 }
 
 type sftpTarget struct {
-	cfg            SFTPConfig
-	predecessorID  string
-	predIsConsumer bool
+	cfg   SFTPConfig
+	route noderoute.Route // which copies the node takes (pkg/noderoute, #967)
 }
 
 type node struct {
@@ -117,21 +117,11 @@ func (p *sftpProducer) Deliver(ctx context.Context, env *envelope.Envelope) erro
 		return nil
 	}
 
-	lastProcessedBy := ""
-	if env.Metadata != nil {
-		if v, ok := env.Metadata["_last_processed_by"].(string); ok {
-			lastProcessedBy = v
-		}
-	}
-
 	// Every node's error, not the first only: the message goes to the DLQ at
 	// once only if each of them is sdk.DeadLetter (#825).
 	var failed []error
 	for _, t := range targets {
-		if t.predIsConsumer && lastProcessedBy != "" {
-			continue
-		}
-		if !t.predIsConsumer && t.predecessorID != "" && lastProcessedBy != t.predecessorID {
+		if !t.route.Accepts(env) {
 			continue
 		}
 		if err := p.upload(ctx, &t.cfg, env); err != nil {
@@ -267,13 +257,7 @@ func (p *sftpProducer) getTargets(ctx context.Context, connID, tenantID string) 
 	if err := json.Unmarshal(nodesJSON, &nodes); err != nil {
 		return nil, fmt.Errorf("parse nodes: %w", err)
 	}
-	var edges []struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
-	}
-	if edgesJSON != nil {
-		_ = json.Unmarshal(edgesJSON, &edges)
-	}
+	graph := noderoute.Parse(nodesJSON, edgesJSON)
 
 	reader := crypto.NewSQLSecretReader(p.db)
 	var targets []*sftpTarget
@@ -301,25 +285,11 @@ func (p *sftpProducer) getTargets(ctx context.Context, connID, tenantID string) 
 		if err := json.Unmarshal(resolved, &nc); err != nil || nc.SFTP == nil {
 			continue
 		}
-		var predID string
-		var predIsConsumer bool
-		for _, e := range edges {
-			if e.Target == n.ID {
-				predID = e.Source
-				for _, m := range nodes {
-					if m.ID == predID && m.Type == "consumer" {
-						predIsConsumer = true
-						break
-					}
-				}
-				break
-			}
-		}
 		if nc.SFTP.HostKey == "" {
 			p.logger.Warn("SFTP host_key not pinned; server identity will not be verified (set host_key in production)",
 				"connection_id", connID)
 		}
-		targets = append(targets, &sftpTarget{cfg: *nc.SFTP, predecessorID: predID, predIsConsumer: predIsConsumer})
+		targets = append(targets, &sftpTarget{cfg: *nc.SFTP, route: graph.To(n.ID)})
 	}
 	if len(targets) == 0 {
 		return nil, errors.New("no sftp producer node found")

@@ -12,6 +12,7 @@ import (
 	"github.com/ValueRetail/vrsky/pkg/claimcheck"
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/messaging"
+	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
 )
@@ -23,7 +24,7 @@ func throughNode(t *testing.T, store objectstore.ObjectStore, in *envelope.Envel
 	nc, js, cleanup := harness.StartEmbeddedJetStream(t)
 	defer cleanup()
 
-	s := newTestConverterService(store, &ConverterEntry{NodeID: "n1", Config: &ConverterNodeConfig{OutputFormat: "csv"}, PredIsConsumer: true})
+	s := newTestConverterService(store, &ConverterEntry{NodeID: "n1", Config: &ConverterNodeConfig{OutputFormat: "csv"}, Route: noderoute.Source()})
 	s.nc = nc
 	s.pub = messaging.NewPublisher(js)
 	if err := s.Start(context.Background()); err != nil {

@@ -94,7 +94,8 @@ func (p *sitooProducer) Configure(ctx context.Context, res *sdk.Resources) error
 // payload is poison (Permanent); transient HTTP/network failures are Retriable.
 // An incomplete node and a 401/403 that is not throttling are sdk.DeadLetter:
 // the DLQ at once, for a replay once the node is fixed (#734, #827). So is a
-// pipeline with two Sitoo nodes, and nothing is sent to either (#945).
+// pipeline with two Sitoo nodes, and nothing is sent to either (#945), and a
+// Sitoo node fed through more than one branch (#967).
 func (p *sitooProducer) Deliver(ctx context.Context, env *envelope.Envelope) error {
 	if env.IntegrationID == "" {
 		return nil
@@ -108,7 +109,7 @@ func (p *sitooProducer) Deliver(ctx context.Context, env *envelope.Envelope) err
 			// from the DLQ cannot have the converter convert it again (#945).
 			return nil
 		}
-		if sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral) {
+		if sdk.IsConfigUnavailable(err) || onenode.Refused(err) {
 			return err // not acked: retried or dead-lettered
 		}
 		p.logger.Debug("No Sitoo producer config", "connection_id", env.IntegrationID, "error", err)
@@ -313,6 +314,12 @@ func (p *sitooProducer) getSitooConfig(ctx context.Context, connectionID, tenant
 		return nil, noderoute.Route{}, sdk.DeadLetter(sev)
 	}
 	n := mine[0]
+	// One branch into the node: fed through two, it would write a record
+	// once per branch. The DLQ at once, nothing sent (#967).
+	g := noderoute.Parse(nodesJSON, edgesJSON)
+	if err := noderoute.Merged("sitoo", n.ID, g); err != nil {
+		return nil, noderoute.Route{}, sdk.DeadLetter(err)
+	}
 	resolved, rerr := crypto.ResolveNodeSecrets(ctx, crypto.NewSQLSecretReader(p.db), tenantID, n.Config)
 	if rerr != nil {
 		return nil, noderoute.Route{}, sdk.ConfigUnavailable(fmt.Errorf("resolve secrets: %w", rerr))
@@ -321,7 +328,7 @@ func (p *sitooProducer) getSitooConfig(ctx context.Context, connectionID, tenant
 	if err := json.Unmarshal(resolved, &nc); err != nil || nc.Sitoo == nil {
 		return nil, noderoute.Route{}, errors.New("no sitoo producer node found")
 	}
-	return nc.Sitoo, noderoute.To(n.ID, nodesJSON, edgesJSON), nil
+	return nc.Sitoo, g.To(n.ID), nil
 }
 
 // ServesConnection reports whether this connection has a Sitoo destination —
@@ -333,8 +340,9 @@ func (p *sitooProducer) ServesConnection(ctx context.Context, tenantID, connecti
 	}
 	_, _, err := p.getSitooConfig(ctx, connectionID, tenantID)
 	// A failed read answers true so Deliver runs and returns it (#704), and so
-	// does a second Sitoo node, which Deliver dead-letters (#945).
-	return err == nil || sdk.IsConfigUnavailable(err) || errors.Is(err, onenode.ErrSeveral)
+	// does a second Sitoo node or a node fed through two
+	// branches, which Deliver dead-letters (#945, #967).
+	return err == nil || sdk.IsConfigUnavailable(err) || onenode.Refused(err)
 }
 
 // isEventNotification reports whether payload looks like a Sitoo SPI event
