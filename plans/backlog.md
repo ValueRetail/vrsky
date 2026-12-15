@@ -2170,6 +2170,24 @@ Last updated 2026-10-28.
     its DLQ retry can't help here: the message is not in the DLQ. Add a note
     that points to the recovery section. Found in the #977 review.
 
+305. **The tenant bridge loses copies that went through a converter or filter
+    in the shared pipeline.** `handleSourceMessage`
+    (`src/cmd/tenant-consumer/bridge.go`) copies the other workspace's
+    metadata as it is, `_last_processed_by` included. In the receiving
+    pipeline a node fed by the tenant source takes only copies where that is
+    empty, so the converted copy is acked unsent and only the raw one gets
+    through. Drop the routing keys when bridging, and decide which of the
+    source pipeline's copies a bridge should carry: all of them would give the
+    raw and the converted one. Found in #973.
+
+306. **A tenant bridge can start another workspace's stopped pipeline.** With
+    no cached payload, `triggerSourcePipeline`
+    (`src/cmd/tenant-consumer/bridge.go`) publishes a start command for the
+    shared pipeline. The source services start it without looking at its
+    status, so it skips the plan check, the node checks and the graph check in
+    `StartConnection`, and a pipeline its owner stopped runs again. Read from
+    the code, not reproduced. Found in #973.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource
