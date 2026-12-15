@@ -2142,8 +2142,8 @@ Last updated 2026-10-28.
     Touches `.github/workflows/`, so needs a human. Found in #948. Filed as
     #976.
 
-278. **The build-in-progress check may miss a deploy that waits for the
-    `production` group.** `infrastructure/azure/build-in-progress.sh` (used by
+278. ~~**The build-in-progress check may miss a deploy that waits for the
+    `production` group.**~~ (#981) `infrastructure/azure/build-in-progress.sh` (used by
     the Production check's Gate and, since #948, after its five-minute wait)
     counts only build-push runs with status `in_progress`. If GitHub reports
     a run whose only job left is a deploy queued on the group as `waiting`
@@ -2169,6 +2169,32 @@ Last updated 2026-10-28.
     `src/cmd/alert-responder/playbooks.go` runs on platform alerts too, and
     its DLQ retry can't help here: the message is not in the DLQ. Add a note
     that points to the recovery section. Found in the #977 review.
+
+300. **A build-push run that hangs turns the whole Production check off.**
+    The Gate skips everything while a run on main isn't completed, the
+    monitoring heartbeat and the budget stop included, and the run is green.
+    GitHub only ends a run after 35 days. None of the 342 runs on main up to
+    2026-12-15 was stuck, and `docs/operator/deploy.md` says how to find and
+    cancel one. If it happens: let only the drift steps wait for a build, or
+    turn the check red when the run has been unfinished for a day. Touches
+    `.github/workflows/`, so needs a human. Found in #981.
+
+301. **A queued Production check, Park or Catch up cancels a deploy that is
+    waiting for the `production` group.** GitHub keeps one pending job per
+    group and a newcomer replaces it, and all four workflows use the group.
+    A scheduled check that queues while another job holds the group takes
+    the waiting deploy's place before its own Gate runs, so
+    `build-in-progress.sh` can't prevent it. No build-push run on main has
+    ended as cancelled so far. GitHub now has `queue: max` next to
+    `cancel-in-progress: false`, which lets up to 100 wait. Touches
+    `.github/workflows/`, so needs a human. Found in #981.
+
+302. **`infrastructure/kubernetes/management-api/README.md` applies the
+    manifest without saying where.** Its "Deploy" section runs `kubectl apply
+    -f deployment.yaml`, which works on k3d and not on AKS (#979). Say it is
+    for k3d, and point to `deploy-core-azure.sh` and
+    `docs/operator/billing.md` for production. The guard from #979 reads
+    `docs/` only. Found in #979.
 
 ## Human
 
