@@ -1,0 +1,609 @@
+package objectstore
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+	"google.golang.org/api/googleapi"
+
+	"github.com/ValueRetail/vrsky/pkg/safeurl"
+)
+
+// Tests for #872: an error that leaves a store holds no credential, neither in
+// its own text nor in that of any error a caller can unwrap from it.
+
+// A made-up SAS token. The signature has characters that are escaped in a URL,
+// so both spellings are looked for.
+const (
+	testSig    = "MADEUPsig+abcDEF="
+	testSigEsc = "MADEUPsig%2BabcDEF%3D"
+	testSAS    = "sv=2024-11-04&ss=bfqt&srt=sco&sp=rwdlac&st=2030-12-31T00%3A00%3A00Z&se=2031-01-01T00%3A00%3A00Z&spr=https&sig=" + testSigEsc
+)
+
+// sasLeaks are the pieces that must not be anywhere in an error.
+var sasLeaks = []string{
+	"MADEUP", testSig, testSigEsc, url.QueryEscape(testSigEsc),
+	"sig=", "sv=", "ss=", "srt=", "sp=", "st=", "se=", "spr=",
+	"2024-11-04", "rwdlac", "2031-01-01", "2030-12-31",
+}
+
+// errorTree is err and everything errors.Is and errors.As would visit.
+func errorTree(err error) []error {
+	if err == nil {
+		return nil
+	}
+	out := []error{err}
+	switch w := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, c := range w.Unwrap() {
+			out = append(out, errorTree(c)...)
+		}
+	case interface{ Unwrap() error }:
+		out = append(out, errorTree(w.Unwrap())...)
+	}
+	return out
+}
+
+// assertNoLeak prints every error in the tree every way a caller might, and
+// what the platform's own error texts make of it, and looks for leaks in all.
+func assertNoLeak(t *testing.T, err error, leaks []string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("no error")
+	}
+	texts := map[string]string{
+		"TenantText": safeurl.TenantText(err),
+		"Detail":     safeurl.Detail(err),
+	}
+	for i, e := range errorTree(err) {
+		at := fmt.Sprintf("[%d] %T ", i, e)
+		texts[at+"Error()"] = e.Error()
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+			texts[at+verb] = fmt.Sprintf(verb, e)
+		}
+		// What errors.As hands out is read field by field as well.
+		if re, ok := e.(*azcore.ResponseError); ok && re.RawResponse != nil {
+			texts[at+"headers"] = fmt.Sprintf("%v", re.RawResponse.Header)
+			texts[at+"status"] = re.RawResponse.Status
+			body, _ := io.ReadAll(re.RawResponse.Body)
+			texts[at+"body"] = string(body)
+			if r := re.RawResponse.Request; r != nil {
+				texts[at+"request"] = fmt.Sprintf("%s %v", r.URL, r.Header)
+			}
+		}
+	}
+	for where, text := range texts {
+		for _, leak := range leaks {
+			if strings.Contains(text, leak) {
+				t.Errorf("%s holds %q: %s", where, leak, text)
+			}
+		}
+	}
+}
+
+// storeOp is one method of the store, on the keys in/a.csv and out/a.csv.
+type storeOp struct {
+	method string
+	run    func(context.Context, ObjectStore) error
+}
+
+var storeOps = []storeOp{
+	{"List", func(ctx context.Context, s ObjectStore) error { _, err := s.List(ctx, "in/"); return err }},
+	{"Get", func(ctx context.Context, s ObjectStore) error { _, _, err := s.Get(ctx, "in/a.csv"); return err }},
+	{"GetStream", func(ctx context.Context, s ObjectStore) error {
+		rc, _, err := s.GetStream(ctx, "in/a.csv")
+		if err == nil {
+			_ = rc.Close()
+		}
+		return err
+	}},
+	{"Put", func(ctx context.Context, s ObjectStore) error {
+		return s.Put(ctx, "in/a.csv", []byte("x"), "text/csv")
+	}},
+	{"PutStream", func(ctx context.Context, s ObjectStore) error {
+		return s.PutStream(ctx, "in/a.csv", strings.NewReader("x"), "text/csv")
+	}},
+	{"Stat", func(ctx context.Context, s ObjectStore) error { _, err := s.Stat(ctx, "in/a.csv"); return err }},
+	{"Delete", func(ctx context.Context, s ObjectStore) error { return s.Delete(ctx, "in/a.csv") }},
+	{"Copy", func(ctx context.Context, s ObjectStore) error { return s.Copy(ctx, "in/a.csv", "out/a.csv") }},
+	{"DeleteIf", func(ctx context.Context, s ObjectStore) error {
+		return s.(Conditional).DeleteIf(ctx, "in/a.csv", "1")
+	}},
+	{"CopyIf", func(ctx context.Context, s ObjectStore) error {
+		return s.(Conditional).CopyIf(ctx, "in/a.csv", "out/a.csv", "1")
+	}},
+}
+
+// A method added to the store has to be added to storeOps, so it is tested.
+func TestStoreOpsCoverEveryMethod(t *testing.T) {
+	have := map[string]bool{"Close": true} // makes no request
+	for _, op := range storeOps {
+		have[op.method] = true
+	}
+	for _, typ := range []reflect.Type{reflect.TypeFor[ObjectStore](), reflect.TypeFor[Conditional]()} {
+		for i := range typ.NumMethod() {
+			if name := typ.Method(i).Name; !have[name] {
+				t.Errorf("%s.%s has no entry in storeOps", typ.Name(), name)
+			}
+		}
+	}
+}
+
+func sasConnString(endpoint string) string {
+	return "BlobEndpoint=" + endpoint + "/acct;SharedAccessSignature=" + testSAS
+}
+
+// noRetryAzureStore is newAzureStore without the SDK's retries, which take
+// about nine seconds against a closed port.
+func noRetryAzureStore(t *testing.T, endpoint string) ObjectStore {
+	t.Helper()
+	client, err := azblob.NewClientFromConnectionString(sasConnString(endpoint), &azblob.ClientOptions{
+		ClientOptions: policy.ClientOptions{Retry: policy.RetryOptions{MaxRetries: -1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &azureStore{client: client, container: "cont"}
+}
+
+// closedPort is an address nothing listens on.
+func closedPort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+func TestAzureErrors_TransportHidesSAS(t *testing.T) {
+	refused := closedPort(t)
+	// An answer that is not HTTP: the connection works and the request fails.
+	garbage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, "garbage\r\n\r\n")
+		_ = c.Close()
+	}))
+	t.Cleanup(garbage.Close)
+
+	for _, target := range []struct {
+		name, host string
+		is         error
+	}{
+		{"connection refused", refused, syscall.ECONNREFUSED},
+		{"not http", strings.TrimPrefix(garbage.URL, "http://"), nil},
+	} {
+		for _, op := range storeOps {
+			t.Run(target.name+"/"+op.method, func(t *testing.T) {
+				t.Parallel()
+				err := op.run(context.Background(), noRetryAzureStore(t, "http://"+target.host))
+				assertNoLeak(t, err, sasLeaks)
+				if !strings.Contains(err.Error(), "http://"+target.host+"/acct/cont") {
+					t.Errorf("error %q lost the host and path", err)
+				}
+				if op.method != "List" && !strings.Contains(err.Error(), "a.csv") {
+					t.Errorf("error %q lost the key", err)
+				}
+				var ue *url.Error
+				if !errors.As(err, &ue) {
+					t.Fatalf("no *url.Error in %v", err)
+				}
+				if !strings.HasPrefix(ue.URL, "http://"+target.host+"/acct/cont") {
+					t.Errorf("url.Error.URL = %q, want host and path", ue.URL)
+				}
+				if target.is != nil && !errors.Is(err, target.is) {
+					t.Errorf("errors.Is(err, %v) = false for %v", target.is, err)
+				}
+				if errors.Is(err, ErrNotFound) || errors.Is(err, ErrVersionChanged) {
+					t.Errorf("a transport error reads as missing or changed: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// New's store has the SDK's retries on; a cancelled or timed-out call ends
+// them, and callers tell the two apart.
+func TestAzureErrors_ContextStillRecognised(t *testing.T) {
+	hang := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(hang.Close)
+	for _, tc := range []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc)
+		want error
+	}{
+		{"timeout", func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 100*time.Millisecond)
+		}, context.DeadlineExceeded},
+		{"cancelled", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(100*time.Millisecond, cancel)
+			return ctx, cancel
+		}, context.Canceled},
+	} {
+		for _, op := range storeOps {
+			t.Run(tc.name+"/"+op.method, func(t *testing.T) {
+				t.Parallel()
+				s, err := New(context.Background(), &Config{Provider: ProviderAzure, Bucket: "cont", ConnectionString: sasConnString(hang.URL)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := tc.ctx()
+				defer cancel()
+				err = op.run(ctx, s)
+				assertNoLeak(t, err, sasLeaks)
+				if !errors.Is(err, tc.want) {
+					t.Errorf("errors.Is(err, %v) = false for %v", tc.want, err)
+				}
+			})
+		}
+	}
+}
+
+// echoAzure answers every request with status and code, and repeats the
+// request wherever a service or a proxy could: the body, a header, the reason.
+func echoAzure(t *testing.T, status int, code string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		body := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?><Error><Code>%s</Code><Message>m</Message><AuthenticationErrorDetail>%s %s http://%s%s sig=%s</AuthenticationErrorDetail></Error>`,
+			code, r.URL.RawQuery, testSig, r.Host, r.URL, testSig)
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		if r.Method == http.MethodHead {
+			body = ""
+		}
+		_, _ = fmt.Fprintf(c, "HTTP/1.1 %d refused %s\r\nX-Ms-Error-Code: %s\r\nX-Ms-Request-Id: 0f8fad5b-d9cb-469f-a165-70867728950e\r\nX-Echo: %s\r\nContent-Type: application/xml\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			status, r.URL.RawQuery, code, r.URL.RawQuery, len(body), body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestAzureErrors_ResponseHidesSAS(t *testing.T) {
+	// The operations that say which object is missing or has changed.
+	reads := map[string]bool{"Get": true, "GetStream": true, "Stat": true, "Copy": true, "DeleteIf": true, "CopyIf": true}
+	conditional := map[string]bool{"DeleteIf": true, "CopyIf": true}
+	for _, tc := range []struct {
+		status int
+		code   string
+		is     error           // what callers look for
+		isFor  map[string]bool // on these operations
+	}{
+		{403, "AuthenticationFailed", nil, nil},
+		{404, "BlobNotFound", ErrNotFound, reads},
+		{404, "ContainerNotFound", nil, nil},
+		{412, "ConditionNotMet", ErrVersionChanged, conditional},
+	} {
+		srv := echoAzure(t, tc.status, tc.code)
+		for _, op := range storeOps {
+			t.Run(fmt.Sprintf("%d %s/%s", tc.status, tc.code, op.method), func(t *testing.T) {
+				t.Parallel()
+				s, err := New(context.Background(), &Config{Provider: ProviderAzure, Bucket: "cont", ConnectionString: sasConnString(srv.URL)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = op.run(context.Background(), s)
+				assertNoLeak(t, err, sasLeaks)
+
+				// What an operator needs to act on it.
+				for _, want := range []string{srv.URL + "/acct/cont", fmt.Sprint(tc.status), tc.code, "0f8fad5b-d9cb-469f-a165-70867728950e"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q lacks %q", err, want)
+					}
+				}
+				var re *azcore.ResponseError
+				if !errors.As(err, &re) {
+					t.Fatalf("no *azcore.ResponseError in %v", err)
+				}
+				if re.StatusCode != tc.status || re.ErrorCode != tc.code || re.RawResponse.StatusCode != tc.status {
+					t.Errorf("ResponseError = %d %q, want %d %q", re.StatusCode, re.ErrorCode, tc.status, tc.code)
+				}
+				for _, sentinel := range []error{ErrNotFound, ErrVersionChanged} {
+					want := tc.is == sentinel && tc.isFor[op.method]
+					if got := errors.Is(err, sentinel); got != want {
+						t.Errorf("errors.Is(err, %q) = %v, want %v", sentinel, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// An error code that is not a code is dropped: the service chose it.
+func TestAzureErrors_OddErrorCodeIsDropped(t *testing.T) {
+	srv := echoAzure(t, 403, testSAS)
+	s, err := New(context.Background(), &Config{Provider: ProviderAzure, Bucket: "cont", ConnectionString: sasConnString(srv.URL)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.List(context.Background(), "")
+	assertNoLeak(t, err, sasLeaks)
+}
+
+// A connection string that does not work: whether it fails on open or at the
+// first request, the error does not repeat it.
+func TestAzureErrors_BadConnectionString(t *testing.T) {
+	const key = "AccountKey=MADEUPkey!notbase64"
+	for _, tc := range []struct {
+		name, cs, bucket string
+		wantOpen         string // in New's error; empty = New works, List fails
+		wantList         string
+	}{
+		{name: "the SAS alone", cs: testSAS, wantOpen: "needs either AccountName or BlobEndpoint"},
+		{name: "no separator", cs: "MADEUP;" + testSAS, wantOpen: "malformed"},
+		{name: "no endpoint", cs: "SharedAccessSignature=" + testSAS, wantOpen: "needs either AccountName or BlobEndpoint"},
+		{name: "SAS URL as the endpoint", cs: "BlobEndpoint=https://h.example/?" + testSAS, wantOpen: "needs either AccountKey or SharedAccessSignature"},
+		{name: "key is not base64", cs: "AccountName=acct;" + key, wantOpen: "decode account key"},
+		{name: "SAS in the port", cs: "BlobEndpoint=https://h.example:" + testSAS + ";SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "SAS in the host", cs: "BlobEndpoint=https://h.example&" + testSAS + ";SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "SAS in the host, nothing escaped", cs: "BlobEndpoint=https://h.example&sig=MADEUP;SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "SAS in the path", cs: "BlobEndpoint=https://h.example/" + testSAS + ";SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "SAS in the account name", cs: "AccountName=acct&sig=MADEUP;SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "password in the endpoint", cs: "BlobEndpoint=https://user:MADEUP@h.example/;SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "password with a slash", cs: "BlobEndpoint=https://user:12/MADEUP@h.example/;SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "no scheme", cs: "BlobEndpoint=h.example;SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "no host", cs: "BlobEndpoint=https:///x;SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "control character", cs: "BlobEndpoint=https://h\x7f.example/;SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		{name: "not http", cs: "DefaultEndpointsProtocol=ftp;AccountName=acct;SharedAccessSignature=" + testSAS, wantOpen: "not a valid service URL"},
+		// The container name is not escaped, and the SDK parses the whole URL.
+		{name: "container name breaks the URL", cs: "BlobEndpoint=http://127.0.0.1:1;SharedAccessSignature=" + testSAS, bucket: "c\x7f", wantList: "do not make a valid URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bucket := tc.bucket
+			if bucket == "" {
+				bucket = "cont"
+			}
+			s, err := New(context.Background(), &Config{Provider: ProviderAzure, Bucket: bucket, ConnectionString: tc.cs})
+			want := tc.wantOpen
+			if want == "" {
+				if err != nil {
+					t.Fatalf("New = %v, want it to work", err)
+				}
+				_, err = s.List(context.Background(), "")
+				want = tc.wantList
+			}
+			// The SDK's own help text names AccountKey=<accountKey>.
+			assertNoLeak(t, err, append([]string{"notbase64"}, sasLeaks...))
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q, want it to say %q", err, want)
+			}
+		})
+	}
+}
+
+// The endpoint check lets through what worked before it.
+func TestAzureEndpoint_ValidOnesOpen(t *testing.T) {
+	for _, cfg := range []Config{
+		{ConnectionString: "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=Zm9v;EndpointSuffix=core.windows.net"},
+		{ConnectionString: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Zm9v;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;"},
+		{ConnectionString: "BlobEndpoint=https://acct.blob.core.windows.net/;QueueEndpoint=https://acct.queue.core.windows.net/;SharedAccessSignature=" + testSAS},
+		{ConnectionString: "BlobEndpoint=https://acct.blob.core.windows.net;SharedAccessSignature=?" + testSAS},
+		{ConnectionString: "BlobEndpoint=http://[::1]:10000/acct;SharedAccessSignature=" + testSAS},
+		{ConnectionString: "BlobEndpoint=https://cdn.example.com;AccountName=acct;AccountKey=Zm9v"},
+		{AccountName: "acct", AccountKey: "Zm9v"},
+	} {
+		cfg.Provider, cfg.Bucket = ProviderAzure, "cont"
+		if _, err := New(context.Background(), &cfg); err != nil {
+			t.Errorf("New(%q) = %v", cfg.ConnectionString, err)
+		}
+	}
+}
+
+// The URL of a resumable upload's session holds upload_id, which is enough to
+// write to it. The SDK quotes that URL when a chunk fails.
+func TestGCSErrors_HideTheUploadSession(t *testing.T) {
+	const session = "MADEUPsession"
+	var chunks int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Query().Get("upload_id") == "" {
+			w.Header().Set("Location", "http://"+r.Host+"/upload/session?uploadType=resumable&upload_id="+session)
+			return
+		}
+		chunks++
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, "garbage\r\n\r\n") // not retried by the SDK
+		_ = c.Close()
+	}))
+	t.Cleanup(srv.Close)
+	s, err := New(context.Background(), &Config{Provider: ProviderGCS, Bucket: "b", Endpoint: srv.URL + "/storage/v1/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	body := make([]byte, 17<<20) // over one chunk, so the upload is resumable
+	for name, put := range map[string]func() error{
+		"Put":       func() error { return s.Put(context.Background(), "in/a.bin", body, "") },
+		"PutStream": func() error { return s.PutStream(context.Background(), "in/a.bin", bytes.NewReader(body), "") },
+	} {
+		chunks = 0
+		err := put()
+		if chunks == 0 {
+			t.Fatalf("%s never reached the upload session: %v", name, err)
+		}
+		assertNoLeak(t, err, []string{session, "upload_id"})
+		if !strings.Contains(err.Error(), srv.URL+"/upload/session") {
+			t.Errorf("%s: error %q lost the host and path", name, err)
+		}
+	}
+}
+
+// Service-account JSON that does not parse or does not hold a usable key.
+func TestGCSErrors_BadCredentialsJSON(t *testing.T) {
+	for _, creds := range []string{
+		"MADEUPkey",
+		`{"type":"service_account","private_key":"MADEUPkey"`,
+		`{"type":"service_account","client_email":"a@b.example","private_key":"MADEUPkey"}`,
+		`{"type":"service_account","client_email":"a@b.example","private_key":["MADEUPkey"]}`,
+		`{"type":"service_account","client_email":"a@b.example","private_key":"-----BEGIN PRIVATE KEY-----\nTUFERVVQa2V5\n-----END PRIVATE KEY-----\n"}`,
+		`{"type":"authorized_user","client_id":"c","client_secret":"MADEUPkey","refresh_token":["MADEUPkey"]}`,
+	} {
+		s, err := New(context.Background(), &Config{Provider: ProviderGCS, Bucket: "b", CredentialsJSON: creds})
+		if err == nil {
+			_, err = s.List(context.Background(), "")
+			_ = s.Close()
+		}
+		assertNoLeak(t, err, []string{"MADEUP", "TUFERVVQ"})
+	}
+}
+
+// S3 signs with headers and the store makes no presigned URLs, so its errors
+// hold no credential and need no cleaning. This pins that.
+func TestS3Errors_HoldNoCredential(t *testing.T) {
+	denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		// S3 repeats the key id and the signature, as it does here.
+		_, _ = fmt.Fprintf(w, `<Error><Code>SignatureDoesNotMatch</Code><Message>m</Message><AWSAccessKeyId>AKMADEUP</AWSAccessKeyId><StringToSign>%s</StringToSign></Error>`,
+			r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(denied.Close)
+	leaks := []string{"MADEUP", "X-Amz-", "Signature=", "Credential="}
+	for name, endpoint := range map[string]string{"refused": "http://" + closedPort(t), "denied": denied.URL} {
+		for _, op := range storeOps {
+			t.Run(name+"/"+op.method, func(t *testing.T) {
+				t.Parallel()
+				s, err := New(context.Background(), &Config{
+					Provider: ProviderS3, Bucket: "b", Region: "us-east-1", Endpoint: endpoint,
+					AccessKeyID: "AKMADEUP", SecretAccessKey: "MADEUPsecret",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertNoLeak(t, op.run(context.Background(), s), leaks)
+			})
+		}
+	}
+}
+
+// sentinelWrap matches its own sentinel and wraps another error, like the
+// Google client's retry error does with the context's error.
+type sentinelWrap struct {
+	is    error
+	cause error
+}
+
+func (e sentinelWrap) Error() string        { return "retry failed; last error: " + e.cause.Error() }
+func (e sentinelWrap) Unwrap() error        { return e.cause }
+func (e sentinelWrap) Is(target error) bool { return target == e.is }
+
+// rewordWrap does not repeat its cause's text.
+type rewordWrap struct{ cause error }
+
+func (e rewordWrap) Error() string { return "could not call the service with sig=MADEUP" }
+func (e rewordWrap) Unwrap() error { return e.cause }
+
+// uncomparable panics when compared with ==.
+type uncomparable []string
+
+func (e uncomparable) Error() string { return strings.Join(e, " ") }
+
+func TestCleanErr(t *testing.T) {
+	const raw = "https://h.example/c/a@b.csv?" + testSAS + "#frag"
+	const shown = "https://h.example/c/a@b.csv"
+	transport := func() error { return &url.Error{Op: "Get", URL: raw, Err: context.DeadlineExceeded} }
+	plain := errors.New("plain")
+
+	for _, tc := range []struct {
+		name string
+		in   error
+		want string
+		is   []error
+	}{
+		{"bare", transport(), `Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
+		{"wrapped", fmt.Errorf("step: %w", transport()), `step: Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
+		{"wrapped twice", fmt.Errorf("a: %w", fmt.Errorf("b: %w", transport())), `a: b: Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
+		{"two causes", fmt.Errorf("%w: %w", ErrNotFound, transport()), ErrNotFound.Error() + `: Get "` + shown + `": context deadline exceeded`, []error{ErrNotFound, context.DeadlineExceeded}},
+		{"joined", errors.Join(plain, transport()), "plain\n" + `Get "` + shown + `": context deadline exceeded`, []error{plain, context.DeadlineExceeded}},
+		{"nested url errors", &url.Error{Op: "Post", URL: raw, Err: transport()}, `Post "` + shown + `": Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
+		{"wrapper with its own Is", sentinelWrap{context.Canceled, transport()}, `retry failed; last error: Get "` + shown + `": context deadline exceeded`, []error{context.Canceled, context.DeadlineExceeded}},
+		{"wrapper with other words", rewordWrap{transport()}, `Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
+		{"flattened text", fmt.Errorf("upload to %s not sent", raw), "upload to " + shown + " not sent", nil},
+		{"flattened next to a cause", fmt.Errorf("GET %s: %w", raw, transport()), "GET " + shown + `: Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
+		{"user name and password", &url.Error{Op: "Get", URL: "https://MADEUP:pw@h.example/c", Err: plain}, `Get "https://xxxxx@h.example/c": plain`, []error{plain}},
+		{"parse", &url.Error{Op: "parse", URL: "https://h:" + testSAS, Err: fmt.Errorf("invalid port %q after host", ":"+testSAS)}, `parse "invalid-URL": ` + errNotAURL.Error(), nil},
+		{"not parsable", &url.Error{Op: "Get", URL: "https://h\x7f/?" + testSAS, Err: plain}, `Get "invalid-URL": plain`, []error{plain}},
+		{"next to an uncomparable one", errors.Join(uncomparable{"x"}, transport()), "x\n" + `Get "` + shown + `": context deadline exceeded`, []error{context.DeadlineExceeded}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cleanErr(tc.in)
+			assertNoLeak(t, got, append([]string{"#frag"}, sasLeaks...))
+			if got.Error() != tc.want {
+				t.Errorf("text = %q\nwant   %q", got, tc.want)
+			}
+			for _, target := range tc.is {
+				if !errors.Is(got, target) {
+					t.Errorf("errors.Is(err, %v) = false", target)
+				}
+			}
+			if errors.Is(got, io.EOF) || errors.Is(got, uncomparable{"x"}) {
+				t.Error("errors.Is matches an error that is not there")
+			}
+			if again := cleanErr(got); again.Error() != got.Error() {
+				t.Errorf("a second pass changes the text to %q", again)
+			}
+		})
+	}
+
+	var ne net.Error
+	if !errors.As(cleanErr(fmt.Errorf("x: %w", transport())), &ne) || !ne.Timeout() {
+		t.Error("the cleaned error is no longer a net.Error with Timeout")
+	}
+	// A caller that kept the original finds it.
+	flat := fmt.Errorf("upload to %s not sent", raw)
+	if !errors.Is(cleanErr(flat), flat) {
+		t.Error("errors.Is does not match the original")
+	}
+}
+
+// What holds no query comes back as the same value.
+func TestCleanErr_LeavesOthersAlone(t *testing.T) {
+	var nilURL *url.Error
+	var nilResp *azcore.ResponseError
+	help := &googleapi.Error{Code: 403, Message: "enable it at https://console.example/apis?project=1"}
+	for _, err := range []error{
+		nil, context.Canceled, io.ErrUnexpectedEOF, ErrNotFound,
+		fmt.Errorf("a: %w", io.EOF), errors.Join(io.EOF, context.Canceled),
+		help, fmt.Errorf("gcs: %w", help),
+		nilURL, nilResp,
+	} {
+		if got := cleanErr(err); got != err {
+			t.Errorf("cleanErr(%T) = %T, want the same value", err, got)
+		}
+	}
+	bare := &azcore.ResponseError{StatusCode: 500, ErrorCode: "InternalError"}
+	var re *azcore.ResponseError
+	if !errors.As(cleanErr(bare), &re) || re.StatusCode != 500 || re.ErrorCode != "InternalError" || re.RawResponse != nil {
+		t.Errorf("a ResponseError without a response = %+v", re)
+	}
+}

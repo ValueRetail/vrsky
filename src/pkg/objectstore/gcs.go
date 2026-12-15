@@ -42,7 +42,7 @@ func newGCSStore(ctx context.Context, cfg *Config) (ObjectStore, error) {
 
 	client, err := storage.NewClient(ctx, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("gcs: new client: %w", err)
+		return nil, fmt.Errorf("gcs: new client: %w", cleanErr(err))
 	}
 	return &gcsStore{client: client, bucket: cfg.Bucket, sse: cfg.SSE}, nil
 }
@@ -56,7 +56,7 @@ func (g *gcsStore) List(ctx context.Context, prefix string) ([]Object, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("gcs list %q: %w", prefix, err)
+			return nil, fmt.Errorf("gcs list %q: %w", prefix, cleanErr(err))
 		}
 		if attrs.Name == "" { // synthetic prefix entry
 			continue
@@ -72,6 +72,7 @@ func (g *gcsStore) List(ctx context.Context, prefix string) ([]Object, error) {
 // maps the 404 for either to storage.ErrObjectNotExist (NewReader never
 // returns storage.ErrBucketNotExist), so a missing bucket is ErrNotFound too.
 func gcsGetErr(err error) error {
+	err = cleanErr(err)
 	if errors.Is(err, storage.ErrObjectNotExist) {
 		return notFound(err)
 	}
@@ -86,7 +87,7 @@ func (g *gcsStore) Get(ctx context.Context, key string) ([]byte, string, error) 
 	defer rc.Close()
 	body, err := io.ReadAll(rc)
 	if err != nil {
-		return nil, "", fmt.Errorf("gcs read %q: %w", key, err)
+		return nil, "", fmt.Errorf("gcs read %q: %w", key, cleanErr(err))
 	}
 	return body, rc.Attrs.ContentType, nil
 }
@@ -120,10 +121,10 @@ func (g *gcsStore) PutStream(ctx context.Context, key string, body io.Reader, co
 	if _, err := io.Copy(w, body); err != nil {
 		cancel()
 		_ = w.Close()
-		return fmt.Errorf("gcs put-stream %q: %w", key, err)
+		return fmt.Errorf("gcs put-stream %q: %w", key, cleanErr(err))
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("gcs put-stream %q close: %w", key, err)
+		return fmt.Errorf("gcs put-stream %q close: %w", key, cleanErr(err))
 	}
 	return nil
 }
@@ -140,10 +141,10 @@ func (g *gcsStore) Put(ctx context.Context, key string, body []byte, contentType
 	}
 	if _, err := w.Write(body); err != nil {
 		_ = w.Close()
-		return fmt.Errorf("gcs put %q: %w", key, err)
+		return fmt.Errorf("gcs put %q: %w", key, cleanErr(err))
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("gcs put %q close: %w", key, err)
+		return fmt.Errorf("gcs put %q close: %w", key, cleanErr(err))
 	}
 	return nil
 }
@@ -162,7 +163,7 @@ func (g *gcsStore) Stat(ctx context.Context, key string) (Object, error) {
 
 func (g *gcsStore) Delete(ctx context.Context, key string) error {
 	if err := g.client.Bucket(g.bucket).Object(key).Delete(ctx); err != nil {
-		return fmt.Errorf("gcs delete %q: %w", key, err)
+		return fmt.Errorf("gcs delete %q: %w", key, cleanErr(err))
 	}
 	return nil
 }
@@ -171,7 +172,7 @@ func (g *gcsStore) Copy(ctx context.Context, srcKey, dstKey string) error {
 	src := g.client.Bucket(g.bucket).Object(srcKey)
 	dst := g.client.Bucket(g.bucket).Object(dstKey)
 	if _, err := dst.CopierFrom(src).Run(ctx); err != nil {
-		return fmt.Errorf("gcs copy %q->%q: %w", srcKey, dstKey, err)
+		return fmt.Errorf("gcs copy %q->%q: %w", srcKey, dstKey, cleanErr(err))
 	}
 	return nil
 }
@@ -209,6 +210,7 @@ func (g *gcsStore) CopyIf(ctx context.Context, srcKey, dstKey, version string) e
 // gcsCondErr marks the answers to a conditional request: 412 is a changed
 // object, a 404 a missing one.
 func gcsCondErr(err error) error {
+	err = cleanErr(err)
 	var gerr *googleapi.Error
 	if errors.As(err, &gerr) && gerr.Code == http.StatusPreconditionFailed {
 		return versionChanged(err)

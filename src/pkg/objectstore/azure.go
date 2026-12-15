@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"strings"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
@@ -45,9 +47,26 @@ func newAzureStore(_ context.Context, cfg *Config) (ObjectStore, error) {
 		return nil, errors.New("azure: set connection_string, or account_name + account_key")
 	}
 	if err != nil {
+		return nil, fmt.Errorf("azure: new client: %w", cleanErr(err))
+	}
+	if err := checkAzureEndpoint(client.URL()); err != nil {
 		return nil, fmt.Errorf("azure: new client: %w", err)
 	}
 	return &azureStore{client: client, container: cfg.Bucket, sse: cfg.SSE}, nil
+}
+
+// checkAzureEndpoint refuses a blob endpoint that cannot be a service URL. The
+// SDK does not look at it before the first request, and a
+// SAS token pasted into the endpoint without its "?" becomes part of the host,
+// port or path, which error texts show (#872). The error never quotes it.
+func checkAzureEndpoint(serviceURL string) error {
+	base, _, _ := strings.Cut(serviceURL, "?")
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || strings.ContainsAny(u.Host, "=&") || strings.ContainsAny(u.Path, "=&@") {
+		return errors.New("the blob endpoint is not a valid service URL: check account_name, or BlobEndpoint and SharedAccessSignature in the connection string")
+	}
+	return nil
 }
 
 func (a *azureStore) List(ctx context.Context, prefix string) ([]Object, error) {
@@ -60,7 +79,7 @@ func (a *azureStore) List(ctx context.Context, prefix string) ([]Object, error) 
 	for pager.More() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("azure list %q: %w", prefix, err)
+			return nil, fmt.Errorf("azure list %q: %w", prefix, cleanErr(err))
 		}
 		if page.Segment == nil {
 			continue
@@ -90,6 +109,7 @@ func (a *azureStore) List(ctx context.Context, prefix string) ([]Object, error) 
 // azureGetErr marks a missing blob as ErrNotFound. A missing container
 // (ContainerNotFound) is a configuration error and stays one.
 func azureGetErr(err error) error {
+	err = cleanErr(err)
 	if bloberror.HasCode(err, bloberror.BlobNotFound) {
 		return notFound(err)
 	}
@@ -104,7 +124,7 @@ func (a *azureStore) Get(ctx context.Context, key string) ([]byte, string, error
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, "", fmt.Errorf("azure read %q: %w", key, err)
+		return nil, "", fmt.Errorf("azure read %q: %w", key, cleanErr(err))
 	}
 	ct := ""
 	if resp.ContentType != nil {
@@ -140,7 +160,7 @@ func (a *azureStore) PutStream(ctx context.Context, key string, body io.Reader, 
 		opts.CPKScopeInfo = &blob.CPKScopeInfo{EncryptionScope: &scope}
 	}
 	if _, err := a.client.UploadStream(ctx, a.container, key, body, opts); err != nil {
-		return fmt.Errorf("azure put-stream %q: %w", key, err)
+		return fmt.Errorf("azure put-stream %q: %w", key, cleanErr(err))
 	}
 	return nil
 }
@@ -158,7 +178,7 @@ func (a *azureStore) Put(ctx context.Context, key string, body []byte, contentTy
 		opts.CPKScopeInfo = &blob.CPKScopeInfo{EncryptionScope: &scope}
 	}
 	if _, err := a.client.UploadBuffer(ctx, a.container, key, body, opts); err != nil {
-		return fmt.Errorf("azure put %q: %w", key, err)
+		return fmt.Errorf("azure put %q: %w", key, cleanErr(err))
 	}
 	return nil
 }
@@ -185,7 +205,7 @@ func (a *azureStore) Stat(ctx context.Context, key string) (Object, error) {
 
 func (a *azureStore) Delete(ctx context.Context, key string) error {
 	if _, err := a.client.DeleteBlob(ctx, a.container, key, nil); err != nil {
-		return fmt.Errorf("azure delete %q: %w", key, err)
+		return fmt.Errorf("azure delete %q: %w", key, cleanErr(err))
 	}
 	return nil
 }
@@ -249,6 +269,7 @@ func azureIfMatch(version string) *blob.AccessConditions {
 // azureCondErr marks the answers to a conditional request: ConditionNotMet is
 // a changed blob, BlobNotFound a missing one.
 func azureCondErr(err error) error {
+	err = cleanErr(err)
 	if bloberror.HasCode(err, bloberror.ConditionNotMet) {
 		return versionChanged(err)
 	}
