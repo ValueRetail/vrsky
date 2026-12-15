@@ -190,6 +190,7 @@ func (v *Validator) ValidateNodeConfigs(conn *Connection) error {
 			errors = append(errors, validateTransformNodeConfig(node)...)
 		}
 	}
+	errors = append(errors, validateOneSource(conn.Nodes)...)
 	errors = append(errors, validateOneVendorNode(conn.Nodes)...)
 	errors = append(errors, validateVendorBranches(conn)...)
 

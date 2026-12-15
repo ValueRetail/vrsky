@@ -2111,15 +2111,11 @@ Last updated 2026-10-28.
     (`src/cmd/bifrost-catalogue-producer/report_stub_test.go`). #968's test
     works around it. Number the ids by seq, or take a prefix. Found in #968.
 
-275. **With two sources in a pipeline, every node fed by a source takes both
-    sources' copies.** A source leaves `_last_processed_by` empty, so the route
-    rule (`src/pkg/noderoute`) can't tell one source's copy from another's:
-    with `c1 → p1` and `c2 → conv → p2`, p1 also writes c2's raw messages,
-    and conv converts c1's. Older than #967, which kept the rule as it is
-    for sources and counts two sources straight into a node as one branch.
-    A fix would have sources stamp their own node id (or the envelope carry
-    it) and the rule match it; check what the consumers and the SDK set
-    first. Found in #967. Filed as #973.
+275. ~~**With two sources in a pipeline, every node fed by a source takes both
+    sources' copies.**~~ (#973, done: a pipeline has one source. A second one
+    is refused at start and in the builder, since production could never start
+    such a pipeline. Telling two sources apart in the routing was looked at
+    and not built; see `plans/issue-973-two-sources.md`.)
 
 276. **`ensure` drops the error of a stream update without a log line.**
     `EnsureStreams` updates `VRSKY_DATA` or `VRSKY_DLQ` when their config
@@ -2172,21 +2168,15 @@ Last updated 2026-10-28.
 
 305. **The tenant bridge loses copies that went through a converter or filter
     in the shared pipeline.** `handleSourceMessage`
-    (`src/cmd/tenant-consumer/bridge.go`) copies the other workspace's
-    metadata as it is, `_last_processed_by` included. In the receiving
-    pipeline a node fed by the tenant source takes only copies where that is
-    empty, so the converted copy is acked unsent and only the raw one gets
-    through. Drop the routing keys when bridging, and decide which of the
-    source pipeline's copies a bridge should carry: all of them would give the
-    raw and the converted one. Found in #973.
+    (`src/cmd/tenant-consumer/bridge.go`) copies the source envelope's
+    metadata as it is, `_last_processed_by` included, so in the receiving
+    pipeline a node fed by the tenant source acks such a copy unsent. Found in
+    #973. Filed as #984.
 
-306. **A tenant bridge can start another workspace's stopped pipeline.** With
-    no cached payload, `triggerSourcePipeline`
-    (`src/cmd/tenant-consumer/bridge.go`) publishes a start command for the
-    shared pipeline. The source services start it without looking at its
-    status, so it skips the plan check, the node checks and the graph check in
-    `StartConnection`, and a pipeline its owner stopped runs again. Read from
-    the code, not reproduced. Found in #973.
+306. **Tenant bridge: a re-run request ignores whether the owner stopped the
+    pipeline.** `triggerSourcePipeline` (`src/cmd/tenant-consumer/bridge.go`)
+    doesn't go through the management API's start path. Read from the code,
+    not reproduced. Found in #973. Filed as #985.
 
 ## Human
 

@@ -1,9 +1,52 @@
 # #973: two sources in one pipeline
 
-Status: **stopped before building, needs a decision.** The issue asks for
-routing that tells two sources apart. The code says a pipeline with two
-sources can't be started in production at all, so the first question is
-whether VRSky should support the shape. Options at the bottom.
+The issue asked for routing that tells two sources apart. The code says a
+pipeline with two sources could never be started in production, so the first
+question was whether VRSky should support the shape at all.
+
+## Decision (2026-12-15)
+
+**A pipeline has one source.** A second one is refused at start and in the
+builder, with a reason that names the sources. Production has never been able
+to start such a pipeline, so nothing that works there is taken away, and full
+support is about 20 packages of work (option B below) for a shape nobody has
+asked for. The issue's stamping criteria are replaced by the ones here.
+
+### Acceptance criteria
+
+1. Starting a pipeline with more than one source node answers 400
+   `NodeConfigError` with one reason that names them, with the orchestrator on
+   or off, and writes nothing.
+2. Saving works as before. A connection that is already running is not
+   touched; only its next start is refused.
+3. The builder refuses the same on Deploy, before it stops a running
+   connection, in the same words.
+4. The docs say one source per pipeline, and #967's "two sources are fine" is
+   corrected.
+
+### What it does, case by case
+
+- **An unconnected second source counts.** Its service would still publish,
+  and the nodes fed by the other source would take the copies. `ValidateDAG`
+  refuses to *save* one ("isolated", "orphaned"), as before. At start and in
+  the builder there is one reason: the count. The builder leaves the inputs
+  out of its "not connected" and "orphaned" lines when there are several, so
+  it doesn't say "connect it" and "remove it" at once.
+- **`direct` next to another source** is refused at start like any other. It
+  needs no start, though: once saved, the workers process what its publisher
+  sends. `docs/connectors/direct.md` says so.
+- **An arrow into an input** (`b → a → p`) was the one shape the orchestrator
+  let through. Only the API can save it. It is now refused.
+- **Billing reactivation** calls the orchestrator directly, not this check. In
+  production a two-source pipeline stays stopped, as before. Without the
+  orchestrator it resumes. #978 adds that gap to the backlog as 285.
+- **The tenant bridge's re-run request** doesn't use the start path: #985.
+- **Workers starting up** restore what the row says is running, two sources or
+  not.
+- The server quotes the ids (`'a', 'b'`), one of the formats #982's
+  `refusalReasons.ts` already turns into names. I ran that file on this text;
+  it needs no change. "Source nodes" and "inputs" differ because the builder
+  calls them inputs everywhere.
 
 ## 1. Can a two-source pipeline exist today?
 
@@ -88,6 +131,9 @@ Run on a throwaway Postgres 18 with nodes that were JSON null, SQL null, an
 object, a number, an empty array and an array holding a null: no error, and
 only the two-source rows came back. Not run against production.
 
+Sections 2 to 5 are what support for two sources would take. None of it was
+built.
+
 ## 2. Where would a source stamp?
 
 Every SDK source publishes through one closure, `publish` in `RunConsumer`
@@ -144,32 +190,31 @@ record being written once per branch, and two sources carry different records.
 `Merges` should go on counting them as one place, though the route would hold
 two values. If two sources are refused, the question goes away.
 
-## The choice
+## The options
 
-**A. Refuse two sources, clearly (recommended).** `ValidateNodeConfigs`
-answers 400 `NodeConfigError`: "the pipeline has 2 sources (a, b); it can have
-one. Give each source a pipeline of its own". The builder says the same on
-Deploy. Saving stays allowed, as with the vendor rules. The docs say one
-source per pipeline.
+**A. Refuse two sources, clearly. Chosen.** A new file in
+`src/pkg/managementapi` with one call from `nodeconfig.go`,
+`ui/src/utils/validation.ts`, and the docs. No routing, SDK or worker change.
+It doesn't stop a `direct` source beside another one or a pipeline that is
+already running; the query above finds those.
 
-- Production loses nothing: these pipelines already fail there, with a worse
-  message. Compose stops starting them, which is where the mixing happens.
-- Touches `src/pkg/managementapi` (a new file plus one line in
-  `nodeconfig.go`, which #978 also edits), `ui/src/utils/validation.ts`, and
-  the docs. No routing, SDK or worker change.
-- The vitest case `allows multiple consumers` states the opposite and has to
-  change. `TestValidateDAG_AllowMultipleConsumers` stays, since save does.
-- Does not stop a `direct` source beside another one, nor a pipeline that is
-  already running. Run the query first.
+**B. Support two sources. Rejected.** The stamp and rule in sections 2 to 5,
+plus what they need to be true in production: an execution order that starts
+from every source, a node id in 12 more connectors, either serving several
+nodes of one kind or refusing them, and one status for two services. Roughly
+20 packages, with `pkg/sdk`, `pkg/noderoute` and `pkg/orchestrator` among
+them, for something production has never had. If someone asks for it, sections
+2 to 5 are the starting point and A is the refusal to lift.
 
-**B. Support two sources.** Section 3's stamp and rule, plus what it needs to
-be true in production: an execution order that starts from every source,
-a node id in 12 more connectors, either serving several nodes of one kind or
-refusing them, and one status for two services. This ships a feature
-production has never had. Roughly 20 packages, with `pkg/sdk`,
-`pkg/noderoute` and `pkg/orchestrator` among them.
+**C. The stamp alone, as the issue read. Rejected.** It fixes docker-compose
+only. In production nothing changes, because the pipeline still doesn't start.
 
-**C. The stamp alone, as the issue reads.** Fixes compose only. In production
-nothing changes, because the pipeline still doesn't start. Not recommended.
+## How it is verified
 
-B can still follow A if someone asks for it; A is the refusal to lift.
+- `TestStartConnection_OneSource`: eleven shapes through the real start
+  handler, each with the real orchestrator and without it.
+  `TestStartConnection_RunningWithTwoSourcesIsLeftAlone`.
+- vitest: the builder's reasons for nine shapes, a vendor output with two
+  inputs, and the builder page sending nothing on Deploy.
+- Mutations: the check removed from `ValidateNodeConfigs`, and the rule
+  removed from `validation.ts`.

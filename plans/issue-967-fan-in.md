@@ -79,6 +79,12 @@ so that is one place. A pipeline with two sources feeding one Visma node
 works today and keeps working. (With two sources, every node fed by a source
 takes both sources' copies; that is older than this issue, see backlog.)
 
+> Correction, 2026-12-15 (#973): "works today" was wrong for production. The
+> orchestrator's graph check never let a pipeline with two sources start, so
+> only docker-compose ran one. Since #973 a second source is refused at start
+> and in the builder. The rule here still counts two sources as one place,
+> which matters only for a pipeline that was already running.
+
 ### Considered and not chosen
 
 - (a) for everything: re-opens the vendor double write.
