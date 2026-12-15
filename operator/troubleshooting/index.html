@@ -3326,7 +3326,11 @@ worker killed after delivering but before acking leaves the same entry.</p>
   <code>connection_id</code>, <code>durable</code>, <code>stream_seq</code>, <code>last_error</code> (why the delivery
   failed) and <code>error</code> (why the DLQ copy failed).</li>
 <li><code>vrsky_dlq_publish_failed_total{pipeline_id, worker}</code> goes up, once per
-  message. No alert is wired to it yet.</li>
+  message, and the <code>DLQCopyFailed</code> alert fires (it names the pipeline and the
+  worker, and points here). It fires for 30 minutes after the increase, or
+  after the series first appears with a value above 0, and then resolves
+  whether or not the message has been recovered: this section and the log
+  line are the record of what is left to do.</li>
 <li>The message is not retried again: NATS never delivers a message to the
   same worker more than six times. Usually it is not in the DLQ view
   either (but see below).</li>

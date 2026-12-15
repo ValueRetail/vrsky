@@ -2741,6 +2741,12 @@ logs (JSON → Loki). All three are provisioned in Grafana
 <li><code>vrsky_messages_dropped_total{connector,reason}</code> — messages acked without
   being delivered and not kept: <code>reason</code> is <code>permanent</code> (<code>sdk.Permanent</code>) or
   <code>unparseable_envelope</code>. No alert yet; a dropped message has no replay</li>
+<li><code>vrsky_dlq_publish_failed_total{pipeline_id,worker}</code> — messages whose last
+  delivery failed and whose copy to the DLQ failed too (the sixth delivery);
+  they stay only in <code>VRSKY_DATA</code>. <code>connector</code> is added by the PodMonitor.
+  <code>DLQCopyFailed</code> fires on any increase, and on a new series already above
+  0; recovery is in
+  <a href="../troubleshooting/#a-message-that-could-not-be-dead-lettered">troubleshooting</a></li>
 <li><code>vrsky_message_processing_seconds</code> — processing latency histogram</li>
 <li><code>vrsky_retailhero_report_conflicts_total{connector,exported_connector}</code> —
   409 answers Retailhero gave to Bifrost catalogue reports (a lost or

@@ -2870,6 +2870,12 @@ reachable by port-forward only.</p>
 <td>platform</td>
 </tr>
 <tr>
+<td><code>DLQCopyFailed</code></td>
+<td>a message's last delivery failed and its DLQ copy failed too, so it is only in <code>VRSKY_DATA</code> and needs recovering by hand; fires for 30 min after the increase</td>
+<td>warning</td>
+<td>platform</td>
+</tr>
+<tr>
 <td><code>PipelineDown</code></td>
 <td>a polled source that published in the previous 6 h publishes nothing for 1 h, and its counter was scraped for that whole hour, so a start after <code>az aks stop</code> does not page (webhook and queue sources are exempt)</td>
 <td>critical</td>
