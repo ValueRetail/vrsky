@@ -200,11 +200,52 @@ reads the digest every container actually runs
 `:latest` (`drift.sh`), and when anything differs dispatches Catch up
 itself, with the fleet restart only when a connector drifted. A core
 service (management-api, ui, data-filter, data-converter, alert-responder)
-with no running pod counts as drift too and shows as `not-running` in the
-summary. The run's summary lists the drifted services; a clean run says
-"production is at main". It writes nothing else. GitHub pauses scheduled
-workflows after sixty days without a commit, which this repository has
-never gone.
+with no running pod shows as `not-running` in the summary (see *A core
+service is not running* below). The run's summary lists the drifted
+services; a clean run says "production is at main". It writes nothing
+else. GitHub pauses scheduled workflows after sixty days without a commit,
+which this repository has never gone.
+
+### A core service is not running
+
+When a core service has no running pod, the check looks again five
+minutes later. If it is still missing, the run goes **red** with *Core
+service not running* and the CI failure alert opens its issue. Every red
+run adds a comment there until the pod runs; a run while the cluster is
+parked is green and closes it.
+
+The same run also dispatches Catch up (connectors only when a connector
+drifted), but only if no Catch up has started in the last six hours.
+Catch up fixes two of the common causes by itself: pods still pulling
+their images after a start (the node has an ephemeral OS disk, so every
+image is pulled again after `az aks start`), and a stale `acr-pull` copy
+in `vrsky-ui` after the registry password rotated (#497), which leaves the
+ui in `ImagePullBackOff`. If that Catch up didn't help, the check stays
+red without dispatching again until six hours have passed. Digest drift in
+the same run is dispatched as always. If a build started on main during
+the five minutes, nothing is dispatched: that build's deploy rolls main.
+
+To see why the pod isn't running, read-only, from a laptop with `az`
+signed in (the API server doesn't accept other addresses, see
+[How the job reaches Azure](#how-the-job-reaches-azure)):
+
+```bash
+infrastructure/azure/in-cluster.sh infrastructure/azure "kubectl get pods -n vrsky-platform -o wide"   # vrsky-ui for the ui
+infrastructure/azure/in-cluster.sh infrastructure/azure "kubectl describe pod -n vrsky-platform <pod>" # Events
+infrastructure/azure/in-cluster.sh infrastructure/azure "kubectl describe nodes"                       # Allocated resources
+infrastructure/azure/in-cluster.sh infrastructure/azure "kubectl top nodes"
+```
+
+- `FailedScheduling` with `Insufficient cpu` (or memory): the requests on
+  the node add up to more than it has. Lower a request, scale something
+  down or add capacity. Catch up can't fix this.
+- `ImagePullBackOff` with `401` or `unauthorized`: the `acr-pull` copy is
+  stale. Catch up refreshes it before it rolls anything; run it by hand
+  if the check's own dispatch was more than six hours ago or didn't run.
+- `ImagePullBackOff` on a digest the registry no longer has: Catch up rolls
+  the service to the current `:latest`.
+- Pulling, or `ContainerCreating`, shortly after a start: wait for the next
+  run.
 
 ## Rolling back
 
