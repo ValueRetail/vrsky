@@ -5,6 +5,7 @@ import { useConnectionsStore } from '../store/connectionsStore'
 import { connectionService } from '../services/connectionService'
 import type { Connection } from '../types/models'
 import { isAPIError, getErrorMessage } from '../utils/errors'
+import { refusalMessage } from '../utils/refusalReasons'
 import { useMetrics } from '../hooks/useMetrics'
 import { MetricsCard } from '../components/MetricsDisplay/MetricsCard'
 import { MetricsChart } from '../components/MetricsDisplay/MetricsChart'
@@ -72,7 +73,7 @@ export default function ConnectionDetail() {
         message: 'Connection started',
       })
     } catch (error) {
-      const message = isAPIError(error) ? getErrorMessage(error) : 'Failed to start connection'
+      const message = isAPIError(error) ? refusalMessage(error) : 'Failed to start connection'
       addNotification({
         type: 'error',
         title: 'Error',
@@ -125,7 +126,7 @@ export default function ConnectionDetail() {
       addNotification({ type: 'success', title: 'Cloned', message: `"${newConnection.name}" created` })
       navigate(`/connections/${newConnection.id}`)
     } catch (error) {
-      const message = isAPIError(error) ? getErrorMessage(error) : 'Failed to clone connection'
+      const message = isAPIError(error) ? refusalMessage(error) : 'Failed to clone connection'
       addNotification({ type: 'error', title: 'Error', message })
     } finally {
       setActionLoading(false)

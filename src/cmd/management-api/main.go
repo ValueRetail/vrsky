@@ -295,6 +295,9 @@ func setupServer(config *Config, db *sql.DB, nc *nats.Conn, logger *log.Logger, 
 	// Initialize repository and validator
 	repo := managementapi.NewPostgresRepository(db)
 	validator := managementapi.NewValidator()
+	// Webhook client certificates (#839): off until the mTLS edge is rolled
+	// out, so a webhook source with a client CA is refused on save and start.
+	validator.SetWebhookMTLS(managementapi.WebhookMTLSFromEnv(slog.Default()))
 	publisher := managementapi.NewNATSPublisher(nc, logger)
 
 	// Initialize handler and register REST routes

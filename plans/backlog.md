@@ -2046,7 +2046,7 @@ Last updated 2026-10-28.
     writes to one. Either fan out like the others (joining errors, as #825
     did) or refuse a second node at start. Found in #827. Now issue #945.
 
-269. **The builder hides why a start was refused.** `startDeployed`
+269. ~~**The builder hides why a start was refused.**~~ (#964) `startDeployed`
     (`ui/src/services/deployPipeline.ts`) reports a refused start with
     `getErrorMessage`, which is the API's top-level `message`. For a
     `NodeConfigError` that is "pipeline is not fully configured"; the actual
@@ -2159,6 +2159,16 @@ Last updated 2026-10-28.
     unrecovered. A gauge or a stream-side check (messages in `VRSKY_DATA`
     with no DLQ copy) would need a design decision. Found in #833.
 
+285. **Reactivating a plan skips some start checks, and nobody is told what
+    stayed stopped.** `resumeBillingStoppedPipelines`
+    (`src/pkg/managementapi/billing_handler.go`) doesn't run
+    `ValidateNodeConfigs`. In production the orchestrator's `StartPipeline`
+    runs `ValidateDAG`, so what a save refuses stays stopped (a webhook
+    client CA while mTLS is off, #839), but the reason only goes to the API
+    log. What only `ValidateNodeConfigs` refuses, such as two vendor
+    destinations (#945), comes back as "running". Run the check there too,
+    and store the reason on a pipeline that stays stopped. Found in #839.
+
 289. **`RetailheroReportConflict` can fire again for an old 409 after a failed
     scrape.** Its second branch uses a bare `offset 30m`; a failed scrape
     marks the series stale, so 30 minutes later it looks new. `DLQCopyFailed`
@@ -2227,9 +2237,11 @@ Last updated 2026-10-28.
    2026-11-03 for #733: `$orderby=lastModifiedDateTime asc` keeps its order
    across 40 server pages with no duplicates, at about the same cost)
 13. **Roll out inbound webhook mTLS at the edge** (#454). DNS record for
-   `mtls.vrsky.valueretail.no`, the cert-manager resources, the CA bundle
-   Secret, the Ingress, and the curl checks, in that order:
-   `docs/operator/webhook-mtls.md`. Also say whether the cluster enforces
+   `mtls.vrsky.valueretail.no`, the cert-manager resources, the Ingress,
+   the CA bundle Secret, `WEBHOOK_MTLS_ENABLED=true` on the management API
+   (off until then, so a webhook client CA is refused, #839), and the curl
+   checks, in that order: `docs/operator/webhook-mtls.md`. Parked until a
+   tenant needs inbound mTLS (decided 2026-11-10). Also say whether the cluster enforces
    NetworkPolicy (`az aks show --query networkProfile.networkPolicy`),
    which decides whether the optional policy there does anything.
 14. ~~**Add `WORKER_AUX_TOKEN` to the running management API, once**~~
@@ -2243,3 +2255,15 @@ Last updated 2026-10-28.
     #912). Options: hand the workspace to another owner, refuse like the
     last-owner guard does, or keep deleting with a clearer warning. Once
     decided, an agent can build it. Now issue #920.
+
+295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
+    catches a failed `/start` and moves on ("best-effort"), so a template
+    that the API refuses to start (`NodeConfigError`) lands the user on the
+    canvas with a stopped pipeline and no reason. Show `refusalMessage`
+    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
+    in #964.
+296. **Saved nodes have no names to show in a refusal.** On the connection
+    list and detail pages a refused start names nodes by id, since a saved
+    node carries no label (the canvas label is not sent). Send the label in
+    the node config, or look the name up from the type, so those pages can
+    use `refusalMessage`'s node names too. Found in #964.

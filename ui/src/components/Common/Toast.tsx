@@ -29,7 +29,7 @@ function NotificationItem({ notification, onClose }: { notification: Notificatio
   }
 
   return (
-    <div className={`border rounded-xl p-4 flex items-start gap-3 shadow-lg backdrop-blur-sm animate-slide-in-up transition-all duration-base ${bgColors[notification.type]} ${textColors[notification.type]}`}>
+    <div className={`pointer-events-auto border rounded-xl p-4 flex items-start gap-3 shadow-lg backdrop-blur-sm animate-slide-in-up transition-all duration-base ${bgColors[notification.type]} ${textColors[notification.type]}`}>
       <div className={`flex-shrink-0 mt-0.5 text-lg ${iconColors[notification.type]}`}>
         {notification.type === 'success' && '✓'}
         {notification.type === 'error' && '✕'}
@@ -37,9 +37,9 @@ function NotificationItem({ notification, onClose }: { notification: Notificatio
         {notification.type === 'info' && 'ℹ'}
       </div>
 
-      <div className="flex-1 min-w-0">
+      <div className="flex-1 min-w-0 max-h-60 overflow-y-auto">
         <h3 className="font-semibold text-sm">{notification.title}</h3>
-        <p className="text-sm opacity-90 mt-0.5">{notification.message}</p>
+        <p className="text-sm opacity-90 mt-0.5 whitespace-pre-line">{notification.message}</p>
       </div>
 
       <button
@@ -57,7 +57,7 @@ export default function Toast() {
   const { notifications, removeNotification } = useUIStore()
 
   return (
-    <div className="fixed top-4 right-4 z-40 space-y-2 max-w-md">
+    <div className="fixed top-4 right-4 z-40 space-y-2 max-w-md max-h-[calc(100vh-2rem)] overflow-y-auto pointer-events-none">
       {notifications.map((notification) => (
         <NotificationItem
           key={notification.id}

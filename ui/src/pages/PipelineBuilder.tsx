@@ -19,6 +19,7 @@ import { useAuthStore } from '../store/authStore'
 import { useCanvasPersistence } from '../hooks/useCanvasPersistence'
 import { useEditConnectionLoad } from '../hooks/useEditConnectionLoad'
 import TenantSelector from '../components/Tenants/TenantSelector'
+import { refusalMessage } from '../utils/refusalReasons'
 import { getNodeLabel, renumberNodesAfterDeletion } from '../utils/nodeNumbering'
 import { config } from '../config/env'
 import { subscribeWorkerEvents, type EventWorker } from '../services/workerEvents'
@@ -489,6 +490,8 @@ export default function PipelineBuilder() {
     }
 
     const plan = deployPlan(activeCanvas ?? { name: '' }, asNew, new Date())
+    // Node id -> the name on the canvas, for the reasons the API gives (#964).
+    const canvasNodeNames = Object.fromEntries(nodes.map(n => [n.id, n.data?.label ?? '']))
     let payload
     try {
       payload = await buildConnectionPayload(plan.identity)
@@ -539,7 +542,7 @@ export default function PipelineBuilder() {
 
       // Step 1: Auto-start the pipeline. A failed start leaves it saved but
       // not running; say so rather than reporting a deploy that never ran (#580).
-      const start = await startDeployed(apiClient, connectionId)
+      const start = await startDeployed(apiClient, connectionId, canvasNodeNames)
 
       // Step 3: Extract file path from producer node config for notification
       const producerNode = nodes.find(n => n.type === 'output')
@@ -678,7 +681,8 @@ export default function PipelineBuilder() {
       // apiClient now rejects with VRSkyAPIError (extends Error), so the
       // server's `message` field (e.g. "integration count quota reached")
       // flows through naturally.
-      const errorMsg = error instanceof Error ? error.message : 'Unknown error'
+      // A refused save lists its reasons (#964), with node names for ids.
+      const errorMsg = error instanceof Error ? refusalMessage(error, canvasNodeNames) : 'Unknown error'
       showErrorNotification('Deployment failed', errorMsg)
       console.error('Deploy error:', error)
     } finally {

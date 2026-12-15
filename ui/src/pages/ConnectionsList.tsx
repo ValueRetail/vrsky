@@ -5,6 +5,7 @@ import { useUIStore } from '../store/uiStore'
 import { useAuthStore } from '../store/authStore'
 import { useConnectionsStore } from '../store/connectionsStore'
 import { isAPIError, getErrorMessage } from '../utils/errors'
+import { refusalMessage } from '../utils/refusalReasons'
 import type { Connection, ConnectionStatus } from '../types/models'
 
 type StatusFilter = 'all' | ConnectionStatus
@@ -169,7 +170,7 @@ export default function ConnectionsList() {
       setConnections(prev => prev.map(c => c.id === connection.id ? { ...c, status: (updated?.status ?? 'running') as ConnectionStatus } : c))
       void refreshSummary()
     } catch (error) {
-      const message = isAPIError(error) ? getErrorMessage(error) : 'Failed to start connection'
+      const message = isAPIError(error) ? refusalMessage(error) : 'Failed to start connection'
       addNotification({ type: 'error', title: 'Error', message })
     } finally {
       setActionLoading(false)
