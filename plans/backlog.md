@@ -2170,6 +2170,21 @@ Last updated 2026-10-28.
     its DLQ retry can't help here: the message is not in the DLQ. Add a note
     that points to the recovery section. Found in the #977 review.
 
+310. **The Azure queue client's errors still hold the SAS token in the server
+    log.** Event mode's queue source (`src/cmd/cloud-storage-consumer/events_azure.go`)
+    takes the same connection string as the store, and `service.go` logs its
+    open, receive and ack errors as they come, request query included. No
+    tenant sees them. `pkg/objectstore`'s `cleanErr` does what is needed:
+    export it and use it there, with a test like
+    `TestAzureErrors_TransportHidesSAS`. Found in #872.
+
+311. **A Google Cloud Storage call to an endpoint that does not answer keeps
+    retrying until its context ends.** List and Get against a closed port had
+    returned nothing after 60 s, so a poll cycle hangs without a log line while
+    the network is down. S3 and Azure give up after three or four attempts.
+    Bound it with the client's retry options or a context per call. Found in
+    #872.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource
