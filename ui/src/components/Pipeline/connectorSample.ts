@@ -52,6 +52,25 @@ export async function testDraftConnection(
   }
 }
 
+/**
+ * databaseSettings is how a database node signs in, as the connector's editor
+ * endpoints take it. Every database call uses it, so none leaves a setting
+ * out: a saved node has password_secret_id and no password, and the connector
+ * looks the password up (#887); sslmode has no field in the editor, but a node
+ * that sets it must be tested the way it runs.
+ */
+export function databaseSettings(db: Record<string, unknown>): Record<string, unknown> {
+  return {
+    host: db.host,
+    port: db.port || 5432,
+    user: db.user,
+    password: db.password,
+    password_secret_id: db.password_secret_id,
+    database: db.database,
+    sslmode: db.sslmode,
+  }
+}
+
 /** The converter's Test Transform: mappings and output settings run on sample data. */
 export async function previewConversion(body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const resp = await apiClient.post('/api/v1/converter-preview', body)

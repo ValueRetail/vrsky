@@ -653,8 +653,9 @@ Connection, sample data, schema discovery, the converter's Test Transform.
 The connectors serve these on their auxiliary port (`/test-connection/`,
 `/sample-data/`, `/schema/`). Those handlers dial the host the body names,
 with the credentials in the body, and several resolve stored secrets for the
-`tenant_id` in the body. The ports are ClusterIP Services on no Ingress, so
-the internet cannot reach them, but every pod in the cluster can.
+`tenant_id` in the body, the database connectors' among them (#887). The
+ports are ClusterIP Services on no Ingress, so the internet cannot reach
+them, but every pod in the cluster can.
 
 - The browser calls the management API (`POST /api/v1/connections/test`,
   `/api/v1/connector-sample/{source}`, `/api/v1/schema-discovery/{source}`,
@@ -663,6 +664,12 @@ the internet cannot reach them, but every pod in the cluster can.
 - The API sets `tenant_id` from the session on every body it forwards,
   replacing whatever the draft sent, so a draft cannot have a connector
   resolve another workspace's secret.
+- A stored secret is resolved with the same list and rules as when the
+  pipeline runs ("Where a secret may be referenced" above), and goes to the
+  host in the draft, as it does when a node with that host is started (#869).
+  The database connectors refuse a reference in a body without a
+  `tenant_id`, and answer the same for an unknown id and another
+  workspace's, without dialling anything.
 - The API applies the URL rules a start applies (`pkg/safeurl`,
   `pkg/connectorurl`) before the connector is called. The connectors check
   again at dial time. The rules read a setting in any case

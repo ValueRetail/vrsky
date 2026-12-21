@@ -245,7 +245,7 @@ func (p *dbProducer) Configure(ctx context.Context, res *sdk.Resources) error {
 	// auxiliary HTTP port (WORKER_HTTP_PORT, 9500 in compose) via the
 	// custom-handler hook — the UI uses both.
 	p.RegisterHTTPHandler("/events/", p.eventsHandler())
-	p.RegisterInternalHTTPHandler("/test-connection/", testConnectionHandler())
+	p.RegisterInternalHTTPHandler("/test-connection/", withStoredPassword(p.db, testConnectionHandler()))
 
 	// Evict a connection's cached target pools on redeploy (#141).
 	p.nc = res.NATS

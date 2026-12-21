@@ -5,7 +5,7 @@
 import { useState } from 'react'
 import SecretInput from './SecretInput'
 import { StyledInput, StyledSelect } from './StyledFields'
-import { testDraftConnection } from './connectorSample'
+import { databaseSettings, testDraftConnection } from './connectorSample'
 
 export function DatabaseConsumerConfig({
   config,
@@ -23,7 +23,6 @@ export function DatabaseConsumerConfig({
   const host = (dbConfig.host as string) || ''
   const port = (dbConfig.port as number) || 5432
   const user = (dbConfig.user as string) || ''
-  const password = (dbConfig.password as string) || ''
   const database = (dbConfig.database as string) || ''
   const table = (dbConfig.table as string) || ''
   const query = (dbConfig.query as string) || ''
@@ -40,7 +39,7 @@ export function DatabaseConsumerConfig({
   const testConnection = async () => {
     setTesting(true)
     setTestStatus(null)
-    const data = await testDraftConnection({ type: 'database', database: { host, port, user, password, database, table } }, 'consumer')
+    const data = await testDraftConnection({ type: 'database', database: { ...databaseSettings(dbConfig), table } }, 'consumer')
     setTestStatus(data as { ok?: boolean; error?: string; tables?: string[] })
     setTesting(false)
   }
@@ -188,7 +187,6 @@ export function DatabaseProducerConfig({
   const host = (dbConfig.host as string) || ''
   const port = (dbConfig.port as number) || 5432
   const user = (dbConfig.user as string) || ''
-  const password = (dbConfig.password as string) || ''
   const database = (dbConfig.database as string) || ''
   const table = (dbConfig.table as string) || ''
   const mode = (dbConfig.mode as string) || 'create_insert'
@@ -204,7 +202,7 @@ export function DatabaseProducerConfig({
   const testConnection = async () => {
     setTesting(true)
     setTestStatus(null)
-    const data = await testDraftConnection({ type: 'database', database: { host, port, user, password, database } }, 'producer')
+    const data = await testDraftConnection({ type: 'database', database: databaseSettings(dbConfig) }, 'producer')
     setTestStatus(data as { ok?: boolean; error?: string; tables?: string[] })
     setTesting(false)
   }
