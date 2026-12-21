@@ -2023,10 +2023,54 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#notes" class="md-nav__link">
+  <a href="#what-a-tenant-source-receives" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Notes
+        What a tenant source receives
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#field-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Field rules
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#revoking-and-changing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Revoking and changing
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#test-data-in-the-editor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test data in the editor
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        API
       
     </span>
   </a>
@@ -2568,10 +2612,54 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#notes" class="md-nav__link">
+  <a href="#what-a-tenant-source-receives" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Notes
+        What a tenant source receives
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#field-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Field rules
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#revoking-and-changing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Revoking and changing
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#test-data-in-the-editor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test data in the editor
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        API
       
     </span>
   </a>
@@ -2596,42 +2684,100 @@
 
 
 <h1 id="tenant-to-tenant-sharing">Tenant-to-tenant sharing<a class="headerlink" href="#tenant-to-tenant-sharing" title="Permanent link">&para;</a></h1>
-<p>The tenant connector (consumer <code>type: tenant</code>) lets one workspace consume the
-output of a pipeline owned by another workspace. Instead of exporting data
-through an external broker or bucket, two tenants establish a direct, approved
-bridge inside VRSky.</p>
+<p>The tenant connector (consumer <code>type: tenant</code>) lets one workspace receive the
+data of a pipeline owned by another workspace, without an external broker or
+bucket in between. What it may receive is decided by a data connection the
+owning workspace has approved.</p>
 <h2 id="how-it-works">How it works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
-<p>Sharing is governed by the <strong>Data Connections</strong> / connection-requests flow
-rather than by node config alone:</p>
 <ol>
-<li><strong>Request.</strong> The consuming tenant sends a connection request to the
-   producing tenant (<code>POST /api/v1/tenants/{id}/connection-requests</code>).</li>
-<li><strong>Approve.</strong> The producing tenant reviews and approves the request. This
-   establishes a data connection between the two workspaces.</li>
-<li><strong>Bridge.</strong> Once approved, a consumer node of <code>type: tenant</code> in the
-   receiving workspace's pipeline receives the shared output. The link is
-   surfaced under <strong>Data Connections</strong> (<code>/data-connections</code>) on both sides.</li>
+<li><strong>Request.</strong> The receiving workspace sends a connection request to the
+   sharing workspace (<code>POST /api/v1/tenants/{id}/connection-requests</code>).</li>
+<li><strong>Approve.</strong> The sharing workspace approves it and selects which of its
+   pipelines to share. It can also set field rules.</li>
+<li><strong>Receive.</strong> A tenant source in the receiving workspace's pipeline gets the
+   shared data. Both sides see the link under <strong>Settings → Data connections</strong>.</li>
 </ol>
-<p>Because the request → approve → bridge handshake carries the binding details,
-the node config itself is minimal:</p>
+<p>The node config names the data connection, the sharing workspace and the
+pipeline. The editor fills it in:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
-<span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tenant"</span>
+<span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tenant"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"tenant"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"connection_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;data connection id&gt;"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"source_tenant_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;sharing workspace id&gt;"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"source_connection_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;shared pipeline id&gt;"</span>
+<span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>The concrete source connection, scopes, and approval state are managed through
-the Data Connections UI and the connection-requests API, not by editing extra
-fields on the node.</p>
-<h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
+<h2 id="what-a-tenant-source-receives">What a tenant source receives<a class="headerlink" href="#what-a-tenant-source-receives" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Approval required.</strong> No data flows until the producing tenant approves the
-  request — there is no implicit cross-tenant access.</li>
-<li><strong>API reference.</strong> See the <strong>Data sharing</strong> API tag for the full
-  connection-requests and <code>/data-connections</code> endpoints
-  (<code>/api/v1/tenants/{id}/connection-requests</code>, <code>/data-connections</code>).</li>
-<li>Binding a specific shared pipeline to the consumer node is done via the
-  in-app pipeline editor (Property panel) together with the Data Connections
-  flow.</li>
+<li>Only the pipelines the data connection names. With one pipeline selected it
+  receives that one, if it is shared. With "All shared pipelines" it receives
+  the shared ones, each through a subscription of its own.</li>
+<li>A data connection that names no pipelines shares nothing.</li>
+<li>The direction counts. The workspace that sent the request receives, and only
+  when the permission is <strong>Receive</strong> or <strong>Both</strong>. With <strong>Send</strong> it can post data
+  to the other workspace's API and receives nothing.</li>
+<li>When the source starts it replays the last payload of each pipeline it
+  receives, under the same rules. A pipeline without one is asked to run.</li>
 </ul>
+<p>A pipeline that can't start under its data connection gets the status <code>error</code>
+and a reason in <code>last_error</code>.</p>
+<h2 id="field-rules">Field rules<a class="headerlink" href="#field-rules" title="Permanent link">&para;</a></h2>
+<p>The sharing workspace can list allowed and denied field names.</p>
+<table>
+<thead>
+<tr>
+<th>Rule</th>
+<th>Where it applies</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Allowed names</td>
+<td>the fields at the top level of each record</td>
+</tr>
+<tr>
+<td>Denied names</td>
+<td>every level, inside nested objects and lists too</td>
+</tr>
+<tr>
+<td>Names containing <code>password</code>, <code>secret</code>, <code>token</code>, <code>key</code>, <code>price</code>, <code>credential</code> or <code>private</code></td>
+<td>every level</td>
+</tr>
+</tbody>
+</table>
+<p>A record is the JSON object itself, or each object in a JSON array. Upper and
+lower case count as the same name.</p>
+<p>The last row applies to a tenant source only when the data connection has field
+rules. Approving a request adds those seven names to the denied list, so every
+data connection approved in VRSky has rules.</p>
+<p>Field rules only work on a JSON object or an array of JSON objects. Anything
+else (CSV, XML, a picture, a bare value) is not passed on when there are rules.
+The receiving pipeline gets an entry in its dead-letter queue with the reason,
+and no content. To share such data as JSON, convert it in the sharing
+workspace's source or a pipeline of its own first.</p>
+<p>Payloads too large to travel in the message are loaded from storage, filtered
+and passed on, up to 64 MiB, or <code>PAYLOAD_REHYDRATE_MAX_BYTES</code> when that is
+lower. A larger one ends in the receiving pipeline's dead-letter queue with the
+reason.</p>
+<h2 id="revoking-and-changing">Revoking and changing<a class="headerlink" href="#revoking-and-changing" title="Permanent link">&para;</a></h2>
+<p>Either side can revoke a data connection. Running pipelines that read through
+it are told to stop at once. A source also reads its data connection again
+every 10 seconds, and stops by itself when that is no longer active or its
+pipelines, field rules or permission have changed. So the longest it goes on is
+10 seconds, plus the message it is working on.</p>
+<p>A pipeline stopped this way has the status <code>stopped</code> and the reason in
+<code>last_error</code>. After a change, start it again to use the data connection as it is
+now.</p>
+<p>While the data connection can't be read (the database is away, say), messages
+wait. They are passed on when it can be read again.</p>
+<h2 id="test-data-in-the-editor">Test data in the editor<a class="headerlink" href="#test-data-in-the-editor" title="Permanent link">&para;</a></h2>
+<p>The sample the editor loads for a tenant source follows the same rules: it
+comes from a shared pipeline and has the field rules applied.</p>
+<h2 id="api">API<a class="headerlink" href="#api" title="Permanent link">&para;</a></h2>
+<p>See the <strong>Data sharing</strong> tag in the API reference for
+<code>/api/v1/tenants/{id}/connection-requests</code> and
+<code>/api/v1/tenants/{id}/data-connections</code>.</p>
 
 
 

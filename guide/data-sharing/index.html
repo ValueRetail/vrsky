@@ -751,6 +751,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#field-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Field rules
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#building-a-pipeline-on-a-shared-connection" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2668,6 +2679,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#field-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Field rules
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#building-a-pipeline-on-a-shared-connection" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2708,8 +2730,10 @@ approves it, and either side can revoke access at any time.</p>
 <li><strong>Revoke</strong> — either side can cut the link whenever they want.</li>
 </ol>
 <div class="admonition note">
-<p class="admonition-title">Everything is audit-logged</p>
-<p>Every access across a shared connection is recorded in the audit log.</p>
+<p class="admonition-title">What is logged</p>
+<p>Data another workspace posts through a data connection is recorded in the
+access log. Data a pipeline receives over the bridge isn't recorded there
+yet.</p>
 </div>
 <h2 id="three-screens">Three screens<a class="headerlink" href="#three-screens" title="Permanent link">&para;</a></h2>
 <p>Data sharing is managed across three Settings pages.</p>
@@ -2718,7 +2742,8 @@ approves it, and either side can revoke access at any time.</p>
 <ul>
 <li><strong>Outgoing</strong> — request a data-sharing connection to another workspace.</li>
 <li><strong>Incoming</strong> — approve or deny requests from other workspaces. When you
-  approve, you choose which connection(s) to share.</li>
+  approve, you choose which connection(s) to share. The other workspace
+  receives those and no others. If you select none, it receives nothing.</li>
 </ul>
 <p><img alt="Screenshot: the connection requests page showing incoming and outgoing requests" src="../../img/connection-requests.png" /></p>
 <h3 id="data-connections">Data Connections<a class="headerlink" href="#data-connections" title="Permanent link">&para;</a></h3>
@@ -2727,9 +2752,10 @@ approves it, and either side can revoke access at any time.</p>
 here when a share is no longer needed.</p>
 <p><img alt="Screenshot: the data connections page listing active shared links with revoke buttons" src="../../img/data-connections.png" /></p>
 <div class="admonition warning">
-<p class="admonition-title">Revoking is immediate</p>
-<p>Revoking a data connection stops the data bridge right away. Any pipeline
-relying on that connection will stop receiving (or sending) shared data.</p>
+<p class="admonition-title">Revoking stops the pipelines that use it</p>
+<p>Revoking a data connection stops the pipelines that receive data through
+it, normally at once and within 10 seconds at the latest, plus the message
+in hand. Posting data through it is refused straight away.</p>
 </div>
 <h3 id="api-key">API Key<a class="headerlink" href="#api-key" title="Permanent link">&para;</a></h3>
 <p><strong>Settings → API key</strong> (<code>/settings/api-key</code>)</p>
@@ -2742,6 +2768,15 @@ the workspace. You can <strong>rotate</strong> the key at any time.</p>
 external system that uses it. Copy the new key somewhere safe — treat it
 like a password.</p>
 </div>
+<h2 id="field-rules">Field rules<a class="headerlink" href="#field-rules" title="Permanent link">&para;</a></h2>
+<p>A data connection can list the field names that may be shared and the ones that
+may not. Approving a request always adds a few names to the second list:
+anything containing <code>password</code>, <code>secret</code>, <code>token</code>, <code>key</code>, <code>price</code>, <code>credential</code>
+or <code>private</code>.</p>
+<p>The rules work on JSON records. When a shared pipeline carries something else,
+such as CSV or XML, the receiving pipeline gets an entry in its dead-letter
+queue that says why, without the content. The details are in
+<a href="../../connectors/tenant/#field-rules">Tenant-to-tenant</a>.</p>
 <h2 id="building-a-pipeline-on-a-shared-connection">Building a pipeline on a shared connection<a class="headerlink" href="#building-a-pipeline-on-a-shared-connection" title="Permanent link">&para;</a></h2>
 <p>Once a connection is approved, you can read from another workspace in a pipeline
 using the tenant-to-tenant connector. See
