@@ -2,11 +2,18 @@ package objectstore
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
@@ -33,21 +40,95 @@ func newAzureStore(_ context.Context, cfg *Config) (ObjectStore, error) {
 	)
 	switch {
 	case cfg.ConnectionString != "":
-		client, err = azblob.NewClientFromConnectionString(cfg.ConnectionString, nil)
+		client, err = azblob.NewClientFromConnectionString(cfg.ConnectionString, &azblob.ClientOptions{ClientOptions: AzureClientOptions()})
 	case cfg.AccountName != "" && cfg.AccountKey != "":
 		cred, cerr := azblob.NewSharedKeyCredential(cfg.AccountName, cfg.AccountKey)
 		if cerr != nil {
 			return nil, fmt.Errorf("azure: shared key credential: %w", cerr)
 		}
 		serviceURL := fmt.Sprintf("https://%s.blob.core.windows.net/", cfg.AccountName)
-		client, err = azblob.NewClientWithSharedKeyCredential(serviceURL, cred, nil)
+		client, err = azblob.NewClientWithSharedKeyCredential(serviceURL, cred, &azblob.ClientOptions{ClientOptions: AzureClientOptions()})
 	default:
 		return nil, errors.New("azure: set connection_string, or account_name + account_key")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("azure: new client: %w", err)
 	}
+	if err := CheckAzureEndpoint("blob", client.URL()); err != nil {
+		return nil, fmt.Errorf("azure: new client: %w", err)
+	}
 	return &azureStore{client: client, container: cfg.Bucket, sse: cfg.SSE}, nil
+}
+
+// CheckAzureEndpoint refuses a service endpoint ("blob", "queue") that cannot
+// be a service URL. The SDK does not look at it before the first request, and a
+// SAS token pasted into the endpoint without its "?" becomes part of the host,
+// port or path, which error texts show (#872). The error never quotes it.
+func CheckAzureEndpoint(service, serviceURL string) error {
+	base, _, _ := strings.Cut(serviceURL, "?")
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || strings.ContainsAny(u.Host, "=&") || strings.ContainsAny(u.Path, "=&@") {
+		return fmt.Errorf("the %s endpoint is not a valid service URL: check account_name, or the account name, endpoint and SharedAccessSignature in the connection string", service)
+	}
+	return nil
+}
+
+// AzureClientOptions are the options of every Azure storage client. They set
+// the SDK's own HTTP client up again with one difference: a redirect is not
+// followed but is the answer (#872). Azure storage sends none. Go would send
+// the request's URL, SAS token included, to the new address in the Referer
+// header, and error texts would name a URL that the answer chose.
+func AzureClientOptions() policy.ClientOptions {
+	return policy.ClientOptions{Transport: azureHTTP}
+}
+
+var azureHTTP = newAzureHTTP()
+
+func newAzureHTTP() *http.Client {
+	return &http.Client{
+		// The values of azcore's runtime/transport_default_http_client.go.
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			MaxIdleConnsPerHost:   10,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: time.Second,
+			TLSClientConfig: &tls.Config{
+				MinVersion:    tls.VersionTLS12,
+				Renegotiation: tls.RenegotiateFreelyAsClient,
+			},
+			HTTP2: &http.HTTP2Config{SendPingTimeout: 10 * time.Second, PingTimeout: 5 * time.Second},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// cleanBody cleans the errors of a blob's body. A chunked answer's trailer is
+// quoted when it is malformed.
+type cleanBody struct{ io.ReadCloser }
+
+func (b cleanBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	return n, CleanErr(err)
+}
+
+// callerBody remembers the error of a body a caller passed in, so that it can
+// be told from the request's.
+type callerBody struct {
+	io.Reader
+	err error
+}
+
+func (b *callerBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		b.err = err
+	}
+	return n, err
 }
 
 func (a *azureStore) List(ctx context.Context, prefix string) ([]Object, error) {
@@ -60,7 +141,7 @@ func (a *azureStore) List(ctx context.Context, prefix string) ([]Object, error) 
 	for pager.More() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("azure list %q: %w", prefix, err)
+			return nil, fmt.Errorf("azure list %q: %w", prefix, CleanErr(err))
 		}
 		if page.Segment == nil {
 			continue
@@ -90,6 +171,7 @@ func (a *azureStore) List(ctx context.Context, prefix string) ([]Object, error) 
 // azureGetErr marks a missing blob as ErrNotFound. A missing container
 // (ContainerNotFound) is a configuration error and stays one.
 func azureGetErr(err error) error {
+	err = CleanErr(err)
 	if bloberror.HasCode(err, bloberror.BlobNotFound) {
 		return notFound(err)
 	}
@@ -104,7 +186,7 @@ func (a *azureStore) Get(ctx context.Context, key string) ([]byte, string, error
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, "", fmt.Errorf("azure read %q: %w", key, err)
+		return nil, "", fmt.Errorf("azure read %q: %w", key, CleanErr(err))
 	}
 	ct := ""
 	if resp.ContentType != nil {
@@ -124,7 +206,7 @@ func (a *azureStore) GetStream(ctx context.Context, key string) (io.ReadCloser, 
 	if resp.ContentType != nil {
 		ct = *resp.ContentType
 	}
-	return resp.Body, ct, nil
+	return cleanBody{resp.Body}, ct, nil
 }
 
 // PutStream uploads from body using UploadStream, which stages the reader into
@@ -139,8 +221,12 @@ func (a *azureStore) PutStream(ctx context.Context, key string, body io.Reader, 
 		scope := a.sse.KMSKeyID
 		opts.CPKScopeInfo = &blob.CPKScopeInfo{EncryptionScope: &scope}
 	}
-	if _, err := a.client.UploadStream(ctx, a.container, key, body, opts); err != nil {
-		return fmt.Errorf("azure put-stream %q: %w", key, err)
+	src := &callerBody{Reader: body}
+	if _, err := a.client.UploadStream(ctx, a.container, key, src, opts); err != nil {
+		if src.err != nil && matcher(src.err)(err) {
+			return fmt.Errorf("azure put-stream %q: %w", key, cleanPlain(err))
+		}
+		return fmt.Errorf("azure put-stream %q: %w", key, CleanErr(err))
 	}
 	return nil
 }
@@ -158,7 +244,7 @@ func (a *azureStore) Put(ctx context.Context, key string, body []byte, contentTy
 		opts.CPKScopeInfo = &blob.CPKScopeInfo{EncryptionScope: &scope}
 	}
 	if _, err := a.client.UploadBuffer(ctx, a.container, key, body, opts); err != nil {
-		return fmt.Errorf("azure put %q: %w", key, err)
+		return fmt.Errorf("azure put %q: %w", key, CleanErr(err))
 	}
 	return nil
 }
@@ -185,7 +271,7 @@ func (a *azureStore) Stat(ctx context.Context, key string) (Object, error) {
 
 func (a *azureStore) Delete(ctx context.Context, key string) error {
 	if _, err := a.client.DeleteBlob(ctx, a.container, key, nil); err != nil {
-		return fmt.Errorf("azure delete %q: %w", key, err)
+		return fmt.Errorf("azure delete %q: %w", key, CleanErr(err))
 	}
 	return nil
 }
@@ -235,7 +321,7 @@ func (a *azureStore) CopyIf(ctx context.Context, srcKey, dstKey, version string)
 	if resp.ContentType != nil {
 		ct = *resp.ContentType
 	}
-	if err := a.PutStream(ctx, dstKey, resp.Body, ct); err != nil {
+	if err := a.PutStream(ctx, dstKey, cleanBody{resp.Body}, ct); err != nil {
 		return fmt.Errorf("azure copy %q->%q: %w", srcKey, dstKey, err)
 	}
 	return nil
@@ -249,6 +335,7 @@ func azureIfMatch(version string) *blob.AccessConditions {
 // azureCondErr marks the answers to a conditional request: ConditionNotMet is
 // a changed blob, BlobNotFound a missing one.
 func azureCondErr(err error) error {
+	err = CleanErr(err)
 	if bloberror.HasCode(err, bloberror.ConditionNotMet) {
 		return versionChanged(err)
 	}
