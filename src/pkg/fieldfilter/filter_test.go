@@ -23,6 +23,8 @@ func TestFilter(t *testing.T) {
 		{name: "denied wins inside an allowed field", in: `{"a":{"city":"x","free":1},"b":2}`, allowed: []string{"a"}, denied: []string{"city"}, want: `{"a":{"free":1}}`},
 		{name: "denied wins over allowed", in: `{"a":1,"city":"x"}`, allowed: []string{"a", "city"}, denied: []string{"city"}, want: `{"a":1}`},
 		{name: "case does not matter, outside ASCII either", in: `{"CITY":1,"Område":2,"OMRÅDE":3,"områse":4}`, denied: []string{"city", "område"}, want: `{"områse":4}`},
+		{name: "names encoding/json folds to a denied one", in: "{\"\u017fsn\":1,\"pa\u017fsword\":2,\"\u212aey\":3,\"a\":1}", denied: []string{"ssn", "key"}, want: `{"a":1}`},
+		{name: "names encoding/json folds to an allowed one", in: "{\"\u212aind\":1,\"b\":2}", allowed: []string{"kind"}, want: "{\"\u212aind\":1}"},
 		{name: "a repeated name", in: `{"city":1,"City":2,"a":1,"city":3}`, denied: []string{"city"}, want: `{"a":1}`},
 		{name: "an escaped name", in: `{"city":1,"a":1}`, denied: []string{"city"}, want: `{"a":1}`},
 		{name: "numbers keep their digits", in: `[{"a":12345678901234567890,"b":1.10}]`, denied: []string{"city"}, want: `[{"a":12345678901234567890,"b":1.10}]`},

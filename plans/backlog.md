@@ -2281,6 +2281,30 @@ Last updated 2026-10-28.
     a reason that names the same id twice. Refuse duplicates on save. Found
     in the review of #987.
 
+321. **Start a bridge at the agreement, not at the start of the stream.** New
+    durables in `cmd/tenant-consumer` start at the oldest copy the stream
+    keeps (72 hours), and an old one resumes where it stopped. Skip copies
+    older than the agreement's approval, and older than a re-approval. Found
+    in the review of #992.
+
+322. **Small hardening in the bridge.** Hash the dead-letter message id
+    (`VRSKY_DATA-<seq>-<conn>`) so the receiving workspace doesn't see the
+    source's stream sequence; allow claim-check keys under
+    `spill/<source>/<carried pipeline>/` only; give the agreement reread a
+    context, since a hanging database holds its lock for 5 seconds per
+    pipeline. Found in the review of #992.
+
+323. **The tenant source editor lists agreements a bridge can't use.**
+    `PropertyEditor.tsx` offers send-only and reverse agreements; such a bridge
+    ends with status `error`. List only the requester's `receive` and `both`
+    agreements. Found in the review of #992.
+
+324. **Four bridge tests are missing.** No test covers the field filter's depth
+    limit, a bridge that stops on its timer with no message after a revoke, the
+    replay query against Postgres (the fake database ignores the SQL), or a
+    dead-letter entry's metadata. Each survived a mutation in the review of
+    #992.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource

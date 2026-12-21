@@ -194,7 +194,7 @@ func (f *filter) scalar(v any) error {
 // drops reports whether the rules remove a field of this name. The allowed
 // names only count in a record's own fields.
 func (f *filter) drops(name string, record bool) bool {
-	lower := strings.ToLower(name)
+	lower := fold(name)
 	if f.denied[lower] || MatchesUnsafePattern(lower) {
 		return true
 	}
@@ -204,7 +204,15 @@ func (f *filter) drops(name string, record bool) bool {
 func nameSet(names []string) map[string]bool {
 	set := make(map[string]bool, len(names))
 	for _, n := range names {
-		set[strings.ToLower(n)] = true
+		set[fold(n)] = true
 	}
 	return set
+}
+
+// fold maps a name to the form both sides are compared in. Upper case first,
+// then lower: encoding/json matches ſ (U+017F) to s and the Kelvin sign
+// (U+212A) to k, and strings.ToLower alone leaves ſ as it is, so a receiver
+// decoding into a struct would fill a field the rules removed.
+func fold(name string) string {
+	return strings.ToLower(strings.ToUpper(name))
 }
