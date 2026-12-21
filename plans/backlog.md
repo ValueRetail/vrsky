@@ -2319,6 +2319,16 @@ Last updated 2026-10-28.
     shared package and use it for all of them. Found in #887, from reading
     the code.
 
+326. **Narrow who can call the connectors' internal editor routes.** They are
+    guarded by one shared `WORKER_AUX_TOKEN`, held by the management API and
+    every editor connector, and no NetworkPolicy covers the aux ports. Add a
+    policy that lets only the management API reach them, or give each
+    connector its own token. Also: `crypto.ResolveBlockSecrets` decodes the
+    re-marshalled block last-key-wins, so a key that `encoding/json` folds to
+    `password` (such as `paſſword`) can override the stored value with the
+    caller's own. Refuse every spelling, as the NATS consumer does. Found in
+    the review of #993.
+
 ## Human
 
 5. ~~**Grant the deploy identity Cost Management Reader** on both resource
