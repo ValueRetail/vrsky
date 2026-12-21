@@ -2759,7 +2759,7 @@
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Secrets.</strong> <code>password</code> is a secret field. Any characters work in it, spaces and quotes included. You enter it as plaintext in the editor; at deploy it is minted into an encrypted tenant secret and replaced with <code>password_secret_id</code>. Stored and example JSON therefore shows only the <code>_secret_id</code> form.</li>
-<li><strong>Test connection.</strong> Use the <strong>Test Connection</strong> button in the editor to check host, credentials and database before deploying; it lists the tables in <code>public</code>.</li>
+<li><strong>Test connection.</strong> Use the <strong>Test Connection</strong> button in the editor to check host, credentials and database before deploying; it lists the tables in <code>public</code>. On a saved node it signs in with the stored password, as do the sample data and <strong>Discover schema</strong> (#887). Type a new password to test that one instead, before you save it. If a node's JSON has both <code>password</code> and <code>password_secret_id</code>, the stored one is used, in the editor and when the pipeline runs. <code>could not read the stored credentials: … stored secret not found</code> means the secret has been deleted or is not in this workspace: type the password again and deploy.</li>
 <li>See the <a href="../../operator/troubleshooting/#which-failed-messages-reach-the-dlq">operator troubleshooting guide</a> for how other destinations treat failures.</li>
 </ul>
 
