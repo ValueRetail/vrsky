@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -53,7 +53,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -3594,6 +3594,29 @@ dead-letter path calls them outside the handler's recover. The server log gets <
 Central consumers write a failed fetch to the server log only (no connection
 status or event), with <code>safeurl.Detail</code>; the API consumer also names its
 endpoint with <code>safeurl.LogURL</code> (scheme, host and path).</p>
+<p>Errors from the Azure and Google object stores and from event mode's Azure
+queue are cleaned where they are made (<code>pkg/objectstore</code>, #872), so the
+cloud-storage workers' logs, the DLQ header, the editor's answers and <code>vrsky-cli
+backup</code> all get the same safe text. With a SAS connection string the request
+URL's query is the credential. The error names scheme, host and path only, and
+for an answer also the status, the error code or reason and Azure's request id.
+For Azure, everything else an answer says is left out, since it can repeat the
+request in any form; where Go's HTTP client quotes an answer it can't read, the
+error says "text left out" and the type. Google errors keep a few texts made
+from the answer, such as a JSON decode error on an upload's last answer
+(backlog 313). Network errors (refused, DNS, timeouts) and typed TLS and
+certificate errors keep their text; other TLS texts become "text left out". The error is a rebuilt copy, so unwrapping it does not bring the
+query back; <code>errors.Is</code> and <code>errors.As</code> still find the context errors,
+<code>*url.Error</code>, <code>*azcore.ResponseError</code> and <code>*googleapi.Error</code>. The Azure clients
+don't follow redirects, which would send the URL along in the <code>Referer</code> header.
+Google's resumable uploads have the same problem with <code>upload_id</code>. S3 signs in
+headers, and its errors hold no credential. New code that calls an Azure client
+uses <code>objectstore.AzureClientOptions</code>, <code>CheckAzureEndpoint</code> and <code>CleanErr</code>.</p>
+<p>If a SAS token has been in a log or a message, a new token is not enough: the
+old one works until it expires. Cancel it by rotating the storage account key
+that signed it (this ends every token signed with that key, and every client
+that uses the key) or, if it was made from a stored access policy, by removing
+that policy. Only a token that expires soon can be left to run out.</p>
 <p>Not yet covered: the data-converter, data-filter and remote-agent error
 events (backlog 260).</p>
 <p>Used so far:</p>
