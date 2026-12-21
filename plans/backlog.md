@@ -2242,6 +2242,15 @@ Last updated 2026-10-28.
     `safeurl.TenantText(err)` there, as the refused starts do. Since #872 an
     unusable Azure endpoint ends up here as well. Found in the #988 review.
 
+313. **Two narrow ways an answer can still put text in a storage error.**
+    The error code is kept when it is one word (`redact.go`), so an answer
+    can choose a word for it, through `<Code>`, `x-ms-error-code` or a JSON
+    `code`. And `cleanPlain` keeps a JSON decode error from the last answer of
+    a GCS resumable upload (`gcs.go`), which can quote the session URL; the
+    session has ended by then. Allow only known codes or letters without
+    digits, and clean every error from `w.Close()` strictly. Found in the
+    review of #988.
+
 320. **Two nodes with the same id pass the save check.** `ValidateDAG`
     (`src/pkg/managementapi/validator.go`) doesn't refuse duplicate node
     ids. The builder can't draw them, only the API can save them, and a

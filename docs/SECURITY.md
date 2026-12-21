@@ -564,10 +564,12 @@ cloud-storage workers' logs, the DLQ header, the editor's answers and `vrsky-cli
 backup` all get the same safe text. With a SAS connection string the request
 URL's query is the credential. The error names scheme, host and path only, and
 for an answer also the status, the error code or reason and Azure's request id.
-Everything else an answer says is left out, since it can repeat the request in
-any form; where Go's HTTP client quotes an answer it can't read, the error says
-"text left out" and the type. Network errors (refused, DNS, TLS, timeouts) keep
-their text. The error is a rebuilt copy, so unwrapping it does not bring the
+For Azure, everything else an answer says is left out, since it can repeat the
+request in any form; where Go's HTTP client quotes an answer it can't read, the
+error says "text left out" and the type. Google errors keep a few texts made
+from the answer, such as a JSON decode error on an upload's last answer
+(backlog 313). Network errors (refused, DNS, timeouts) and typed TLS and
+certificate errors keep their text; other TLS texts become "text left out". The error is a rebuilt copy, so unwrapping it does not bring the
 query back; `errors.Is` and `errors.As` still find the context errors,
 `*url.Error`, `*azcore.ResponseError` and `*googleapi.Error`. The Azure clients
 don't follow redirects, which would send the URL along in the `Referer` header.

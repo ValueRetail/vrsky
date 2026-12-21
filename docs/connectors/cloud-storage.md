@@ -393,7 +393,9 @@ Config bullets:
   endpoint instead of `SharedAccessSignature` (`queue endpoint` in event mode
   is the same for the queue). A source then stops with status `error`; correct
   the secret and start it again. `text left out` means that what answered is not
-  Azure storage, or a proxy changed the answer.
+  Azure storage, or a proxy changed the answer. A `302` or other `3xx` with
+  `ERROR CODE UNAVAILABLE` means the same: Azure storage doesn't redirect, and
+  the connector doesn't follow redirects.
 - **Replacing a SAS token.** Making a new token does not cancel the old one. If
   a token may have been seen by someone else, rotate the storage account key
   that signed it, or remove its stored access policy
