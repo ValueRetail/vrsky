@@ -2251,12 +2251,59 @@ Last updated 2026-10-28.
     digits, and clean every error from `w.Close()` strictly. Found in the
     review of #988.
 
+315. **"All shared pipelines" can't be started.** The editor offers it for a
+    tenant source, but `nodeconfig.go` requires
+    `tenant.source_connection_id`, so a start is refused. The bridge handles
+    it (one durable per shared pipeline). Drop the requirement when
+    `tenant.connection_id` is set, or take the choice out of the editor. When
+    a node goes from all pipelines back to one, its durable resumes at its
+    old position, so check for repeated copies then. Found in the
+    tenant-agreement work (`plans/tenant-agreement.md`).
+
+316. **Record what a bridge carries in the data access log.** Only data posted
+    to `/api/v1/tenant/{id}/data` is written to `tenant_data_access_log`. One
+    row per message is too much for a busy bridge, so decide on a summary per
+    pipeline and hour. `docs/guide/data-sharing.md` says it isn't recorded.
+
+317. **Apply an agreement's hourly limit to bridges.** `rate_limit_per_hour`
+    only counts posted data. Decide whether a bridge over the limit waits or
+    stops.
+
+318. **A copy a bridge can't publish ends in the sharing workspace's
+    dead-letter queue.** `messaging.Subscribe` dead-letters under the
+    message's own subject after five attempts, so the receiving workspace
+    doesn't see it. Refused copies already go to the receiver's queue.
+
 320. **Two nodes with the same id pass the save check.** `ValidateDAG`
     (`src/pkg/managementapi/validator.go`) doesn't refuse duplicate node
     ids. The builder can't draw them, only the API can save them, and a
     pipeline whose one source is listed twice is then refused at start with
     a reason that names the same id twice. Refuse duplicates on save. Found
     in the review of #987.
+
+321. **Start a bridge at the agreement, not at the start of the stream.** New
+    durables in `cmd/tenant-consumer` start at the oldest copy the stream
+    keeps (72 hours), and an old one resumes where it stopped. Skip copies
+    older than the agreement's approval, and older than a re-approval. Found
+    in the review of #992.
+
+322. **Small hardening in the bridge.** Hash the dead-letter message id
+    (`VRSKY_DATA-<seq>-<conn>`) so the receiving workspace doesn't see the
+    source's stream sequence; allow claim-check keys under
+    `spill/<source>/<carried pipeline>/` only; give the agreement reread a
+    context, since a hanging database holds its lock for 5 seconds per
+    pipeline. Found in the review of #992.
+
+323. **The tenant source editor lists agreements a bridge can't use.**
+    `PropertyEditor.tsx` offers send-only and reverse agreements; such a bridge
+    ends with status `error`. List only the requester's `receive` and `both`
+    agreements. Found in the review of #992.
+
+324. **Four bridge tests are missing.** No test covers the field filter's depth
+    limit, a bridge that stops on its timer with no message after a revoke, the
+    replay query against Postgres (the fake database ignores the SQL), or a
+    dead-letter entry's metadata. Each survived a mutation in the review of
+    #992.
 
 ## Human
 

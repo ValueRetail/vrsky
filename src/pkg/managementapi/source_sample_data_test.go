@@ -12,12 +12,18 @@ import (
 
 // SQL fragments used to match the queries GetSourceSampleData issues. The
 // default sqlmock matcher is regexp-based and matches anywhere in the query,
-// so these distinctive substrings are enough to disambiguate the three queries.
+// so these distinctive substrings are enough to tell the two queries apart.
 const (
-	qApproval     = "FROM tenant_data_connections"
-	qSpecificConn = "FROM connections WHERE id"
-	qFallback     = "ORDER BY updated_at DESC"
+	qApproval = "FROM tenant_data_connections"
+	qPayload  = "FROM connections"
 )
+
+// agreementRow is an active data connection without field rules that shares
+// the given pipelines.
+func agreementRow(shared string) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"id", "allowed_fields", "denied_fields", "shared_connection_ids"}).
+		AddRow("agreement-1", nil, nil, []byte(shared))
+}
 
 // setupSourceSampleHandler returns a handler wired to a mock DB plus the mock
 // controller so each test can program the expected queries.
@@ -85,8 +91,8 @@ func TestGetSourceSampleData_NoActiveConnection(t *testing.T) {
 	defer cleanup()
 
 	mock.ExpectQuery(qApproval).
-		WithArgs("tenant-1", "src-tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		WithArgs("tenant-1", "src-tenant", "").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "allowed_fields", "denied_fields", "shared_connection_ids"}))
 
 	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant")
 
@@ -105,7 +111,7 @@ func TestGetSourceSampleData_ApprovalQueryError(t *testing.T) {
 	defer cleanup()
 
 	mock.ExpectQuery(qApproval).
-		WithArgs("tenant-1", "src-tenant").
+		WithArgs("tenant-1", "src-tenant", "").
 		WillReturnError(sql.ErrConnDone)
 
 	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant")
@@ -124,11 +130,11 @@ func TestGetSourceSampleData_NoPayload(t *testing.T) {
 	defer cleanup()
 
 	mock.ExpectQuery(qApproval).
-		WithArgs("tenant-1", "src-tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	// No source_connection_id given, so it goes straight to the fallback query.
-	mock.ExpectQuery(qFallback).
-		WithArgs("src-tenant").
+		WithArgs("tenant-1", "src-tenant", "").
+		WillReturnRows(agreementRow(`["conn-1","conn-2"]`))
+	// No source_connection_id given: any shared pipeline's payload will do.
+	mock.ExpectQuery(qPayload).
+		WithArgs("src-tenant", `{"conn-1","conn-2"}`).
 		WillReturnError(sql.ErrNoRows)
 
 	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant")
@@ -144,57 +150,44 @@ func TestGetSourceSampleData_NoPayload(t *testing.T) {
 	}
 }
 
-// (4) A source_connection_id that doesn't exist falls back to the most recent
-// connection with a payload, and returns it.
-func TestGetSourceSampleData_UnknownConnectionFallsBack(t *testing.T) {
-	handler, mock, cleanup := setupSourceSampleHandler(t)
-	defer cleanup()
+// (4) A source_connection_id the data connection does not name gets no sample,
+// neither its own nor another pipeline's.
+func TestGetSourceSampleData_PipelineNotShared(t *testing.T) {
+	for name, shared := range map[string]string{"others are shared": `["conn-1","conn-2"]`, "none is shared": `[]`} {
+		t.Run(name, func(t *testing.T) {
+			handler, mock, cleanup := setupSourceSampleHandler(t)
+			defer cleanup()
 
-	payload := storedEnvelope(t, []byte(`{"order_id":42}`))
-	mock.ExpectQuery(qApproval).
-		WithArgs("tenant-1", "src-tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery(qSpecificConn).
-		WithArgs("missing-conn", "src-tenant").
-		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(qFallback).
-		WithArgs("src-tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"last_payload"}).AddRow(payload))
+			mock.ExpectQuery(qApproval).
+				WithArgs("tenant-1", "src-tenant", "missing-conn").
+				WillReturnRows(agreementRow(shared))
 
-	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant&source_connection_id=missing-conn")
+			w := callSourceSampleData(handler, "?source_tenant_id=src-tenant&source_connection_id=missing-conn")
 
-	if w.Code != http.StatusOK {
-		t.Errorf("expected status 200, got %d", w.Code)
-	}
-	body := decodeBody(t, w)
-	if body["ok"] != true {
-		t.Errorf("expected ok=true after fallback, got %v", body["ok"])
-	}
-	data, _ := body["data"].(map[string]interface{})
-	if data["order_id"] != float64(42) {
-		t.Errorf("expected fallback payload order_id=42, got %v", body["data"])
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unmet expectations: %v", err)
+			if w.Code != http.StatusForbidden {
+				t.Errorf("expected status 403, got %d", w.Code)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("unmet expectations: %v", err)
+			}
+		})
 	}
 }
 
-// (4b) Unknown source_connection_id with no fallback payload -> ok=false.
-func TestGetSourceSampleData_UnknownConnectionNoFallback(t *testing.T) {
+// (4b) A shared pipeline that has no payload yet -> ok=false, without looking
+// at another pipeline.
+func TestGetSourceSampleData_SharedPipelineWithoutPayload(t *testing.T) {
 	handler, mock, cleanup := setupSourceSampleHandler(t)
 	defer cleanup()
 
 	mock.ExpectQuery(qApproval).
-		WithArgs("tenant-1", "src-tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery(qSpecificConn).
-		WithArgs("missing-conn", "src-tenant").
-		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(qFallback).
-		WithArgs("src-tenant").
+		WithArgs("tenant-1", "src-tenant", "conn-1").
+		WillReturnRows(agreementRow(`["conn-1","conn-2"]`))
+	mock.ExpectQuery(qPayload).
+		WithArgs("src-tenant", `{"conn-1"}`).
 		WillReturnError(sql.ErrNoRows)
 
-	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant&source_connection_id=missing-conn")
+	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant&source_connection_id=conn-1")
 
 	if w.Code != http.StatusOK {
 		t.Errorf("expected status 200, got %d", w.Code)
@@ -214,10 +207,10 @@ func TestGetSourceSampleData_PayloadQueryError(t *testing.T) {
 	defer cleanup()
 
 	mock.ExpectQuery(qApproval).
-		WithArgs("tenant-1", "src-tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery(qFallback).
-		WithArgs("src-tenant").
+		WithArgs("tenant-1", "src-tenant", "").
+		WillReturnRows(agreementRow(`["conn-1","conn-2"]`))
+	mock.ExpectQuery(qPayload).
+		WithArgs("src-tenant", `{"conn-1","conn-2"}`).
 		WillReturnError(sql.ErrConnDone)
 
 	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant")
@@ -230,17 +223,16 @@ func TestGetSourceSampleData_PayloadQueryError(t *testing.T) {
 	}
 }
 
-// A DB error on the specific-connection lookup also surfaces as 500 rather than
-// silently falling back.
+// The same for a named pipeline.
 func TestGetSourceSampleData_SpecificQueryError(t *testing.T) {
 	handler, mock, cleanup := setupSourceSampleHandler(t)
 	defer cleanup()
 
 	mock.ExpectQuery(qApproval).
-		WithArgs("tenant-1", "src-tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery(qSpecificConn).
-		WithArgs("conn-1", "src-tenant").
+		WithArgs("tenant-1", "src-tenant", "conn-1").
+		WillReturnRows(agreementRow(`["conn-1","conn-2"]`))
+	mock.ExpectQuery(qPayload).
+		WithArgs("src-tenant", `{"conn-1"}`).
 		WillReturnError(sql.ErrConnDone)
 
 	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant&source_connection_id=conn-1")
@@ -259,10 +251,10 @@ func TestGetSourceSampleData_MalformedEnvelope(t *testing.T) {
 	defer cleanup()
 
 	mock.ExpectQuery(qApproval).
-		WithArgs("tenant-1", "src-tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery(qFallback).
-		WithArgs("src-tenant").
+		WithArgs("tenant-1", "src-tenant", "").
+		WillReturnRows(agreementRow(`["conn-1","conn-2"]`))
+	mock.ExpectQuery(qPayload).
+		WithArgs("src-tenant", `{"conn-1","conn-2"}`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_payload"}).AddRow([]byte("this is not json")))
 
 	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant")
@@ -287,10 +279,10 @@ func TestGetSourceSampleData_ValidPayload(t *testing.T) {
 
 	payload := storedEnvelope(t, []byte(`{"customer":"acme","amount":99}`))
 	mock.ExpectQuery(qApproval).
-		WithArgs("tenant-1", "src-tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery(qSpecificConn).
-		WithArgs("conn-1", "src-tenant").
+		WithArgs("tenant-1", "src-tenant", "conn-1").
+		WillReturnRows(agreementRow(`["conn-1","conn-2"]`))
+	mock.ExpectQuery(qPayload).
+		WithArgs("src-tenant", `{"conn-1"}`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_payload"}).AddRow(payload))
 
 	w := callSourceSampleData(handler, "?source_tenant_id=src-tenant&source_connection_id=conn-1")

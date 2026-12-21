@@ -61,8 +61,17 @@ func (h *Handler) HandleTenantDataIngestion(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Apply field filtering
-	filteredData := filterFields(json.RawMessage(body), conn.AllowedFields, conn.DeniedFields)
+	// Apply field filtering. A body the rules cannot be applied to is refused
+	// when the agreement has any, and passes as it is when it has none.
+	filteredData, err := filterFields(json.RawMessage(body), conn.AllowedFields, conn.DeniedFields)
+	if err != nil {
+		if conn.hasFieldRules() {
+			_ = writeError(w, http.StatusUnprocessableEntity, "NotFilterable",
+				"this data connection has field rules, and "+err.Error(), nil)
+			return
+		}
+		filteredData = body
+	}
 
 	// Publish to NATS if publisher is available
 	if h.publisher != nil {

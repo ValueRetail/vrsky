@@ -74,8 +74,14 @@ type ApproveConnectionRequestPayload struct {
 var unsafeFieldPatterns = fieldfilter.UnsafeFieldPatterns
 
 // filterFields delegates to the shared fieldfilter package.
-func filterFields(data json.RawMessage, allowed, denied []string) json.RawMessage {
-	return fieldfilter.FilterFields(data, allowed, denied)
+func filterFields(data json.RawMessage, allowed, denied []string) (json.RawMessage, error) {
+	return fieldfilter.Filter(data, allowed, denied)
+}
+
+// hasFieldRules reports whether the agreement restricts fields. The automatic
+// name patterns count: ApproveConnectionRequest adds them to every agreement.
+func (c *TenantDataConnection) hasFieldRules() bool {
+	return len(c.AllowedFields) > 0 || len(c.DeniedFields) > 0
 }
 
 func toLower(s string) string {
