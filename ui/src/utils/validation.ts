@@ -256,8 +256,8 @@ export const ONE_NODE_OUTPUTS: Readonly<Record<string, string>> = {
  * nodeId first (#967; the server's rule is Graph.Merges in src/pkg/noderoute).
  * A node takes a copy from every incoming edge, so a merge sends the same
  * record on once per branch. Edges from inputs count as one place: every
- * input leaves the copy unmarked, so two inputs straight into a node are one
- * branch. Empty when the node is fed through a single branch.
+ * input leaves the copy unmarked. (A pipeline with two inputs is refused on
+ * its own, #973.) Empty when the node is fed through a single branch.
  */
 export function findMerges(nodeId: string, nodes: Node[], edges: Edge[]): string[] {
   const inputs = new Set(nodes.filter((n) => n.type === 'input').map((n) => n.id))
@@ -339,8 +339,20 @@ export function validatePipelineConnections(nodes: Node[], edges: Edge[]): Valid
     }
   }
 
-  // Rule 4: Each consumer has outgoing edges
-  for (const c of consumers) {
+  // One input per pipeline (#973; the server's rule is validateOneSource in
+  // src/pkg/managementapi). Every input counts, connected or not. With several,
+  // this is the only thing said about the inputs: "connect it" next to "you
+  // have one too many" would send the user the wrong way.
+  const severalInputs = consumers.length > 1
+  if (severalInputs) {
+    errors.push(
+      `The pipeline has ${consumers.length} inputs (${consumers.map((c) => `'${getNodeLabel(c)}'`).join(', ')}); it can have one. ` +
+        `Keep one and give each of the others a pipeline of its own`
+    )
+  }
+
+  // Rule 4: The consumer has outgoing edges
+  for (const c of severalInputs ? [] : consumers) {
     if (!hasOutgoingEdge(c.id, edges)) {
       errors.push(`Input '${getNodeLabel(c)}' is not connected to any other nodes`)
     }
@@ -383,6 +395,7 @@ export function validatePipelineConnections(nodes: Node[], edges: Edge[]): Valid
     const canReachProducers = reachableFrom(producers.map((p) => p.id), reverse)
 
     const orphaned = nodes
+      .filter((n) => !(severalInputs && n.type === 'input'))
       .filter((n) => !reachableFromConsumers.has(n.id) || !canReachProducers.has(n.id))
       .map((n) => n.id)
     if (orphaned.length > 0) {

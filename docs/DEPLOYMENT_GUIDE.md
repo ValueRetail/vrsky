@@ -359,8 +359,9 @@ Postgres refuses plain connections (#729), so the dev connection strings say
 `sslmode=disable` and is used ahead of the example: change it to
 `sslmode=require`, or delete it, before deploying.
 
-`deploy-vrsky-platform.sh` doesn't deploy the UI; apply
-`infrastructure/kubernetes/ui/` yourself. The pod then runs the image's own
+`deploy-vrsky-platform.sh` doesn't deploy the UI; on k3d, apply
+`infrastructure/kubernetes/ui/` yourself (never on AKS, which can't pull the
+image it names; see the warning above). The pod then runs the image's own
 nginx config, which serves the SPA but doesn't proxy `/api` to the management
 API (on AKS `deploy-ui-azure.sh` mounts one that does). For a UI that talks
 to the API, use the compose options above.

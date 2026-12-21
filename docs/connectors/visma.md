@@ -151,9 +151,9 @@ The Visma node must be fed through one branch: one incoming arrow, and no
 converter or filter above it with two (#967). A node takes a copy from every
 arrow into it, so with two branches Visma would get each record once per
 branch, and with the source drawn straight in next to a converter it would
-get the raw page as well as the converted one. Two sources straight into the
-node count as one branch. Before #967 the node took the first arrow's copies
-and acked the rest without a word.
+get the raw page as well as the converted one. A second source can't feed the
+node either: a pipeline has one source (#973). Before #967 the node took the
+first arrow's copies and acked the rest without a word.
 
 The builder flags it on Deploy, and starting the pipeline is refused with the
 reason (`NodeConfigError`), naming each node that merges and what feeds it. A

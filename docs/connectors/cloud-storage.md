@@ -377,5 +377,31 @@ Config bullets:
   Duplicates: when one node of a fan-out has a config error, the other nodes of that producer get the message again on a DLQ replay, and on each of the 5 attempts if another node failed in a way that is retried, because this producer keeps no record of which node took it. Fix the node quickly or expect duplicates (skip set for these four: #758).
   See the
   [operator troubleshooting guide](../operator/troubleshooting.md#which-failed-messages-reach-the-dlq).
+- **Azure errors.** An error from Azure names the request without its query,
+  the status, the error code and the request id, for example `GET
+  https://<account>.blob.core.windows.net/<container>/<key>`, `403 Forbidden`,
+  `AuthenticationFailed`. The query is left out because it holds the SAS token,
+  and Azure's longer explanation because it describes the signed request (#872).
+  `AuthenticationFailed` with a SAS connection string usually means that the
+  token has expired or is not valid yet, or that the storage account's key was
+  rotated. `AuthorizationPermissionMismatch` means that the token lacks a
+  permission: a source needs read and list, plus delete for `after_action`
+  `delete` and delete, create and write for `move`; a destination needs create
+  and write.
+  `blob endpoint is not a valid service URL` means that the account name or the
+  connection string's `BlobEndpoint` is wrong, often a SAS token pasted into the
+  endpoint instead of `SharedAccessSignature` (`queue endpoint` in event mode
+  is the same for the queue). A source then stops with status `error`; correct
+  the secret and start it again. `text left out` means that what answered is not
+  Azure storage, or a proxy changed the answer. A `302` or other `3xx` with
+  `ERROR CODE UNAVAILABLE` means the same: Azure storage doesn't redirect, and
+  the connector doesn't follow redirects.
+- **Replacing a SAS token.** Making a new token does not cancel the old one. If
+  a token may have been seen by someone else, rotate the storage account key
+  that signed it, or remove its stored access policy
+  ([SECURITY.md](../SECURITY.md)).
+- **Google errors.** An error from Google names the status and the reason
+  (`403: Forbidden, forbidden`), not Google's longer message (#872). `forbidden`
+  means that the service account lacks a permission on the bucket.
 - Object-format handling and any provider-specific options not listed here are
   configured via the in-app pipeline editor (Property panel).
