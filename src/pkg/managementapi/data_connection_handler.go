@@ -1,7 +1,9 @@
 package managementapi
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -294,9 +296,12 @@ func (h *Handler) RevokeDataConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Auto-pause pipeline flows using this data connection
-	// The target tenant's flows are the ones consuming data
-	_, _ = h.repo.PauseConnectionsByDataConnection(r.Context(), conn.TargetTenantID, connectionID)
+	// Stop the pipelines that read through this data connection: the
+	// requester's, since the target is the one that shares. This is the fast
+	// way only. A running bridge reads its agreement again by itself
+	// (cmd/tenant-consumer), so a failure here delays the stop and does not
+	// undo the revocation.
+	h.stopPipelinesOf(r.Context(), conn.RequesterTenantID, connectionID)
 
 	// Remove rate limiter entry
 	if h.rateLimiter != nil {
@@ -304,6 +309,25 @@ func (h *Handler) RevokeDataConnection(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = writeJSON(w, http.StatusOK, MessageResponse{Success: true, Message: "data connection revoked"})
+}
+
+// stopPipelinesOf marks the tenant's pipelines that read through the data
+// connection as stopped and tells their services to stop.
+func (h *Handler) stopPipelinesOf(ctx context.Context, tenantID, dataConnectionID string) {
+	logger := slog.Default().With("tenant", tenantID, "data_connection", dataConnectionID)
+	stopped, err := h.repo.PauseConnectionsByDataConnection(ctx, tenantID, dataConnectionID)
+	if err != nil {
+		logger.Error("revoke: could not stop the pipelines using the data connection; their bridges stop at the next check", "error", err)
+		return
+	}
+	if h.publisher == nil {
+		return
+	}
+	for _, id := range stopped {
+		if err := h.publisher.PublishConnectionStop(ctx, id, tenantID); err != nil {
+			logger.Error("revoke: stop command not sent; the bridge stops at its next check", "connection", id, "error", err)
+		}
+	}
 }
 
 // GetSharedConnections handles GET /api/v1/tenants/{tenant_id}/data-connections/{connection_id}/shared-connections

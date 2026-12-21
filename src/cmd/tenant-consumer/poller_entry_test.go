@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql/driver"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -42,13 +43,18 @@ func (f *srFixture) entry() *activeConn {
 	return f.c.activeBridges[srConn]
 }
 
+// expectStatus expects a status write. "error" is a bridge that ended on its
+// own, which also writes the reason.
 func (f *srFixture) expectStatus(status string) {
-	f.mock.ExpectExec("UPDATE connections SET status").WithArgs(status, srConn, srTenant).
+	args := []driver.Value{status, srConn, srTenant}
+	if status == "error" {
+		args = append(args, sqlmock.AnyArg())
+	}
+	f.mock.ExpectExec("UPDATE connections SET status").WithArgs(args...).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
 func TestPollerEntry_OldBridgeErrorKeepsNewEntry(t *testing.T) {
-	dcCols := []string{"allowed_fields", "denied_fields", "shared_connection_ids"}
 	cases := []struct {
 		name   string
 		cfg    TenantConsumerConfig
@@ -58,7 +64,7 @@ func TestPollerEntry_OldBridgeErrorKeepsNewEntry(t *testing.T) {
 			name: "no approved data connection",
 			cfg:  TenantConsumerConfig{SourceTenantID: srSourceTenant, SourceConnectionID: srSourceConn},
 			expect: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery("FROM tenant_data_connections").WithArgs(srTenant, srSourceTenant).
+				srExpectAgreement(m, srSourceTenant).
 					WillReturnError(sqlmock.ErrCancelled)
 			},
 		},
@@ -66,8 +72,8 @@ func TestPollerEntry_OldBridgeErrorKeepsNewEntry(t *testing.T) {
 			name: "source connection not shared",
 			cfg:  TenantConsumerConfig{SourceTenantID: srSourceTenant, SourceConnectionID: srSourceConn},
 			expect: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery("FROM tenant_data_connections").WithArgs(srTenant, srSourceTenant).
-					WillReturnRows(sqlmock.NewRows(dcCols).AddRow(nil, nil, []byte(`["conn-other"]`)))
+				srExpectAgreement(m, srSourceTenant).
+					WillReturnRows(srAgreementRows("conn-other"))
 			},
 		},
 		{
@@ -75,8 +81,8 @@ func TestPollerEntry_OldBridgeErrorKeepsNewEntry(t *testing.T) {
 			name: "subscribe fails",
 			cfg:  TenantConsumerConfig{SourceTenantID: "bad.>", SourceConnectionID: srSourceConn},
 			expect: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery("FROM tenant_data_connections").WithArgs(srTenant, "bad.>").
-					WillReturnRows(sqlmock.NewRows(dcCols).AddRow(nil, nil, nil))
+				srExpectAgreement(m, "bad.>").
+					WillReturnRows(srAgreementRows(srSourceConn))
 			},
 		},
 	}

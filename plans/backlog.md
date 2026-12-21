@@ -2112,15 +2112,11 @@ Last updated 2026-10-28.
     (`src/cmd/bifrost-catalogue-producer/report_stub_test.go`). #968's test
     works around it. Number the ids by seq, or take a prefix. Found in #968.
 
-275. **With two sources in a pipeline, every node fed by a source takes both
-    sources' copies.** A source leaves `_last_processed_by` empty, so the route
-    rule (`src/pkg/noderoute`) can't tell one source's copy from another's:
-    with `c1 → p1` and `c2 → conv → p2`, p1 also writes c2's raw messages,
-    and conv converts c1's. Older than #967, which kept the rule as it is
-    for sources and counts two sources straight into a node as one branch.
-    A fix would have sources stamp their own node id (or the envelope carry
-    it) and the rule match it; check what the consumers and the SDK set
-    first. Found in #967. Filed as #973.
+275. ~~**With two sources in a pipeline, every node fed by a source takes both
+    sources' copies.**~~ (#973, done: a pipeline has one source. A second one
+    is refused at start and in the builder, since production could never start
+    such a pipeline. Telling two sources apart in the routing was looked at
+    and not built; see `plans/issue-973-two-sources.md`.)
 
 276. **`ensure` drops the error of a stream update without a log line.**
     `EnsureStreams` updates `VRSKY_DATA` or `VRSKY_DLQ` when their config
@@ -2143,8 +2139,8 @@ Last updated 2026-10-28.
     Touches `.github/workflows/`, so needs a human. Found in #948. Filed as
     #976.
 
-278. **The build-in-progress check may miss a deploy that waits for the
-    `production` group.** `infrastructure/azure/build-in-progress.sh` (used by
+278. ~~**The build-in-progress check may miss a deploy that waits for the
+    `production` group.**~~ (#981) `infrastructure/azure/build-in-progress.sh` (used by
     the Production check's Gate and, since #948, after its five-minute wait)
     counts only build-push runs with status `in_progress`. If GitHub reports
     a run whose only job left is a deploy queued on the group as `waiting`
@@ -2180,6 +2176,148 @@ Last updated 2026-10-28.
     `src/cmd/alert-responder/playbooks.go` runs on platform alerts too, and
     its DLQ retry can't help here: the message is not in the DLQ. Add a note
     that points to the recovery section. Found in the #977 review.
+
+295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
+    catches a failed `/start` and moves on ("best-effort"), so a template
+    that the API refuses to start (`NodeConfigError`) lands the user on the
+    canvas with a stopped pipeline and no reason. Show `refusalMessage`
+    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
+    in #964.
+296. **Saved nodes have no names to show in a refusal.** On the connection
+    list and detail pages a refused start names nodes by id, since a saved
+    node carries no label (the canvas label is not sent). Send the label in
+    the node config, or look the name up from the type, so those pages can
+    use `refusalMessage`'s node names too. Found in #964.
+
+300. **A red or skipping Gate takes the heartbeat and the budget stop with
+    it.** Every later step of the Production check needs the Gate's go, so
+    while a build is in progress, or after the Gate failed on a build run
+    stuck for a day (#981), nobody checks that the monitoring is alive or
+    that the month is within budget. The red run opens an issue, so it isn't
+    silent any more. Let only the drift steps wait for a build, and run the
+    heartbeat and the budget whenever the cluster runs. Touches
+    `.github/workflows/`, so needs a human. Found in #981.
+
+301. **A queued deploy is cancelled when another run joins the `production`
+    queue.** GitHub keeps one pending job per group and a newcomer replaces
+    it, and the deploy job, Catch up, Park and the Production check all use
+    the group. Two cases: a scheduled check, Park or Catch up that queues
+    while a deploy waits takes its place before its own Gate runs, so
+    `build-in-progress.sh` can't prevent it; and with one deploy running and
+    a second waiting, a third merge's deploy cancels the second, while the
+    third's plan only diffs `HEAD^..HEAD` and leaves out what the second
+    changed. No build-push run on main has ended as cancelled so far. GitHub
+    now has `queue: max`, which lets up to 100 wait. Touches
+    `.github/workflows/`, so needs a human. Found in #981. Filed as #986.
+
+302. **`infrastructure/kubernetes/management-api/README.md` applies the
+    manifest without saying where.** Its "Deploy" section runs `kubectl apply
+    -f deployment.yaml`, which works on k3d and not on AKS (#979). Say it is
+    for k3d, and point to `deploy-core-azure.sh` and
+    `docs/operator/billing.md` for production. The guard from #979 reads
+    `docs/` only. Found in #979.
+
+305. **The tenant bridge loses copies that went through a converter or filter
+    in the shared pipeline.** `handleSourceMessage`
+    (`src/cmd/tenant-consumer/bridge.go`) copies the source envelope's
+    metadata as it is, `_last_processed_by` included, so in the receiving
+    pipeline a node fed by the tenant source acks such a copy unsent. Found in
+    #973. Filed as #984.
+
+306. **Tenant bridge: a re-run request ignores whether the owner stopped the
+    pipeline.** `triggerSourcePipeline` (`src/cmd/tenant-consumer/bridge.go`)
+    doesn't go through the management API's start path. Read from the code,
+    not reproduced. Found in #973. Filed as #985.
+
+311. **A Google Cloud Storage call to an endpoint that does not answer keeps
+    retrying until its context ends.** List and Get against a closed port had
+    returned nothing after 60 s, so a poll cycle hangs without a log line while
+    the network is down. S3 and Azure give up after three or four attempts.
+    Bound it with the client's retry options or a context per call. Found in
+    #872.
+
+312. **A cloud-storage source that can't open its store or event queue gives
+    the tenant no reason.** `runPoller` and `runEventLoop`
+    (`src/cmd/cloud-storage-consumer/service.go`) log the error and call
+    `finishConn` with status `error`, which leaves `last_error` empty. Write
+    `safeurl.TenantText(err)` there, as the refused starts do. Since #872 an
+    unusable Azure endpoint ends up here as well. Found in the #988 review.
+
+313. **Two narrow ways an answer can still put text in a storage error.**
+    The error code is kept when it is one word (`redact.go`), so an answer
+    can choose a word for it, through `<Code>`, `x-ms-error-code` or a JSON
+    `code`. And `cleanPlain` keeps a JSON decode error from the last answer of
+    a GCS resumable upload (`gcs.go`), which can quote the session URL; the
+    session has ended by then. Allow only known codes or letters without
+    digits, and clean every error from `w.Close()` strictly. Found in the
+    review of #988.
+
+315. **"All shared pipelines" can't be started.** The editor offers it for a
+    tenant source, but `nodeconfig.go` requires
+    `tenant.source_connection_id`, so a start is refused. The bridge handles
+    it (one durable per shared pipeline). Drop the requirement when
+    `tenant.connection_id` is set, or take the choice out of the editor. When
+    a node goes from all pipelines back to one, its durable resumes at its
+    old position, so check for repeated copies then. Found in the
+    tenant-agreement work (`plans/tenant-agreement.md`).
+
+316. **Record what a bridge carries in the data access log.** Only data posted
+    to `/api/v1/tenant/{id}/data` is written to `tenant_data_access_log`. One
+    row per message is too much for a busy bridge, so decide on a summary per
+    pipeline and hour. `docs/guide/data-sharing.md` says it isn't recorded.
+
+317. **Apply an agreement's hourly limit to bridges.** `rate_limit_per_hour`
+    only counts posted data. Decide whether a bridge over the limit waits or
+    stops.
+
+318. **A copy a bridge can't publish ends in the sharing workspace's
+    dead-letter queue.** `messaging.Subscribe` dead-letters under the
+    message's own subject after five attempts, so the receiving workspace
+    doesn't see it. Refused copies already go to the receiver's queue.
+
+320. **Two nodes with the same id pass the save check.** `ValidateDAG`
+    (`src/pkg/managementapi/validator.go`) doesn't refuse duplicate node
+    ids. The builder can't draw them, only the API can save them, and a
+    pipeline whose one source is listed twice is then refused at start with
+    a reason that names the same id twice. Refuse duplicates on save. Found
+    in the review of #987.
+
+321. **Start a bridge at the agreement, not at the start of the stream.** New
+    durables in `cmd/tenant-consumer` start at the oldest copy the stream
+    keeps (72 hours), and an old one resumes where it stopped. Skip copies
+    older than the agreement's approval, and older than a re-approval. Found
+    in the review of #992.
+
+322. **Small hardening in the bridge.** Hash the dead-letter message id
+    (`VRSKY_DATA-<seq>-<conn>`) so the receiving workspace doesn't see the
+    source's stream sequence; allow claim-check keys under
+    `spill/<source>/<carried pipeline>/` only; give the agreement reread a
+    context, since a hanging database holds its lock for 5 seconds per
+    pipeline. Found in the review of #992.
+
+323. **The tenant source editor lists agreements a bridge can't use.**
+    `PropertyEditor.tsx` offers send-only and reverse agreements; such a bridge
+    ends with status `error`. List only the requester's `receive` and `both`
+    agreements. Found in the review of #992.
+
+324. **Four bridge tests are missing.** No test covers the field filter's depth
+    limit, a bridge that stops on its timer with no message after a revoke, the
+    replay query against Postgres (the fake database ignores the SQL), or a
+    dead-letter entry's metadata. Each survived a mutation in the review of
+    #992.
+
+325. **Other editor endpoints don't look up a stored credential either.**
+    #887 fixed the database connectors. Still reading only what is typed:
+    sftp-consumer's and cloud-storage-consumer's Test Connection (their
+    sample data does look it up), and both endpoints of kafka-consumer and
+    rabbitmq-consumer and the sample data of api-consumer. A saved node
+    with a stored credential therefore fails there, or says none is set.
+    The builder also leaves the `_secret_id` out for Kafka, RabbitMQ and
+    API in `schemaDiscovery.ts` and `PropertyEditor.tsx`, and
+    `buildTestTarget` drops it for `api`. Reproduce per connector, then
+    move `withStoredPassword` (copied in both database connectors) into a
+    shared package and use it for all of them. Found in #887, from reading
+    the code.
 
 ## Human
 
@@ -2228,27 +2366,3 @@ Last updated 2026-10-28.
     #912). Options: hand the workspace to another owner, refuse like the
     last-owner guard does, or keep deleting with a clearer warning. Once
     decided, an agent can build it. Now issue #920.
-
-295. **Onboarding swallows a refused start.** `OnboardingWizard.deploy`
-    catches a failed `/start` and moves on ("best-effort"), so a template
-    that the API refuses to start (`NodeConfigError`) lands the user on the
-    canvas with a stopped pipeline and no reason. Show `refusalMessage`
-    (`ui/src/utils/refusalReasons.ts`) on the done step or as a toast. Found
-    in #964.
-296. **Saved nodes have no names to show in a refusal.** On the connection
-    list and detail pages a refused start names nodes by id, since a saved
-    node carries no label (the canvas label is not sent). Send the label in
-    the node config, or look the name up from the type, so those pages can
-    use `refusalMessage`'s node names too. Found in #964.
-325. **Other editor endpoints don't look up a stored credential either.**
-    #887 fixed the database connectors. Still reading only what is typed:
-    sftp-consumer's and cloud-storage-consumer's Test Connection (their
-    sample data does look it up), and both endpoints of kafka-consumer and
-    rabbitmq-consumer and the sample data of api-consumer. A saved node
-    with a stored credential therefore fails there, or says none is set.
-    The builder also leaves the `_secret_id` out for Kafka, RabbitMQ and
-    API in `schemaDiscovery.ts` and `PropertyEditor.tsx`, and
-    `buildTestTarget` drops it for `api`. Reproduce per connector, then
-    move `withStoredPassword` (copied in both database connectors) into a
-    shared package and use it for all of them. Found in #887, from reading
-    the code.

@@ -65,8 +65,6 @@ func (f *srFixture) ssNoLateExec(t *testing.T, what string) {
 	}
 }
 
-var ssDCCols = []string{"allowed_fields", "denied_fields", "shared_connection_ids"}
-
 // ssFailures are the bridge setup failures the fixtures can drive, each with
 // the data-connection lookup the failing bridge makes first.
 var ssFailures = []struct {
@@ -78,7 +76,7 @@ var ssFailures = []struct {
 		name: "no approved data connection",
 		cfg:  TenantConsumerConfig{SourceTenantID: srSourceTenant, SourceConnectionID: srSourceConn},
 		expect: func(m sqlmock.Sqlmock) {
-			m.ExpectQuery("FROM tenant_data_connections").WithArgs(srTenant, srSourceTenant).
+			srExpectAgreement(m, srSourceTenant).
 				WillReturnError(sqlmock.ErrCancelled)
 		},
 	},
@@ -86,8 +84,8 @@ var ssFailures = []struct {
 		name: "source connection not shared",
 		cfg:  TenantConsumerConfig{SourceTenantID: srSourceTenant, SourceConnectionID: srSourceConn},
 		expect: func(m sqlmock.Sqlmock) {
-			m.ExpectQuery("FROM tenant_data_connections").WithArgs(srTenant, srSourceTenant).
-				WillReturnRows(sqlmock.NewRows(ssDCCols).AddRow(nil, nil, []byte(`["conn-other"]`)))
+			srExpectAgreement(m, srSourceTenant).
+				WillReturnRows(srAgreementRows("conn-other"))
 		},
 	},
 	{
@@ -95,8 +93,8 @@ var ssFailures = []struct {
 		name: "subscribe fails",
 		cfg:  TenantConsumerConfig{SourceTenantID: "bad.>", SourceConnectionID: srSourceConn},
 		expect: func(m sqlmock.Sqlmock) {
-			m.ExpectQuery("FROM tenant_data_connections").WithArgs(srTenant, "bad.>").
-				WillReturnRows(sqlmock.NewRows(ssDCCols).AddRow(nil, nil, nil))
+			srExpectAgreement(m, "bad.>").
+				WillReturnRows(srAgreementRows(srSourceConn))
 		},
 	},
 }

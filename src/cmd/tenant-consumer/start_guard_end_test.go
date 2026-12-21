@@ -322,7 +322,7 @@ func geSettleB(t *testing.T, f *srFixture, b *activeConn) {
 }
 
 // geEndings are the bridge setup failures of ssFailures; each makes its
-// data-connection lookup before failBridge writes "error".
+// data-connection lookup before endBridge writes "error".
 func geEndings() []geEnding {
 	var out []geEnding
 	for _, tc := range ssFailures {

@@ -369,7 +369,7 @@ function TenantConsumerConfig({
                 ]}
               />
             ) : (
-              <p style={{ fontSize: '12px', color: '#9ca3af', marginTop: '8px' }}>No specific pipelines shared — will receive all data from this connection.</p>
+              <p style={{ fontSize: '12px', color: '#9ca3af', marginTop: '8px' }}>This connection shares no pipelines, so there is nothing to receive.</p>
             )
           )}
         </>

@@ -152,8 +152,7 @@ func (r *PostgresRepository) ApproveConnectionRequest(ctx context.Context, reque
 	// shared_connection_ids is NOT NULL DEFAULT '[]'. Because the INSERT lists
 	// the column explicitly, passing a nil ([]byte == NULL) violates the
 	// not-null constraint and the approve fails with a 500. Default to an empty
-	// JSON array so "share everything" approvals (no specific connection IDs)
-	// succeed.
+	// JSON array, which shares no pipelines.
 	sharedJSON := []byte("[]")
 	if sharedConnectionIDs != nil {
 		sharedJSON, _ = json.Marshal(sharedConnectionIDs)
@@ -368,19 +367,69 @@ func (r *PostgresRepository) ListDataAccessLog(ctx context.Context, targetTenant
 	return results, total, rows.Err()
 }
 
-func (r *PostgresRepository) PauseConnectionsByDataConnection(ctx context.Context, tenantID, dataConnectionID string) (int64, error) {
-	result, err := r.db.ExecContext(ctx, `
+func (r *PostgresRepository) PauseConnectionsByDataConnection(ctx context.Context, tenantID, dataConnectionID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
 		UPDATE connections
-		SET status = 'stopped', updated_at = NOW(), last_error = 'Tenant data connection revoked'
+		SET status = 'stopped', stopped_at = NOW(), updated_at = NOW(), last_error = 'Tenant data connection revoked'
 		WHERE tenant_id = $1
 		  AND status = 'running'
-		  AND source_config->>'type' = 'tenant'
-		  AND source_config->>'connection_id' = $2
+		  AND EXISTS (
+			SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(nodes) = 'array' THEN nodes ELSE '[]'::jsonb END) AS node
+			WHERE node->>'type' = 'consumer'
+			  AND node->'config'->'tenant'->>'connection_id' = $2::text
+		  )
+		RETURNING id::text
 	`, tenantID, dataConnectionID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// receivingAgreement is the active data connection under which receiverID may
+// read from sourceID, or ErrDataConnectionNotFound. Only the requester
+// receives, and only with permission 'receive' or 'both'; the target shares
+// its own pipelines. Of several, the newest that shares pipelineID wins, else
+// the newest. The tenant bridge picks the same way (cmd/tenant-consumer).
+func receivingAgreement(ctx context.Context, db *sql.DB, receiverID, sourceID, pipelineID string) (*TenantDataConnection, error) {
+	var conn TenantDataConnection
+	var allowed, denied, shared []byte
+	err := db.QueryRowContext(ctx, `
+		SELECT id::text, allowed_fields, denied_fields, shared_connection_ids
+		FROM tenant_data_connections
+		WHERE requester_tenant_id = $1 AND target_tenant_id = $2
+		  AND status = 'active' AND permission_type IN ('receive', 'both')
+		ORDER BY shared_connection_ids @> to_jsonb($3::text) DESC, created_at DESC, id
+		LIMIT 1
+	`, receiverID, sourceID, pipelineID).Scan(&conn.ID, &allowed, &denied, &shared)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrDataConnectionNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range []struct {
+		raw  []byte
+		into *[]string
+	}{{allowed, &conn.AllowedFields}, {denied, &conn.DeniedFields}, {shared, &conn.SharedConnectionIDs}} {
+		if len(f.raw) == 0 {
+			continue
+		}
+		// A list that cannot be read is not an empty list.
+		if err := json.Unmarshal(f.raw, f.into); err != nil {
+			return nil, fmt.Errorf("data connection %s: a field or pipeline list is not a list of names", conn.ID)
+		}
+	}
+	return &conn, nil
 }
 
 func (r *PostgresRepository) GetTenantByAPIKeyHash(ctx context.Context, keyHash string) (*Tenant, error) {

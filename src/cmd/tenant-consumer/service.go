@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ValueRetail/vrsky/pkg/claimcheck"
+	"github.com/ValueRetail/vrsky/pkg/objectstore"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 	"github.com/nats-io/nats.go"
 )
@@ -34,6 +36,15 @@ type tenantConsumer struct {
 	// is the SDK default. Tests shorten it.
 	retryPolicy sdk.RetryPolicy
 
+	// Large payloads (claim-check): the store, nil when unconfigured, and the
+	// cap on what is buffered. largeMu lets one through at a time.
+	spill        objectstore.ObjectStore
+	rehydrateMax int64
+	largeMu      sync.Mutex
+
+	// recheckEvery overrides agreementRecheck in tests.
+	recheckEvery time.Duration
+
 	startSub *nats.Subscription
 	stopSub  *nats.Subscription
 }
@@ -53,6 +64,12 @@ func (s *tenantConsumer) Configure(ctx context.Context, res *sdk.Resources) erro
 	s.nc = res.NATS
 	s.logger = res.Logger
 	s.activeBridges = make(map[string]*activeConn)
+	store, err := claimcheck.OpenStoreFromEnv(ctx, res.Logger)
+	if err != nil {
+		return err
+	}
+	s.spill = store
+	s.rehydrateMax = payloadCap(claimcheck.RehydrateMaxFromEnv(res.Logger))
 	res.Health.SetReady(true)
 	return nil
 }
@@ -259,8 +276,11 @@ func (s *tenantConsumer) handleStopCommand(msg *nats.Msg) {
 	}
 }
 
-// TenantConsumerConfig holds config extracted from a tenant consumer node
+// TenantConsumerConfig holds config extracted from a tenant consumer node.
+// Without SourceConnectionID the node reads every pipeline its agreement
+// shares. AgreementID is empty in nodes saved before the editor stored it.
 type TenantConsumerConfig struct {
+	AgreementID        string `json:"connection_id"`
 	SourceTenantID     string `json:"source_tenant_id"`
 	SourceConnectionID string `json:"source_connection_id"`
 }
@@ -327,5 +347,13 @@ func (s *tenantConsumer) updateConnectionStatus(connectionID, tenantID, status s
 		query = `UPDATE connections SET status = $1, stopped_at = NOW(), updated_at = NOW() WHERE id = $2 AND tenant_id = $3`
 	}
 	_, err := s.db.Exec(query, status, connectionID, tenantID)
+	return err
+}
+
+// writeBridgeEnd is the status write of a bridge that ended on its own, with
+// the reason as last_error.
+func (s *tenantConsumer) writeBridgeEnd(connectionID, tenantID, status, reason string) error {
+	_, err := s.db.Exec(`UPDATE connections SET status = $1, last_error = $4, stopped_at = NOW(), updated_at = NOW()
+		WHERE id = $2 AND tenant_id = $3`, status, connectionID, tenantID, reason)
 	return err
 }
