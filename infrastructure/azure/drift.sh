@@ -21,6 +21,9 @@
 #   name absent:not-running latest-digest     a required service is not running
 # The marker is one token whose first seven characters stand where "sha256:"
 # does, so the Compare step's table shows "not-running" in the running column.
+#
+# A running.txt line "name scaled-to-zero" (a Deployment set to 0 replicas,
+# switched off on purpose) satisfies DRIFT_REQUIRED and is never compared.
 # Nothing on stdout means production is at main. Exit 0 either way; the
 # caller decides what to do. Pure text in, text out: TestDriftDetection.
 set -euo pipefail
@@ -34,6 +37,7 @@ required=${DRIFT_REQUIRED-management-api ui data-filter data-converter alert-res
 
 awk -v required="$required" '
   NR == FNR { if (NF >= 2) latest[$1] = $2; next }
+  NF >= 2 && $2 == "scaled-to-zero" { running[$1] = 1; next }
   NF >= 2 {
     running[$1] = 1
     key = $1 " " $2

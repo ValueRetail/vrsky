@@ -239,6 +239,11 @@ service not running* and the CI failure alert opens its issue. Every red
 run adds a comment there until the pod runs; a run while the cluster is
 parked is green and closes it.
 
+A core service whose Deployment is set to 0 replicas is switched off on
+purpose and is not reported: the run notes it as *Switched off* and stays
+green. The alert-responder runs this way today. To switch one back on:
+`kubectl -n vrsky-platform scale deploy <name> --replicas=1`.
+
 The same run also dispatches Catch up (connectors only when a connector
 drifted), but only if no Catch up has started in the last six hours.
 Catch up fixes two of the common causes by itself: pods still pulling
