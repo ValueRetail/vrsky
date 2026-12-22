@@ -13,7 +13,8 @@
 # dispatches Catch up itself — connectors included only when a connector
 # drifted. A core service with no running pod, still missing at a second
 # look five minutes later, turns the run red, and dispatches Catch up only
-# if none ran in the last six hours (#948). It writes nothing else. A stopped cluster, or a build in progress
+# if none ran in the last six hours (#948). A Deployment set to 0 replicas
+# is off on purpose and only noted, never red. It writes nothing else. A stopped cluster, or a build in progress
 # on main (the deploy job will roll it in a minute), makes it exit green
 # without looking (plans/digest-drift.md).
 name: Production check
@@ -105,6 +106,10 @@ jobs:
         # every run. After the wait the Gate's build check runs again, so a
         # dispatch never takes a deploy's place in the `production` queue.
         run: |
+          off=$(awk '$2 == "scaled-to-zero" {printf "%s ", $1}' running.txt)
+          if [ -n "$off" ]; then
+            echo "::notice title=Switched off::${off}set to 0 replicas on purpose, so not checked."
+          fi
           infrastructure/azure/drift.sh running.txt latest.txt > drift.txt
           looked=false second=ok
           if grep -q ' absent:' drift.txt; then

@@ -19,6 +19,9 @@
 #   name running-digest latest-digest
 #   name running-digest (not in registry)     a renamed image cannot hide
 #   name absent:not-running latest-digest     a required service is not running
+#
+# A running.txt line "name scaled-to-zero" (a Deployment set to 0 replicas,
+# switched off on purpose) satisfies DRIFT_REQUIRED and is never compared.
 # The marker is one token whose first seven characters stand where "sha256:"
 # does, so the Compare step's table shows "not-running" in the running column.
 # Nothing on stdout means production is at main. Exit 0 either way; the
@@ -34,6 +37,7 @@ required=${DRIFT_REQUIRED-management-api ui data-filter data-converter alert-res
 
 awk -v required="$required" '
   NR == FNR { if (NF >= 2) latest[$1] = $2; next }
+  NF >= 2 && $2 == "scaled-to-zero" { running[$1] = 1; next }
   NF >= 2 {
     running[$1] = 1
     key = $1 " " $2

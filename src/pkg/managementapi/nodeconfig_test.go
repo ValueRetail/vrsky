@@ -2396,6 +2396,13 @@ func driftMissingCore(t *testing.T) {
 		{"required but not in the registry", "", only("ghost-api"), []string{"ghost-api absent:not-running (not in registry)"}},
 		{"explicit list replaces the default", "", only("ui"), []string{"ui absent:not-running " + b}},
 		{"empty list requires nothing", "", only(""), nil},
+		// A Deployment set to 0 replicas is off on purpose: not missing, not
+		// compared, and not "not in registry" either.
+		{"core set to 0 replicas", strings.Replace(allCore, "alert-responder "+e+"\n", "alert-responder scaled-to-zero\n", 1), nil, nil},
+		{"required, set to 0, not in the registry", "ghost-api scaled-to-zero\n", only("ghost-api"), nil},
+		{"connector set to 0 is not drift", allCore + "old-consumer scaled-to-zero\n", nil, nil},
+		{"set to 0 does not hide another missing core", strings.Replace(withoutAPI, "alert-responder "+e+"\n", "alert-responder scaled-to-zero\n", 1), nil,
+			[]string{"management-api absent:not-running " + a}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2490,14 +2497,24 @@ func TestRunningDigests(t *testing.T) {
    "status":{"phase":"Running","containerStatuses":[
      {"name":"ui","image":"` + acr + `ui@` + uiDigest + `","imageID":"` + acr + `ui@` + uiDigest + `"}]}}
 ]}`
+	// Deployments: alert-responder set to 0 replicas on purpose (production
+	// since before 2026-12-22), management-api at 1, and a non-VRSky image
+	// at 0, which is not ours to report.
+	platformDeploy := `{"items":[
+  {"spec":{"replicas":0,"template":{"spec":{"containers":[{"name":"alert-responder","image":"` + acr + `alert-responder:latest"}]}}}},
+  {"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"management-api","image":"` + acr + `management-api@` + apiDigest + `"}]}}}},
+  {"spec":{"replicas":0,"template":{"spec":{"containers":[{"name":"debug","image":"busybox:1.36"}]}}}}
+]}`
 	dir := t.TempDir()
-	for name, body := range map[string]string{"vrsky-platform.json": platform, "vrsky-ui.json": ui} {
+	for name, body := range map[string]string{"vrsky-platform.json": platform, "vrsky-ui.json": ui,
+		"vrsky-platform-deploy.json": platformDeploy, "vrsky-ui-deploy.json": `{"items":[]}`} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// kubectl get pods -n <ns> -o json
-	stub := "#!/bin/sh\n[ \"$1 $2 $3\" = \"get pods -n\" ] || { echo \"stub kubectl: unexpected $*\" >&2; exit 99; }\ncat \"$STUB_DIR/$4.json\"\n"
+	// kubectl get deployments -n <ns> -o json
+	stub := "#!/bin/sh\ncase \"$1 $2 $3\" in\n\"get pods -n\") cat \"$STUB_DIR/$4.json\" ;;\n\"get deployments -n\") cat \"$STUB_DIR/$4-deploy.json\" ;;\n*) echo \"stub kubectl: unexpected $*\" >&2; exit 99 ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(stub), 0o755); err != nil { //nolint:gosec // the stub must be executable
 		t.Fatal(err)
 	}
@@ -2514,7 +2531,7 @@ func TestRunningDigests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("running-digests.sh: %v\n%s", err, out)
 	}
-	want := "data-converter " + convDigest + "\nmanagement-api " + apiDigest + "\nsitoo-consumer " + connDigest + "\nui " + uiDigest + "\n"
+	want := "alert-responder scaled-to-zero\ndata-converter " + convDigest + "\nmanagement-api " + apiDigest + "\nsitoo-consumer " + connDigest + "\nui " + uiDigest + "\n"
 	if string(out) != want {
 		t.Errorf("running-digests.sh\n got %q\nwant %q", out, want)
 	}
@@ -2526,7 +2543,6 @@ func TestRunningDigests(t *testing.T) {
 	latest := "management-api " + newer + "\nsitoo-consumer " + connDigest + "\nui " + uiDigest + "\ndata-filter " + pendDigest + "\ndata-converter " + convDigest + "\n"
 	got := drift(t, string(out), latest, nil)
 	wantDrift := []string{
-		"alert-responder absent:not-running (not in registry)",
 		"data-filter absent:not-running " + pendDigest,
 		"management-api " + apiDigest + " " + newer,
 	}

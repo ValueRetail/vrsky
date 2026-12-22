@@ -18,8 +18,13 @@
 # pinned digest stands in; with neither the line is dropped, never printed as
 # "null", which would never equal :latest and dispatch Catch up every run. A
 # core service dropped this way is still caught: drift.sh requires it.
+#
+# A Deployment set to 0 replicas is switched off on purpose (the
+# alert-responder, 2026-12-22): it prints "name scaled-to-zero" so drift.sh
+# does not report it as a core service that failed to start.
 set -euo pipefail
 
+{
 for ns in vrsky-platform vrsky-ui; do
   kubectl get pods -n "$ns" -o json
 done | jq -r '
@@ -35,4 +40,14 @@ done | jq -r '
      else "" end) as $digest
   | select($digest | startswith("sha256:"))
   | "\($image | split("/")[-1] | split("@")[0] | split(":")[0]) \($digest)"
-' | sort -u
+'
+for ns in vrsky-platform vrsky-ui; do
+  kubectl get deployments -n "$ns" -o json
+done | jq -r '
+  .items[]
+  | select(.spec.replicas == 0)
+  | .spec.template.spec.containers[]?
+  | select((.image // "") | contains("/vrsky/"))
+  | "\(.image | split("/")[-1] | split("@")[0] | split(":")[0]) scaled-to-zero"
+'
+} | sort -u
