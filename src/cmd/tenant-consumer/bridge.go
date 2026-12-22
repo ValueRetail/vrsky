@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ValueRetail/vrsky/pkg/claimcheck"
@@ -33,6 +34,11 @@ type bridge struct {
 	carries        map[string]bool // the shared pipelines' subjects
 	dlq            *messaging.Publisher
 	logger         *slog.Logger
+
+	// routes holds what the bridge takes from each shared pipeline (#984),
+	// read again with the agreement; see pipelineRoute.
+	routesMu sync.Mutex
+	routes   map[string]cachedRoute
 
 	ctx    context.Context
 	end    context.CancelCauseFunc // ends the bridge, the agreement's end as the cause
@@ -226,7 +232,23 @@ func (b *bridge) handle(ctx context.Context, msg *nats.Msg, floor uint64) error 
 		<-b.halted
 		return err
 	}
-	return b.forward(ctx, msg.Data, fmt.Sprintf("%s-%d", meta.Stream, meta.Sequence.Stream),
+	var env envelope.Envelope
+	if err := json.Unmarshal(msg.Data, &env); err != nil {
+		b.logger.Error("Failed to unmarshal envelope", "error", err)
+		return nil
+	}
+	// Only the copies the shared pipeline's destinations take (#984).
+	pipeline := strings.TrimPrefix(msg.Subject, messaging.DataSubject(b.sourceTenantID, ""))
+	carry, err := b.takes(pipeline, &env)
+	if err != nil {
+		<-b.halted
+		return err
+	}
+	if !carry {
+		b.logger.Debug("Skipping a copy the shared pipeline's destinations do not take", "source_connection_id", pipeline)
+		return nil
+	}
+	return b.forward(ctx, &env, fmt.Sprintf("%s-%d", meta.Stream, meta.Sequence.Stream),
 		meta.NumDelivered >= messaging.MaxDeliveryAttempts)
 }
 
@@ -250,19 +272,13 @@ func (s *tenantConsumer) endBridge(own *activeConn, connectionID, tenantID, stat
 // pipeline. copyID names the source copy in the dead-letter queue's duplicate
 // window. Returns nil for what a retry cannot change and the error for what
 // it can, so the caller NAKs and the message is redelivered rather than lost.
-func (b *bridge) forward(ctx context.Context, data []byte, copyID string, lastAttempt bool) error {
-	var env envelope.Envelope
-	if err := json.Unmarshal(data, &env); err != nil {
-		b.logger.Error("Failed to unmarshal envelope", "error", err)
-		return nil
-	}
-
+func (b *bridge) forward(ctx context.Context, env *envelope.Envelope, copyID string, lastAttempt bool) error {
 	if env.PayloadRef != "" {
 		// One offloaded payload at a time in this worker, whole in memory
 		// until it is published.
 		b.s.largeMu.Lock()
 		defer b.s.largeMu.Unlock()
-		reason, err := b.load(&env)
+		reason, err := b.load(env)
 		if err != nil && (!lastAttempt || b.ctx.Err() != nil) {
 			return err
 		}
@@ -284,7 +300,9 @@ func (b *bridge) forward(ctx context.Context, data []byte, copyID string, lastAt
 		payload, env.Payload = filtered, nil
 	}
 
-	// Create new envelope for the target tenant's pipeline
+	// A new envelope for the receiving pipeline. It starts there as a copy of
+	// its tenant source: no _last_processed_by, and of the source copy's
+	// metadata only what carriedMetadata keeps (#984).
 	newEnv := &envelope.Envelope{
 		ID:            uuid.New().String(),
 		TenantID:      b.tenantID,
@@ -295,7 +313,7 @@ func (b *bridge) forward(ctx context.Context, data []byte, copyID string, lastAt
 		Source:        "tenant-consumer:" + b.sourceTenantID,
 		CurrentStep:   0,
 		StepHistory:   []string{"tenant-consumer"},
-		Metadata:      env.Metadata,
+		Metadata:      carriedMetadata(env.Metadata),
 		CreatedAt:     time.Now().UTC(),
 	}
 
@@ -397,9 +415,26 @@ func (b *bridge) replayOrTrigger(pipelineID string) {
 		b.s.triggerSourcePipeline(b.sourceTenantID, pipelineID, logger)
 		return
 	}
+	var env envelope.Envelope
+	if err := json.Unmarshal(lastPayload, &env); err != nil {
+		logger.Error("Cached data is not an envelope", "error", err)
+		return
+	}
+	// The cache holds a copy from the pipeline's source. When its
+	// destinations take another node's copies instead, the pipeline is asked
+	// to run (#984).
+	carry, err := b.takes(pipelineID, &env)
+	if err != nil {
+		return
+	}
+	if !carry {
+		logger.Info("Cached data is not what the pipeline delivers, triggering source pipeline")
+		b.s.triggerSourcePipeline(b.sourceTenantID, pipelineID, logger)
+		return
+	}
 	// Best-effort: this isn't on the JetStream ack path, so log a failure
 	// rather than NAK.
-	if err := b.forward(b.ctx, lastPayload, "replay-"+pipelineID, true); err != nil {
+	if err := b.forward(b.ctx, &env, "replay-"+pipelineID, true); err != nil {
 		logger.Error("Failed to replay cached data from source", "error", err)
 		return
 	}
