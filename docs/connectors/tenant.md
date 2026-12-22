@@ -39,9 +39,48 @@ pipeline. The editor fills it in:
   to the other workspace's API and receives nothing.
 - When the source starts it replays the last payload of each pipeline it
   receives, under the same rules. A pipeline without one is asked to run.
+  The last payload is what the shared pipeline's source read, so when that
+  pipeline converts or filters before its destination, it is asked to run
+  instead of replaying. Replay at start only asks a running pipeline to run.
 
 A pipeline that can't start under its data connection gets the status `error`
 and a reason in `last_error`.
+
+## Which records arrive
+
+A tenant source receives the output of a shared pipeline: the records that
+pipeline's own destinations get, each once.
+
+| Shared pipeline | What the receiving workspace gets |
+|---|---|
+| source → destination | each record the source reads |
+| source → converter → destination | the converted records, not the originals; a converter that splits a file gives one record per part |
+| source → filter → destination | the records the filter passes |
+| two branches into destinations (say source → converter A → destination 1 and source → converter B → destination 2) | the records of both branches, so one per branch |
+| source → destination 1, and source → converter → destination 2 | the original and the converted record |
+| no destination | what the pipeline's last nodes put out: a source on its own gives what it reads, source → converter gives the converted records |
+| nodes saved without connections between them | everything any node puts out (such a destination takes everything too) |
+
+Two destinations on the same branch count once. A change to the shared
+pipeline counts within 10 seconds. A record is matched against the shared
+pipeline as it is when the bridge takes the record, not when the record was
+made, so records still waiting when the pipeline changes follow the new
+version. If the shared pipeline is deleted,
+nothing more of it arrives. While its settings can't be read, messages wait
+and are passed on once they can.
+
+Each record starts in the receiving pipeline as a new message from the tenant
+source, so every node there that is fed by the tenant source sees it. Of the
+sharing workspace's message metadata it keeps only:
+
+| Key | Kept as |
+|---|---|
+| `filename` | the file name without its folder |
+| `_converted` | `true`, when a converter made the record (a file destination then gives the name the new format's extension) |
+| `record_count` | the number |
+
+Everything else in the metadata is left behind, also keys a destination may
+read such as `kafka_key`. The payload's content type is kept.
 
 ## Field rules
 

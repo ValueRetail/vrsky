@@ -2217,8 +2217,8 @@ Last updated 2026-10-28.
     `docs/operator/billing.md` for production. The guard from #979 reads
     `docs/` only. Found in #979.
 
-305. **The tenant bridge loses copies that went through a converter or filter
-    in the shared pipeline.** `handleSourceMessage`
+305. ~~**The tenant bridge loses copies that went through a converter or filter
+    in the shared pipeline.**~~ (#984) `handleSourceMessage`
     (`src/cmd/tenant-consumer/bridge.go`) copies the source envelope's
     metadata as it is, `_last_processed_by` included, so in the receiving
     pipeline a node fed by the tenant source acks such a copy unsent. Found in
