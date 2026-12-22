@@ -2034,6 +2034,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#which-records-arrive" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which records arrive
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#field-rules" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2623,6 +2634,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#which-records-arrive" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which records arrive
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#field-rules" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2718,10 +2740,88 @@ pipeline. The editor fills it in:</p>
   when the permission is <strong>Receive</strong> or <strong>Both</strong>. With <strong>Send</strong> it can post data
   to the other workspace's API and receives nothing.</li>
 <li>When the source starts it replays the last payload of each pipeline it
-  receives, under the same rules. A pipeline without one is asked to run.</li>
+  receives, under the same rules. A pipeline without one is asked to run.
+  The last payload is what the shared pipeline's source read, so when that
+  pipeline converts or filters before its destination, it is asked to run
+  instead of replaying. Replay at start only asks a running pipeline to run.</li>
 </ul>
 <p>A pipeline that can't start under its data connection gets the status <code>error</code>
 and a reason in <code>last_error</code>.</p>
+<h2 id="which-records-arrive">Which records arrive<a class="headerlink" href="#which-records-arrive" title="Permanent link">&para;</a></h2>
+<p>A tenant source receives the output of a shared pipeline: the records that
+pipeline's own destinations get, each once.</p>
+<table>
+<thead>
+<tr>
+<th>Shared pipeline</th>
+<th>What the receiving workspace gets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>source → destination</td>
+<td>each record the source reads</td>
+</tr>
+<tr>
+<td>source → converter → destination</td>
+<td>the converted records, not the originals; a converter that splits a file gives one record per part</td>
+</tr>
+<tr>
+<td>source → filter → destination</td>
+<td>the records the filter passes</td>
+</tr>
+<tr>
+<td>two branches into destinations (say source → converter A → destination 1 and source → converter B → destination 2)</td>
+<td>the records of both branches, so one per branch</td>
+</tr>
+<tr>
+<td>source → destination 1, and source → converter → destination 2</td>
+<td>the original and the converted record</td>
+</tr>
+<tr>
+<td>no destination</td>
+<td>what the pipeline's last nodes put out: a source on its own gives what it reads, source → converter gives the converted records</td>
+</tr>
+<tr>
+<td>nodes saved without connections between them</td>
+<td>everything any node puts out (such a destination takes everything too)</td>
+</tr>
+</tbody>
+</table>
+<p>Two destinations on the same branch count once. A change to the shared
+pipeline counts within 10 seconds. A record is matched against the shared
+pipeline as it is when the bridge takes the record, not when the record was
+made, so records still waiting when the pipeline changes follow the new
+version. If the shared pipeline is deleted,
+nothing more of it arrives. While its settings can't be read, messages wait
+and are passed on once they can.</p>
+<p>Each record starts in the receiving pipeline as a new message from the tenant
+source, so every node there that is fed by the tenant source sees it. Of the
+sharing workspace's message metadata it keeps only:</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Kept as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>filename</code></td>
+<td>the file name without its folder</td>
+</tr>
+<tr>
+<td><code>_converted</code></td>
+<td><code>true</code>, when a converter made the record (a file destination then gives the name the new format's extension)</td>
+</tr>
+<tr>
+<td><code>record_count</code></td>
+<td>the number</td>
+</tr>
+</tbody>
+</table>
+<p>Everything else in the metadata is left behind, also keys a destination may
+read such as <code>kafka_key</code>. The payload's content type is kept.</p>
 <h2 id="field-rules">Field rules<a class="headerlink" href="#field-rules" title="Permanent link">&para;</a></h2>
 <p>The sharing workspace can list allowed and denied field names.</p>
 <table>
