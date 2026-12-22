@@ -2771,6 +2771,9 @@ func TestDriftCompareStep(t *testing.T) {
 		out      string // must be in the step's output
 	}{
 		{name: "no drift", running: atMain, exit: 0, out: "production is at main"},
+		// A Deployment set to 0 replicas: noted, never red, nothing dispatched.
+		{name: "core set to 0 replicas", running: replace(atMain, "alert-responder", alert, "scaled-to-zero"), exit: 0,
+			out: "::notice title=Switched off::alert-responder set to 0 replicas"},
 		{name: "core behind", running: replace(atMain, "management-api", api, old), exit: 0, dispatch: "false"},
 		{name: "connector behind", running: connBehind, exit: 0, dispatch: "true"},
 		{name: "absent, then running: a pod still starting", running: noAlert, second: atMain, exit: 0, out: "production is at main"},
