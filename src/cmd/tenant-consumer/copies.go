@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ValueRetail/vrsky/pkg/envelope"
 	"github.com/ValueRetail/vrsky/pkg/noderoute"
@@ -90,63 +92,97 @@ func routeOf(nodesJSON, edgesJSON []byte) (sharedRoute, error) {
 	return r, nil
 }
 
-// cachedRoute is one reading of a shared pipeline's route.
-type cachedRoute struct {
-	route  sharedRoute
+// sharedPipeline is what a bridge needs to know of one shared pipeline.
+type sharedPipeline struct {
+	route   sharedRoute // the copies it carries
+	running bool        // the pipeline's stored status is running
+}
+
+// cachedPipeline is one reading of a shared pipeline.
+type cachedPipeline struct {
+	sharedPipeline
 	readAt time.Time
 }
 
-// pipelineRoute returns what the bridge takes from pipeline. A reading counts
-// as long as one of the agreement does, so an edit to the shared pipeline
-// counts as soon. An error means the pipeline could not be read; a pipeline
-// that is gone, or whose nodes cannot be read, gives nothing.
-func (b *bridge) pipelineRoute(pipeline string) (sharedRoute, error) {
+// readShared returns the shared pipeline as last read. A reading counts as
+// long as one of the agreement does, so an edit to the shared pipeline counts
+// as soon. An error means the pipeline could not be read; a pipeline that is
+// gone, or whose nodes cannot be read, carries nothing and is not running.
+//
+// The lock is not held across the read, so a slow read holds up no handler of
+// another pipeline. Two handlers may then read the same pipeline at once; the
+// later reading wins, and both are current.
+func (b *bridge) readShared(pipeline string) (sharedPipeline, error) {
 	b.routesMu.Lock()
-	defer b.routesMu.Unlock()
-	if c, ok := b.routes[pipeline]; ok && time.Since(c.readAt) < b.watch.maxAge {
-		return c.route, nil
+	c, ok := b.routes[pipeline]
+	b.routesMu.Unlock()
+	if ok && time.Since(c.readAt) < b.watch.maxAge {
+		return c.sharedPipeline, nil
 	}
+
 	readAt := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), agreementReadTimeout)
+	ctx, cancel := context.WithTimeout(b.ctx, agreementReadTimeout)
 	defer cancel()
 	var nodesJSON, edgesJSON []byte
+	var status sql.NullString
 	// Scoped to the source workspace: the agreement names its pipelines only.
 	err := b.s.db.QueryRowContext(ctx,
-		`SELECT nodes, edges FROM connections WHERE id::text = $1 AND tenant_id = $2`,
-		pipeline, b.sourceTenantID).Scan(&nodesJSON, &edgesJSON)
-	var route sharedRoute
+		`SELECT nodes, edges, status FROM connections WHERE id::text = $1 AND tenant_id = $2`,
+		pipeline, b.sourceTenantID).Scan(&nodesJSON, &edgesJSON, &status)
+	var sp sharedPipeline
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		b.logger.Warn("The shared pipeline no longer exists; nothing of it is carried", "source_connection_id", pipeline)
 	case err != nil:
-		return sharedRoute{}, fmt.Errorf("read the shared pipeline: %w", err)
+		return sharedPipeline{}, fmt.Errorf("read the shared pipeline: %w", err)
 	default:
-		if route, err = routeOf(nodesJSON, edgesJSON); err != nil {
+		sp.running = status.String == "running"
+		if sp.route, err = routeOf(nodesJSON, edgesJSON); err != nil {
 			b.logger.Warn("Nothing of the shared pipeline is carried", "source_connection_id", pipeline, "error", err)
 		}
 	}
+
+	b.routesMu.Lock()
+	defer b.routesMu.Unlock()
 	if b.routes == nil {
-		b.routes = make(map[string]cachedRoute)
+		b.routes = make(map[string]cachedPipeline)
 	}
-	b.routes[pipeline] = cachedRoute{route: route, readAt: readAt}
-	return route, nil
+	b.routes[pipeline] = cachedPipeline{sharedPipeline: sp, readAt: readAt}
+	return sp, nil
 }
 
-// takes reports whether the bridge carries env, a copy from pipeline. While
-// the pipeline cannot be read it waits, as for the agreement, and the copy
-// stays in flight. It returns an error only when the bridge is stopping.
-func (b *bridge) takes(pipeline string, env *envelope.Envelope) (bool, error) {
-	last, _ := env.Metadata["_last_processed_by"].(string)
+// awaitShared is readShared that waits while the pipeline cannot be read, as
+// for the agreement, so the copy in hand stays in flight. It returns an error
+// only when the bridge is stopping.
+func (b *bridge) awaitShared(pipeline string) (sharedPipeline, error) {
 	for {
-		route, err := b.pipelineRoute(pipeline)
+		sp, err := b.readShared(pipeline)
 		if err == nil {
-			return route.takes(last), nil
+			return sp, nil
 		}
 		b.logger.Warn("Could not read the shared pipeline; holding the message", "source_connection_id", pipeline, "error", err)
 		if !sleep(b.ctx, agreementRetryWait) {
-			return false, context.Cause(b.ctx)
+			return sharedPipeline{}, context.Cause(b.ctx)
 		}
 	}
+}
+
+// takes reports whether the bridge carries env, a copy from pipeline. It
+// waits as awaitShared does. The caller checks the agreement again after it:
+// the wait can outlast a reading of the agreement.
+func (b *bridge) takes(pipeline string, env *envelope.Envelope) (bool, error) {
+	sp, err := b.awaitShared(pipeline)
+	if err != nil {
+		return false, err
+	}
+	return sp.route.takes(lastProcessedBy(env)), nil
+}
+
+// lastProcessedBy is env's _last_processed_by, "" for none, read as
+// noderoute.Route.Accepts reads it.
+func lastProcessedBy(env *envelope.Envelope) string {
+	last, _ := env.Metadata["_last_processed_by"].(string)
+	return last
 }
 
 // carriedMetadata is the metadata a bridged copy keeps of its source copy:
@@ -155,15 +191,15 @@ func (b *bridge) takes(pipeline string, env *envelope.Envelope) (bool, error) {
 // plans/issue-984-bridge-clean-envelope.md lists every key the source side
 // sets and why it crosses or not.
 //
-//   - filename: the base name, for destinations that name files after it.
+//   - filename: the base name, for destinations that name files after it;
+//     see baseName.
 //   - _converted: only true; says filename's extension is from before a
 //     conversion.
 //   - record_count: only a number.
 func carriedMetadata(src map[string]interface{}) map[string]interface{} {
 	out := map[string]interface{}{}
 	if name, ok := src["filename"].(string); ok {
-		name = name[strings.LastIndexAny(name, `/\`)+1:]
-		if name != "" && name != "." && name != ".." {
+		if name = baseName(name); name != "" {
 			out["filename"] = name
 		}
 	}
@@ -178,4 +214,35 @@ func carriedMetadata(src map[string]interface{}) map[string]interface{} {
 		return nil
 	}
 	return out
+}
+
+// maxFilename is the longest file name a bridged copy keeps, in bytes: what
+// common file systems allow.
+const maxFilename = 255
+
+// baseName is name without its folders or a drive (C:), control characters
+// or invalid UTF-8, cut to maxFilename bytes on a character boundary. "" when
+// nothing usable is left.
+func baseName(name string) string {
+	name = name[strings.LastIndexAny(name, `/\`)+1:]
+	if len(name) >= 2 && name[1] == ':' && ('a' <= name[0]|0x20 && name[0]|0x20 <= 'z') {
+		name = name[2:]
+	}
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(name, ""))
+	if len(name) > maxFilename {
+		cut := maxFilename
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = name[:cut]
+	}
+	if name == "." || name == ".." {
+		return ""
+	}
+	return name
 }

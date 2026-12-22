@@ -35,10 +35,10 @@ type bridge struct {
 	dlq            *messaging.Publisher
 	logger         *slog.Logger
 
-	// routes holds what the bridge takes from each shared pipeline (#984),
-	// read again with the agreement; see pipelineRoute.
+	// routes holds the last reading of each shared pipeline (#984), read
+	// again with the agreement; see readShared.
 	routesMu sync.Mutex
-	routes   map[string]cachedRoute
+	routes   map[string]cachedPipeline
 
 	ctx    context.Context
 	end    context.CancelCauseFunc // ends the bridge, the agreement's end as the cause
@@ -248,6 +248,12 @@ func (b *bridge) handle(ctx context.Context, msg *nats.Msg, floor uint64) error 
 		b.logger.Debug("Skipping a copy the shared pipeline's destinations do not take", "source_connection_id", pipeline)
 		return nil
 	}
+	// The wait for the pipeline can take longer than a reading of the
+	// agreement is good for.
+	if err := b.agreed(); err != nil {
+		<-b.halted
+		return err
+	}
 	return b.forward(ctx, &env, fmt.Sprintf("%s-%d", meta.Stream, meta.Sequence.Stream),
 		meta.NumDelivered >= messaging.MaxDeliveryAttempts)
 }
@@ -399,46 +405,55 @@ func (b *bridge) refuse(ctx context.Context, copyID, reason string) error {
 	return nil
 }
 
-// replayOrTrigger replays the pipeline's cached payload, or asks the pipeline
-// to run again when it has none. It never reads another pipeline's cache.
+// replayOrTrigger replays the pipeline's cached payload when the bridge
+// carries it, or else asks the pipeline to run again, if it is running. It
+// never reads another pipeline's cache.
 func (b *bridge) replayOrTrigger(pipelineID string) {
 	logger := b.logger.With("source_connection_id", pipelineID)
 	if err := b.agreed(); err != nil {
+		return
+	}
+	shared, err := b.awaitShared(pipelineID)
+	if err != nil {
 		return
 	}
 	// Scoped to the source tenant, so a connection id from another tenant can
 	// never be read.
 	var lastPayload []byte
 	_ = b.s.db.QueryRow("SELECT last_payload FROM connections WHERE id = $1 AND tenant_id = $2 AND last_payload IS NOT NULL", pipelineID, b.sourceTenantID).Scan(&lastPayload)
-	if lastPayload == nil {
-		logger.Info("No cached data, triggering source pipeline")
-		b.s.triggerSourcePipeline(b.sourceTenantID, pipelineID, logger)
-		return
+	var env *envelope.Envelope
+	if lastPayload != nil {
+		env = &envelope.Envelope{}
+		if err := json.Unmarshal(lastPayload, env); err != nil {
+			logger.Error("Cached data is not an envelope", "error", err)
+			return
+		}
 	}
-	var env envelope.Envelope
-	if err := json.Unmarshal(lastPayload, &env); err != nil {
-		logger.Error("Cached data is not an envelope", "error", err)
+	// The waits above can take longer than a reading of the agreement is
+	// good for.
+	if err := b.agreed(); err != nil {
 		return
 	}
 	// The cache holds a copy from the pipeline's source. When its
-	// destinations take another node's copies instead, the pipeline is asked
-	// to run (#984).
-	carry, err := b.takes(pipelineID, &env)
-	if err != nil {
+	// destinations take another node's copies instead, it is not replayed
+	// (#984).
+	if env != nil && shared.route.takes(lastProcessedBy(env)) {
+		// Best-effort: this isn't on the JetStream ack path, so log a failure
+		// rather than NAK.
+		if err := b.forward(b.ctx, env, "replay-"+pipelineID, true); err != nil {
+			logger.Error("Failed to replay cached data from source", "error", err)
+			return
+		}
+		logger.Info("Replayed cached data from source")
 		return
 	}
-	if !carry {
-		logger.Info("Cached data is not what the pipeline delivers, triggering source pipeline")
-		b.s.triggerSourcePipeline(b.sourceTenantID, pipelineID, logger)
+	// Only a running pipeline is asked to run.
+	if !shared.running {
+		logger.Info("No cached data to replay, and the source pipeline is not running; not asking it to run")
 		return
 	}
-	// Best-effort: this isn't on the JetStream ack path, so log a failure
-	// rather than NAK.
-	if err := b.forward(b.ctx, &env, "replay-"+pipelineID, true); err != nil {
-		logger.Error("Failed to replay cached data from source", "error", err)
-		return
-	}
-	logger.Info("Replayed cached data from source")
+	logger.Info("No cached data to replay, triggering source pipeline")
+	b.s.triggerSourcePipeline(b.sourceTenantID, pipelineID, logger)
 }
 
 // triggerSourcePipeline sends a start command to re-run a source pipeline

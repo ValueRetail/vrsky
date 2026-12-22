@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,7 +12,8 @@ import (
 
 // affectedBridgesQuery finds the bridges whose shared pipeline has a converter
 // or filter: since #984 they deliver that node's copies instead of the raw
-// ones. Read-only, for operators; it crosses workspaces on purpose. The PR of
+// ones. Only bridges an active agreement lets read the pipeline: the one the
+// node names, or any between the two workspaces when it names none. Read-only, for operators; it crosses workspaces on purpose. The PR of
 // #984 quotes it.
 const affectedBridgesQuery = `
 SELECT r.tenant_id AS receiving_workspace,
@@ -29,13 +31,15 @@ JOIN connections s
 WHERE n->>'type' = 'consumer'
   AND n->'config'->>'type' = 'tenant'
   AND (s.id::text = n->'config'->'tenant'->>'source_connection_id'
-       OR (COALESCE(n->'config'->'tenant'->>'source_connection_id', '') = ''
-           AND EXISTS (SELECT 1 FROM tenant_data_connections a
-                       WHERE a.requester_tenant_id::text = r.tenant_id
-                         AND a.target_tenant_id::text = s.tenant_id
-                         AND a.status = 'active'
-                         AND a.permission_type IN ('receive', 'both')
-                         AND a.shared_connection_ids ? s.id::text)))
+       OR COALESCE(n->'config'->'tenant'->>'source_connection_id', '') = '')
+  AND EXISTS (SELECT 1 FROM tenant_data_connections a
+              WHERE a.requester_tenant_id::text = r.tenant_id
+                AND a.target_tenant_id::text = s.tenant_id
+                AND a.status = 'active'
+                AND a.permission_type IN ('receive', 'both')
+                AND (COALESCE(n->'config'->'tenant'->>'connection_id', '') = ''
+                     OR a.id::text = n->'config'->'tenant'->>'connection_id')
+                AND a.shared_connection_ids ? s.id::text)
   AND EXISTS (SELECT 1 FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(s.nodes) = 'array' THEN s.nodes ELSE '[]'::jsonb END) AS m
               WHERE m->>'type' IN ('converter', 'filter'))
@@ -62,12 +66,16 @@ func TestAgreementPG_AffectedBridgesQuery(t *testing.T) {
 	plain := e.pipeline(source, "plain", plainGraph[0], plainGraph[1])
 	e.pipeline(source, "converts, not shared", converterGraph[0], converterGraph[1])
 	ag := e.agree(receiver, source, "receive", "active", []string{conv, flt, plain}, 0)
-	e.agree(other, source, "receive", "revoked", []string{conv}, 0)
+	revoked := e.agree(other, source, "receive", "revoked", []string{conv}, 0)
+	narrow := e.agree(receiver, source, "receive", "active", []string{plain}, 0)
 
 	named := e.pipeline(receiver, "named converter", bridgeNodes(ag, source, conv), `[{"source":"c1","target":"h1"}]`)
 	e.pipeline(receiver, "named plain", bridgeNodes(ag, source, plain), `[{"source":"c1","target":"h1"}]`)
 	all := e.pipeline(receiver, "all shared", bridgeNodes(ag, source, ""), `[{"source":"c1","target":"h1"}]`)
 	e.pipeline(other, "revoked, all shared", bridgeNodes("", source, ""), `[]`)
+	e.pipeline(other, "revoked, named", bridgeNodes(revoked, source, conv), `[]`)
+	e.pipeline(receiver, "named, its agreement doesn't share it", bridgeNodes(narrow, source, conv), `[]`)
+	e.pipeline(receiver, "named, the agreement doesn't exist", bridgeNodes("00000000-0000-0000-0000-000000000000", source, conv), `[]`)
 	e.pipeline(receiver, "not a bridge", converterGraph[0], converterGraph[1])
 	e.pipeline(receiver, "nodes not a list", `{"a":1}`, `[]`)
 
@@ -99,28 +107,37 @@ func TestAgreementPG_AffectedBridgesQuery(t *testing.T) {
 }
 
 // The bridge's read of a shared pipeline on Postgres: scoped to the source
-// workspace, and a pipeline that is gone gives nothing.
-func TestAgreementPG_PipelineRoute(t *testing.T) {
+// workspace, a pipeline that is gone gives nothing, and the stored status.
+func TestAgreementPG_ReadShared(t *testing.T) {
 	e := newAgPG(t)
 	source, other := e.tenant(), e.tenant()
 	conv := e.pipeline(source, "converts", converterGraph[0], converterGraph[1])
+	stopped := e.pipeline(source, "stopped", plainGraph[0], plainGraph[1])
+	if _, err := e.db.Exec(`UPDATE connections SET status = 'stopped' WHERE id = $1`, stopped); err != nil {
+		t.Fatal(err)
+	}
 	foreign := e.pipeline(other, "plain", plainGraph[0], plainGraph[1])
 	b := &bridge{s: e.c, sourceTenantID: source, watch: &agreementWatch{maxAge: time.Minute},
-		logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ctx: context.Background()}
 	for _, tc := range []struct {
 		name, pipeline string
 		carried        []string
+		running        bool
 	}{
-		{"the source workspace's pipeline", conv, []string{"conv"}},
-		{"another workspace's pipeline", foreign, nil},
-		{"not an id", "pipe-a", nil},
+		{"the source workspace's pipeline", conv, []string{"conv"}, true},
+		{"a stopped pipeline", stopped, []string{""}, false},
+		{"another workspace's pipeline", foreign, nil, false},
+		{"not an id", "pipe-a", nil, false},
 	} {
-		r, err := b.pipelineRoute(tc.pipeline)
+		sp, err := b.readShared(tc.pipeline)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
+		if sp.running != tc.running {
+			t.Errorf("%s: running = %v, want %v", tc.name, sp.running, tc.running)
+		}
 		for _, v := range []string{"", "conv"} {
-			if want := slices.Contains(tc.carried, v); r.takes(v) != want {
+			if want := slices.Contains(tc.carried, v); sp.route.takes(v) != want {
 				t.Errorf("%s: carries %q = %v, want %v", tc.name, v, !want, want)
 			}
 		}

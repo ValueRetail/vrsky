@@ -123,9 +123,12 @@ func (f *srFixture) expectRunning() {
 }
 
 // expectBridge is what a bridge reads first: the approved data connection,
-// which shares the source pipeline.
+// which shares the source pipeline, and then that pipeline, which runs
+// (#984).
 func (f *srFixture) expectBridge() {
 	srExpectAgreement(f.mock, srSourceTenant).WillReturnRows(srAgreementRows(srSourceConn))
+	f.mock.ExpectQuery("SELECT nodes, edges, status FROM connections").WithArgs(srSourceConn, srSourceTenant).
+		WillReturnRows(sqlmock.NewRows([]string{"nodes", "edges", "status"}).AddRow([]byte(`[]`), []byte(`[]`), "running"))
 }
 
 func srExpectAgreement(m sqlmock.Sqlmock, sourceTenant string) *sqlmock.ExpectedQuery {

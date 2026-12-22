@@ -41,7 +41,7 @@ pipeline. The editor fills it in:
   receives, under the same rules. A pipeline without one is asked to run.
   The last payload is what the shared pipeline's source read, so when that
   pipeline converts or filters before its destination, it is asked to run
-  instead of replaying.
+  instead of replaying. Replay at start only asks a running pipeline to run.
 
 A pipeline that can't start under its data connection gets the status `error`
 and a reason in `last_error`.
@@ -62,7 +62,10 @@ pipeline's own destinations get, each once.
 | nodes saved without connections between them | everything any node puts out (such a destination takes everything too) |
 
 Two destinations on the same branch count once. A change to the shared
-pipeline counts within 10 seconds. If the shared pipeline is deleted,
+pipeline counts within 10 seconds. A record is matched against the shared
+pipeline as it is when the bridge takes the record, not when the record was
+made, so records still waiting when the pipeline changes follow the new
+version. If the shared pipeline is deleted,
 nothing more of it arrives. While its settings can't be read, messages wait
 and are passed on once they can.
 

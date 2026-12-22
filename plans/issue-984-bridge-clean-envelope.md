@@ -66,7 +66,16 @@ source workspace) and builds the same routes:
   to the shared pipeline counts within 10 s.
 - **Replay at start.** `last_payload` is written by the source only, so it is
   always a raw copy. It is replayed only when the bridge would carry it;
-  otherwise the pipeline is asked to run, as when there is no cached payload.
+  otherwise the pipeline is asked to run, as when there is no cached payload,
+  and only when its stored status is `running`.
+- The route is the pipeline's graph when the bridge handles a copy, not when
+  the copy was published: copies waiting in the durable follow an edit.
+- A copy that waited for the pipeline read is checked against the agreement
+  again right before it is published, so the wait can't stretch the 10 s
+  limit from #992. Replay does the same before it forwards or asks the
+  pipeline to run.
+- The read follows the bridge's context, and the cache lock is not held
+  across it.
 
 A copy the bridge does not carry is acked and logged at debug level.
 
@@ -81,7 +90,7 @@ literals under `src/cmd` and `src/pkg`):
 
 | Key | Set by | Crosses | Why |
 |---|---|---|---|
-| `filename` | file, sftp, cloud-storage, db, salesforce, business-central (pictures), remote-agent sources | yes, base name only | file, cloud-storage and agent destinations and the converter name their output from it; anything before the last `/` or `\` is dropped |
+| `filename` | file, sftp, cloud-storage, db, salesforce, business-central (pictures), remote-agent sources | yes, base name only | file, cloud-storage and agent destinations and the converter name their output from it; anything before the last `/` or `\`, a drive (`C:`), control characters and invalid UTF-8 are dropped, and it is cut to 255 bytes on a character boundary |
 | `_converted` | data-converter | yes, only `true` | tells a file or agent destination that `filename`'s extension is from before the conversion |
 | `record_count` | data-converter, business-central, sap-s4hana, salesforce, sitoo, visma | yes, only a number | describes the payload |
 | `_last_processed_by` | data-converter, data-filter, tenant-consumer (refused entries) | no | routing in the source pipeline |
@@ -124,7 +133,9 @@ still copied.
   bridges, so nothing running changes.
 
 Read-only query for operators, tested on Postgres in
-`src/cmd/tenant-consumer/affected_bridges_pg_test.go`: see the PR.
+`src/cmd/tenant-consumer/affected_bridges_pg_test.go`: see the PR. It lists
+only bridges an active agreement lets read the pipeline (the one the node
+names, or any between the two workspaces when it names none).
 
 ## Packages
 

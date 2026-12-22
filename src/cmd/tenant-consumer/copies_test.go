@@ -10,11 +10,15 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/ValueRetail/vrsky/pkg/envelope"
+	"github.com/ValueRetail/vrsky/pkg/messaging"
 	"github.com/ValueRetail/vrsky/pkg/noderoute"
 	"github.com/ValueRetail/vrsky/pkg/sdk"
 	"github.com/ValueRetail/vrsky/pkg/sdk/harness"
@@ -202,33 +206,140 @@ func TestCopies_BridgeDeliversWhatTheSharedPipelineDelivers(t *testing.T) {
 	}
 }
 
-// Replay at start: the cached payload is always the source's raw copy. A
-// pipeline whose destination takes the converter's copies is asked to run
-// instead.
+// Replay at start: the cached payload is always the source's raw copy. It is
+// replayed when the bridge carries it. Otherwise the pipeline is asked to
+// run, and only when it is running.
 func TestCopies_ReplayFollowsTheRule(t *testing.T) {
 	raw, _ := json.Marshal(sourceCopy(`{"id":1}`))
 	cases := []struct {
 		name      string
 		graph     [2]string
+		cached    bool
+		stopped   bool
 		want      []string
 		triggered bool
 	}{
-		{"no converter: replayed", plainGraph, []string{`{"id":1}`}, false},
-		{"with a converter: asked to run", converterGraph, nil, true},
+		{"no converter: replayed", plainGraph, true, false, []string{`{"id":1}`}, false},
+		{"no converter, stopped: replayed", plainGraph, true, true, []string{`{"id":1}`}, false},
+		{"with a converter: asked to run", converterGraph, true, false, nil, true},
+		{"with a converter, stopped: nothing", converterGraph, true, true, nil, false},
+		{"nothing cached: asked to run", plainGraph, false, false, nil, true},
+		{"nothing cached, stopped: nothing", plainGraph, false, true, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAgFixture(t, "pipe-a", &agreement{SharedConnectionIDs: []string{"pipe-a"}})
 			f.db.graphs = map[string][2]string{"pipe-a": tc.graph}
-			f.db.cached["pipe-a"] = raw
+			f.db.stopped = map[string]bool{"pipe-a": tc.stopped}
+			if tc.cached {
+				f.db.cached["pipe-a"] = raw
+			}
 			sink := withHTTPDestination(t, f)
 			f.start()
 			if tc.triggered {
 				harness.Eventually(t, 10*time.Second, "pipe-a to be asked to run", func() bool { return len(f.triggered()) > 0 })
+			} else {
+				harness.Eventually(t, 10*time.Second, "pipe-a to be read", func() bool {
+					f.db.mu.Lock()
+					defer f.db.mu.Unlock()
+					return f.db.graphReads > 0
+				})
 			}
 			wantPosted(t, sink, tc.want...)
 			if got := len(f.triggered()) > 0; got != tc.triggered {
 				t.Errorf("asked to run = %v, want %v", got, tc.triggered)
+			}
+		})
+	}
+}
+
+// A copy that waited for the shared pipeline is checked against the
+// agreement again before it is passed on: here the agreement is revoked
+// while the pipeline cannot be read, and nothing but the handler reads the
+// agreement.
+func TestCopies_AgreementCheckedAgainAfterTheWait(t *testing.T) {
+	f := newAgFixture(t, "pipe-a", &agreement{SharedConnectionIDs: []string{"pipe-a"}})
+	f.db.graphs = map[string][2]string{"pipe-a": converterGraph}
+	sink := withHTTPDestination(t, f)
+	started := *f.db.agreement
+	ctx, end := context.WithCancelCause(context.Background())
+	b := &bridge{
+		s: f.c, connectionID: srConn, tenantID: srTenant, sourceTenantID: srSourceTenant, agreement: &started,
+		watch: &agreementWatch{started: &started, read: func() (*agreement, error) {
+			return f.c.readAgreement(srTenant, srSourceTenant, started.ID, "pipe-a")
+		}},
+		carries: map[string]bool{messaging.DataSubject(srSourceTenant, "pipe-a"): true},
+		dlq:     messaging.NewPublisher(f.js), logger: f.c.logger, ctx: ctx, end: end, halted: make(chan struct{}),
+	}
+	close(b.halted)
+	sub, err := messaging.Subscribe(f.js, messaging.SubscriberOpts{DurableName: "handler-only", FilterSubject: messaging.DataSubject(srSourceTenant, "pipe-a")},
+		func(ctx context.Context, m *nats.Msg) error { return b.handle(ctx, m, 0) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Stop()
+	defer end(nil)
+
+	f.publishEnv("pipe-a", processedCopy("conv", "raw-1", `{"id":"before"}`, 0, 1))
+	wantPosted(t, sink, `{"id":"before"}`)
+
+	f.db.set(func(d *agDB) { d.graphErr, d.graphReads = errors.New("connection refused"), 0 })
+	f.publishEnv("pipe-a", processedCopy("conv", "raw-2", `{"id":"after"}`, 0, 1))
+	harness.Eventually(t, 10*time.Second, "the handler to wait for the pipeline", func() bool {
+		f.db.mu.Lock()
+		defer f.db.mu.Unlock()
+		return f.db.graphReads > 0
+	})
+	f.db.set(func(d *agDB) { d.agreement, d.graphErr = nil, nil })
+	harness.Eventually(t, 10*time.Second, "the bridge to end", func() bool { return ctx.Err() != nil })
+	wantPosted(t, sink, `{"id":"before"}`)
+	if cause := context.Cause(ctx); !errors.Is(cause, errAgreementEnded) {
+		t.Errorf("the bridge's end = %v, want %v", cause, errAgreementEnded)
+	}
+}
+
+// Replay checks the agreement again after waiting for the shared pipeline:
+// revoked during the wait, nothing is replayed and nothing is asked to run.
+// No timer reads the agreement here, only replayOrTrigger.
+func TestCopies_ReplayChecksTheAgreementAfterTheWait(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cached bool
+	}{{"cached data", true}, {"nothing cached", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAgFixture(t, "pipe-a", &agreement{SharedConnectionIDs: []string{"pipe-a"}})
+			if tc.cached {
+				raw, _ := json.Marshal(sourceCopy(`{"id":1}`))
+				f.db.cached["pipe-a"] = raw
+			}
+			f.db.graphErr = errors.New("connection refused")
+			sink := withHTTPDestination(t, f)
+			started := *f.db.agreement
+			ctx, end := context.WithCancelCause(context.Background())
+			defer end(nil)
+			b := &bridge{
+				s: f.c, connectionID: srConn, tenantID: srTenant, sourceTenantID: srSourceTenant, agreement: &started,
+				watch: &agreementWatch{started: &started, read: func() (*agreement, error) {
+					return f.c.readAgreement(srTenant, srSourceTenant, started.ID, "pipe-a")
+				}},
+				dlq: messaging.NewPublisher(f.js), logger: f.c.logger, ctx: ctx, end: end, halted: make(chan struct{}),
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); b.replayOrTrigger("pipe-a") }()
+			harness.Eventually(t, 10*time.Second, "replay to wait for the pipeline", func() bool {
+				f.db.mu.Lock()
+				defer f.db.mu.Unlock()
+				return f.db.graphReads > 0
+			})
+			f.db.set(func(d *agDB) { d.agreement, d.graphErr = nil, nil })
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("replay did not return")
+			}
+			wantPosted(t, sink)
+			if got := f.triggered(); len(got) != 0 {
+				t.Errorf("asked %q to run", got)
 			}
 		})
 	}
@@ -315,6 +426,13 @@ func TestCopies_CarriedMetadata(t *testing.T) {
 		{"filename", map[string]interface{}{"filename": "orders.csv"}, map[string]interface{}{"filename": "orders.csv"}},
 		{"filename, a path", map[string]interface{}{"filename": "out/2026/orders.csv"}, map[string]interface{}{"filename": "orders.csv"}},
 		{"filename, a Windows path", map[string]interface{}{"filename": `C:\data\orders.csv`}, map[string]interface{}{"filename": "orders.csv"}},
+		{"filename, a drive", map[string]interface{}{"filename": "C:orders.csv"}, map[string]interface{}{"filename": "orders.csv"}},
+		{"filename, a lower-case drive", map[string]interface{}{"filename": "d:orders.csv"}, map[string]interface{}{"filename": "orders.csv"}},
+		{"filename, control characters", map[string]interface{}{"filename": "ord\x00er\ns\t.csv\x7f"}, map[string]interface{}{"filename": "orders.csv"}},
+		{"filename, invalid UTF-8", map[string]interface{}{"filename": "ord\xffers.csv"}, map[string]interface{}{"filename": "orders.csv"}},
+		{"filename, too long", map[string]interface{}{"filename": strings.Repeat("a", 300) + ".csv"}, map[string]interface{}{"filename": strings.Repeat("a", 255)}},
+		{"filename, too long, cut on a character", map[string]interface{}{"filename": strings.Repeat("a", 254) + "æøå.csv"}, map[string]interface{}{"filename": strings.Repeat("a", 254)}},
+		{"filename, exactly 255 bytes", map[string]interface{}{"filename": strings.Repeat("a", 251) + ".csv"}, map[string]interface{}{"filename": strings.Repeat("a", 251) + ".csv"}},
 		{"_converted", map[string]interface{}{"_converted": true}, map[string]interface{}{"_converted": true}},
 		{"record_count", map[string]interface{}{"record_count": float64(3)}, map[string]interface{}{"record_count": float64(3)}},
 		{"record_count, an int", map[string]interface{}{"record_count": 3}, map[string]interface{}{"record_count": 3}},
@@ -357,6 +475,8 @@ func TestCopies_CarriedMetadata(t *testing.T) {
 		{"filename empty", map[string]interface{}{"filename": ""}},
 		{"filename only a folder", map[string]interface{}{"filename": "out/"}},
 		{"filename ..", map[string]interface{}{"filename": "a/.."}},
+		{"filename only a drive", map[string]interface{}{"filename": "C:"}},
+		{"filename only control characters", map[string]interface{}{"filename": "\x00\n"}},
 		{"_converted false", map[string]interface{}{"_converted": false}},
 		{"_converted not a bool", map[string]interface{}{"_converted": "yes"}},
 		{"record_count not a number", map[string]interface{}{"record_count": "3"}},
