@@ -51,8 +51,12 @@ type agDB struct {
 	readErr   error      // the agreement cannot be read
 	reads     int
 	cached    map[string][]byte // last_payload by pipeline of the source workspace
-	status    string
-	reason    string
+	// graphs holds the nodes and edges of the source workspace's pipelines;
+	// one not listed is source -> destination (#984). graphErr fails the read.
+	graphs   map[string][2]string
+	graphErr error
+	status   string
+	reason   string
 }
 
 func (d *agDB) set(f func(*agDB)) {
@@ -108,6 +112,18 @@ func (c agConn) QueryContext(_ context.Context, q string, args []driver.NamedVal
 		return &agRows{cols: 5, rows: [][]driver.Value{{a.ID, a.PermissionType, list(a.AllowedFields), list(a.DeniedFields), list(a.SharedConnectionIDs)}}}, nil
 	case strings.Contains(q, "SELECT id, tenant_id, name, nodes, edges"):
 		return &agRows{cols: 5, rows: [][]driver.Value{{srConn, srTenant, "receiving", []byte(d.nodes), []byte(`[]`)}}}, nil
+	case strings.Contains(q, "SELECT nodes, edges FROM connections"):
+		if d.graphErr != nil {
+			return nil, d.graphErr
+		}
+		if arg(1) != srSourceTenant {
+			return &agRows{cols: 2}, nil
+		}
+		g, ok := d.graphs[arg(0)]
+		if !ok {
+			g = [2]string{`[{"id":"src","type":"consumer"},{"id":"dst","type":"producer"}]`, `[{"source":"src","target":"dst"}]`}
+		}
+		return &agRows{cols: 2, rows: [][]driver.Value{{[]byte(g[0]), []byte(g[1])}}}, nil
 	case strings.Contains(q, "SELECT last_payload"):
 		if p := d.cached[arg(0)]; p != nil && arg(1) == srSourceTenant {
 			return &agRows{cols: 1, rows: [][]driver.Value{{p}}}, nil
